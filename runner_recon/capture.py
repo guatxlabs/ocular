@@ -41,12 +41,12 @@ from engine.steps import validate_steps  # noqa: E402
 from engine.urlnorm import url_input_hash  # noqa: E402
 from engine.verdict import compute_capture_verdict  # noqa: E402
 from engine.wrapper import NetworkCapture, ResultBuilder, emit_job, emit_wrapper  # noqa: E402
-from ocular_settings import capture_observe_seconds  # noqa: E402
+from ocular_settings import capture_observe_seconds, egress_socket  # noqa: E402
 from runner_recon.observe import Observed, PageObserver  # noqa: E402
 from runner_recon.steps_exec import run_steps  # noqa: E402
 
 # Durée totale visée d'une capture one-shot, lancement compris, sous le timeout du
-# broker (`broker/launcher.py:_CAPTURE_TIMEOUT`, 90 s), et la part que
+# broker (`sandbox/containers.py:TIMEOUTS`, 90 s), et la part que
 # l'observation doit laisser à la suite : DOM, écrans, bilan.
 _CAPTURE_BUDGET_S = 75.0
 _AFTER_OBSERVATION_S = 30.0
@@ -57,7 +57,7 @@ _NOTHING_OBSERVED = Observed(downloads=[], scripts=[], popups=[], documents=[], 
 
 # Budget wall-clock TOTAL de l'exécution des steps scriptés (3c Global
 # Constraint : « timeout d'exécution total 120s -> arrêt + résultat partiel »).
-# Séparé du timeout conteneur broker (`broker/launcher.py:_SCRIPTED_TIMEOUT`,
+# Séparé du timeout conteneur broker (`sandbox/containers.py:TIMEOUTS`,
 # 180s) : ce budget est appliqué PAR le runner (via `run_steps(deadline=...)`)
 # pour émettre un résultat partiel AVANT que le broker ne `docker kill` le
 # conteneur — la marge de 60s couvre le démarrage Camoufox + l'extraction DOM
@@ -421,7 +421,7 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
 # Budget de finalisation DOM (phase3f-F1c) : appliqué UNIQUEMENT au chemin
 # scripté (`capture_scripted`), dont `page` peut être dans un état dégradé
 # après un `run_steps` bancal (cf. commentaire au point d'appel). Court
-# (15s) car résiduel : il mord sur la marge broker/launcher.py, pas sur le
+# (15s) car résiduel : il mord sur la marge de `sandbox`, pas sur le
 # budget `SCRIPTED_EXEC_TIMEOUT_S` (déjà épuisé à ce stade dans le cas visé).
 _DOM_FINALIZE_TIMEOUT_S = 15
 
@@ -714,7 +714,9 @@ async def capture_scripted(
     # invalides (verbe hors allowlist, `goto` SSRF, bornes) lèvent ici, sans
     # payer le coût d'un démarrage Camoufox — et l'exception remonte à `main()`
     # qui émet quand même un wrapper valide (chemin résilient).
-    validated_steps = validate_steps(steps)  # cf. docstring (SSRF des `goto`)
+    # Sans réseau, ce conteneur ne résout aucun nom : le filtre extérieur le fait, et
+    # refuse, à la connexion.
+    validated_steps = validate_steps(steps, resolve=not egress_socket())  # cf. docstring (SSRF des `goto`)
     # Budget wall-clock TOTAL démarré ICI (avant le lancement Camoufox, qui a
     # lui-même un coût non négligeable) -> `run_steps` reçoit un `deadline`
     # absolu et coupe la séquence net (résultat partiel) avant que le broker

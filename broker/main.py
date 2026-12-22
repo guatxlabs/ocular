@@ -12,7 +12,7 @@ import redis
 from broker.capacity import Admission, batch_size, parallel_jobs
 from broker.completion import finish
 from broker.gc import collect
-from broker.launcher import run_batch, run_job, sweep_job_containers
+from broker.launcher import run_batch, run_job
 from broker.notify import start_webhook
 from broker.preflight import Preflight, Unreachable
 from broker.sessions import launch_session, purge_session_results, reap, stop_session, sweep_orphans
@@ -31,6 +31,7 @@ from ocular_settings import (
     session_ttl,
     sweep_interval,
 )
+from sandbox import client as sandbox
 
 log = get_logger("broker")
 
@@ -92,6 +93,12 @@ def process_one(queue: RedisJobQueue, job) -> None:
     _mark_started(queue, job)
     try:
         result_json = run_job(job)
+    except sandbox.SandboxUnavailable as exc:
+        # Le conteneur n'a pas démarré. Conclure en erreur viderait toute la file
+        # pendant un simple redémarrage du service.
+        log.error("job requeued job_id=%s err=%s", job.job_id, exc)
+        queue.requeue_alone(job)
+        return
     except Exception as exc:  # le job échoue proprement, le broker survit
         log.error("job failed job_id=%s err=%s", job.job_id, str(exc)[:200])
         result_json = error_result(job.job_id, exc)
@@ -120,7 +127,7 @@ def process_batch(queue: RedisJobQueue, jobs: list[Job]) -> None:
 
 def process_session_cmd(cmd: dict, registry: SessionRegistry) -> None:
     """Une itération de la boucle session-cmds : `launch` démarre le
-    conteneur (seul le broker a accès à Docker) et écrit l'entrée registre
+    conteneur (par le service `sandbox`) et écrit l'entrée registre
     (container/kind/target/token/owner — le token comme le propriétaire
     viennent tels quels de la commande, le token n'est jamais loggé) ; `stop`
     détruit le conteneur par son nom déterministe et retire l'entrée. Extrait
@@ -171,8 +178,10 @@ def process_session_cmd(cmd: dict, registry: SessionRegistry) -> None:
         registry.set_container(session_id, container)
         log.info("session cmd launch session_id=%s container=%s", session_id, container)
     elif action == "stop":
-        stop_session(session_id)
+        # La purge d'abord : elle ne dépend pas de Docker. Si l'arrêt échoue, l'entrée
+        # reste au registre et le reaper réessaie.
         purge_session_results(registry.client, session_id)  # captures éphémères non nommées
+        stop_session(session_id)
         registry.delete(session_id)
         log.info("session cmd stop session_id=%s", session_id)
     else:
@@ -385,7 +394,7 @@ def run_forever() -> None:
     except Exception as exc:  # noqa: BLE001 - le démarrage ne dépend pas du sweep
         log.error("startup orphan sweep error err=%s", str(exc)[:200])
     try:
-        sweep_job_containers()
+        sandbox.sweep_jobs()
     except Exception as exc:  # noqa: BLE001 - même règle
         log.error("startup job sweep error err=%s", str(exc)[:200])
     try:

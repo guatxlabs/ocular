@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Garde de build des 5 images de déploiement.
+"""Garde de build des images de déploiement.
 
 Ce test aurait attrapé :
   - P2 : `docker.io` (Debian récent) ne fournit QUE le daemon, pas le client
-    `/usr/bin/docker` — le broker n'aurait donc pas pu lancer les runners.
-    Ici on vérifie explicitement la présence du CLI `docker` dans l'image broker.
+    `/usr/bin/docker` : aucun runner n'aurait démarré. Le client doit être dans
+    l'image `sandbox`, et dans elle seule.
   - l'image web doit importer `web.app` ET `saved_store`
     (le tier /saved) — un COPY manquant casserait tout /saved.
   - Régression Dockerfile runner-recon : l'image doit être rebuildée à chaque
@@ -80,14 +80,18 @@ def test_web_image_imports_app_and_saved_store():
 
 
 @pytest.mark.integration
-def test_broker_image_has_docker_cli_and_imports_main():
-    tag = "ocular-broker-guard:test"
-    _build("deploy/Dockerfile.broker", tag)
+@pytest.mark.parametrize("image,module,has_docker", [
+    ("broker", "broker.main", False),      # pas même de quoi parler à Docker
+    ("sandbox", "sandbox.server", True),   # le seul qui lance des conteneurs
+    ("egress", "engine.egress_service", False),
+])
+def test_control_plane_images_import_and_only_sandbox_has_docker(image, module, has_docker):
+    tag = f"ocular-{image}-guard:test"
+    _build(f"deploy/Dockerfile.{image}", tag)
     try:
-        # P2 : le client docker DOIT être présent (le broker lance les runners).
-        cli = _run(tag, "which docker && docker --version")
-        assert "/docker" in cli.stdout, cli.stdout
-        _run(tag, "python -c 'import broker.main'")
+        _run(tag, f"python -c 'import {module}'")
+        found = _run(tag, "command -v docker || true").stdout.strip()
+        assert bool(found) is has_docker, found
     finally:
         subprocess.run([_docker(), "rmi", "-f", tag], capture_output=True)
 
@@ -103,7 +107,7 @@ def test_runner_image_builds():
 def test_runner_recon_image_builds_and_navigates():
     """4e image (recon) : rebuild à neuf (jamais de cache implicite d'une
     image obsolète) puis navigation réelle avec le profil sécurité de
-    production (broker.launcher.build_docker_args, profil `capture`) — garde
+    production (sandbox.containers.job_args, `capture`) — garde
     contre une régression Dockerfile qui empêcherait de rebuild
     `capture.py`/`vision.py`/`engine/` à jour dans l'image."""
     tag = "ocular-runner-recon-guard:test"
@@ -143,7 +147,7 @@ def test_runner_recon_vnc_image_builds_and_smokes():
     qui build recon AVANT recon-vnc) — on (re)build d'abord l'image recon
     pour ne jamais dépendre d'un état de cache implicite, puis l'image vnc à
     neuf. Le conteneur est ensuite démarré avec le même durcissement que
-    `broker/sessions.py::build_session_args` (cap-drop ALL, no-new-privileges,
+    `sandbox/sessions.py::session_args` (cap-drop ALL, no-new-privileges,
     read-only, seccomp recon, user non-root, tmpfs /work+/tmp) ; `--network
     none` suffit ici (aucun test ne navigue réellement, seul le poll interne
     au conteneur via `docker exec` compte). On vérifie :
@@ -283,18 +287,18 @@ def _compose_service_block(service: str) -> str:
 
 def test_compose_web_container_name_is_single_source_of_truth():
     """Le `container_name` du web ET la variable `OCULAR_WEB_CONTAINER` passée
-    au broker doivent dériver de la MÊME expression interpolée.
+    à `sandbox` doivent dériver de la MÊME expression interpolée.
 
     MODE DE PANNE PRÉVENU — ne pas « simplifier » ce test : si quelqu'un
     re-fige `container_name: ocular-web` en dur (ou change un seul des deux
     côtés), un opérateur qui surcharge `OCULAR_WEB_CONTAINER` dans
-    `deploy/.env` obtient un broker qui attache aux réseaux per-session un
+    `deploy/.env` obtient un `sandbox` qui attache aux réseaux per-session un
     conteneur qui n'existe PAS : `docker network connect` échoue et TOUTES
     les sessions interactives deviennent injoignables depuis le web. Rien
     d'autre dans la suite n'attraperait cette divergence.
     """
     web = _compose_service_block("web")
-    broker = _compose_service_block("broker")
+    sandbox = _compose_service_block("sandbox")
 
     web_names = [
         line.split(":", 1)[1].strip().strip('"').strip("'")
@@ -307,17 +311,17 @@ def test_compose_web_container_name_is_single_source_of_truth():
         f"{_WEB_CONTAINER_EXPR}, pas une valeur en dur : {web_names[0]!r}"
     )
 
-    broker_vars = [
+    sandbox_vars = [
         line.split(":", 1)[1].strip().strip('"').strip("'")
-        for line in broker.splitlines()
+        for line in sandbox.splitlines()
         if line.strip().startswith("OCULAR_WEB_CONTAINER:")
     ]
-    assert len(broker_vars) == 1, f"OCULAR_WEB_CONTAINER broker attendu une fois : {broker_vars}"
-    assert broker_vars[0] == _WEB_CONTAINER_EXPR, (
-        "le broker doit lire la MÊME expression que le container_name du web : "
-        f"{broker_vars[0]!r}"
+    assert len(sandbox_vars) == 1, f"OCULAR_WEB_CONTAINER sandbox attendu une fois : {sandbox_vars}"
+    assert sandbox_vars[0] == _WEB_CONTAINER_EXPR, (
+        "sandbox doit lire la MÊME expression que le container_name du web : "
+        f"{sandbox_vars[0]!r}"
     )
-    assert web_names[0] == broker_vars[0], (web_names, broker_vars)
+    assert web_names[0] == sandbox_vars[0], (web_names, sandbox_vars)
 
 
 def test_build_runner_still_builds_exactly_three_images():
@@ -339,20 +343,14 @@ def test_build_runner_still_builds_exactly_three_images():
 # --- Durcissement du déploiement -------------------------------------------
 # Ces gardes sont NON-integration : elles lisent le compose, sans Docker.
 
-_HARDENED_SERVICES = ("web", "broker", "redis")
+_HARDENED_SERVICES = ("web", "broker", "redis", "sandbox", "egress")
 
 
 @pytest.mark.parametrize("service", _HARDENED_SERVICES)
 def test_compose_service_is_hardened(service):
-    """Les TROIS services du plan de contrôle gardent les 4 flags de durcissement.
-
-    MODE DE PANNE PRÉVENU : à l'origine, seul le `web` était durci — le
-    `broker`, qui est pourtant le SEUL à monter `/var/run/docker.sock`,
-    tournait root / rootfs inscriptible / toutes capabilities, et `redis`
-    idem. Une régression silencieuse d'un de ces flags rouvrirait les étapes
-    intermédiaires d'une RCE (implant persistant, SUID, abus de capability)
-    sur le tier le plus sensible de la stack.
-    """
+    """Tout le plan de contrôle garde les 4 flags de durcissement : sans eux, une
+    exécution de code y gagne ses étapes suivantes (implant persistant, SUID, abus de
+    capacité)."""
     block = _compose_service_block(service)
     assert "read_only: true" in block, f"{service} : read_only manquant"
     assert 'cap_drop: ["ALL"]' in block, f"{service} : cap_drop ALL manquant"
@@ -365,26 +363,55 @@ def test_compose_service_is_hardened(service):
     assert uid.isdigit() and uid != "0", f"{service} : doit tourner non-root, vu {user_lines[0]!r}"
 
 
-def test_compose_broker_docker_gid_is_parameterised():
-    """Le broker est non-root : son accès au socket Docker passe par `group_add`.
+def test_only_sandbox_reaches_docker_and_it_has_no_network():
+    """Qui tient ce socket tient l'hôte. Le broker lit la sortie de pages hostiles et
+    parle à redis : il ne doit pas l'avoir."""
+    compose = (_ROOT / "deploy" / "docker-compose.yml").read_text()
+    mounts = [ln.strip() for ln in compose.splitlines()
+              if "docker.sock" in ln and not ln.strip().startswith("#")]
+    assert mounts == ["- /var/run/docker.sock:/var/run/docker.sock"]
+    sandbox = _compose_service_block("sandbox")
+    assert mounts[0] in sandbox and "network_mode: none" in sandbox
+    broker = _compose_service_block("broker")
+    assert "OCULAR_SANDBOX_SOCKET:" in broker and "group_add:" not in broker
+
+
+def test_the_egress_filter_sits_alone_on_its_network():
+    """Il parle à Internet pour le compte de pages hostiles : redis, le web et le broker
+    ne doivent pas être ses voisins."""
+    assert "networks: [egress]" in _compose_service_block("egress")
+    for service in ("web", "broker", "redis", "sandbox"):
+        lines = [ln.split("#")[0] for ln in _compose_service_block(service).splitlines()
+                 if ln.strip().startswith("networks:")]
+        assert not [ln for ln in lines if "egress" in ln]
+
+
+def test_the_volumes_named_to_docker_are_those_of_the_compose():
+    """`sandbox` monte ce volume par son nom dans les captures : renommé d'un seul côté,
+    Docker en créerait un vide et plus aucune page ne s'ouvrirait."""
+    compose = (_ROOT / "deploy" / "docker-compose.yml").read_text()
+    assert 'OCULAR_EGRESS_VOLUME: "ocular-egress"' in _compose_service_block("sandbox")
+    assert "\n  ocular-egress:\n" in compose and "    name: ocular-egress\n" in compose
+
+
+def test_compose_docker_gid_is_parameterised():
+    """`sandbox` est non-root : son accès au socket Docker passe par `group_add`.
 
     MODE DE PANNE PRÉVENU — ne pas figer ce GID : le socket est
     `root:docker` avec un GID SPÉCIFIQUE À L'HÔTE (965 sur la machine de
     dev, 999 sur un Debian/Ubuntu standard). Un GID en dur casserait l'accès
-    Docker — donc TOUTES les sessions interactives — sur la plupart des hôtes.
+    Docker — donc TOUTES les captures — sur la plupart des hôtes.
     """
-    block = _compose_service_block("broker")
-    assert "group_add:" in block, "broker : group_add requis pour l'accès au socket Docker"
-    assert "${OCULAR_DOCKER_GID:-" in block, (
-        "le GID du socket doit rester interpolé depuis l'environnement, jamais en dur"
-    )
-    # Le broker écrit hors /artifacts uniquement dans /tmp : le CLI docker doit y
-    # être pointé, sinon il vise $HOME/.docker sur un rootfs gelé.
-    assert 'DOCKER_CONFIG: "/tmp/.docker"' in block, "broker : DOCKER_CONFIG doit viser le tmpfs"
-    assert 'OCULAR_ARTIFACTS_DIR: "/artifacts"' in block, (
-        "sans cette variable, artifacts_dir() retombe sur un chemin relatif "
-        "(/app/artifacts) non inscriptible sous read_only: true"
-    )
+    block = _compose_service_block("sandbox")
+    assert "group_add:" in block and "${OCULAR_DOCKER_GID:-" in block
+    # Le client docker doit viser le tmpfs, sinon $HOME/.docker sur un rootfs gelé.
+    assert 'DOCKER_CONFIG: "/tmp/.docker"' in block
+
+
+def test_the_broker_writes_its_artifacts_on_the_volume():
+    """Sans cette variable, `artifacts_dir()` retombe sur un chemin relatif, non
+    inscriptible sous `read_only: true`."""
+    assert 'OCULAR_ARTIFACTS_DIR: "/artifacts"' in _compose_service_block("broker")
 
 
 def test_compose_redis_tmpfs_carries_writable_mode():

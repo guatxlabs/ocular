@@ -126,7 +126,7 @@ def resolve_allowed_ip(host: str, port: int = 0) -> str | None:
     return None
 
 
-def validate_capture_url(url: str) -> None:
+def validate_capture_url(url: str, resolve: bool = True) -> None:
     """Best-effort garde SSRF pour le profil `capture` : le runner va fetcher
     cette URL avec le réseau ON, donc il faut empêcher qu'elle pointe vers
     file://, le service de metadata cloud (169.254.169.254), loopback,
@@ -147,6 +147,10 @@ def validate_capture_url(url: str) -> None:
     le garde egress (`engine/egress_guard.py`, résolution + pinning au moment
     de la connexion) qui ferme ce trou côté runner. Ce garde-fou au submit
     reste un best-effort complémentaire.
+
+    `resolve=False` : appelant sans réseau (runner dont le filtre de sortie est dans
+    un autre conteneur). Il ne contrôle que ce qui se lit dans l'URL ; le filtre
+    décide des noms, à la connexion.
     """
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
@@ -157,17 +161,18 @@ def validate_capture_url(url: str) -> None:
     if not host:
         raise ValueError("host vide")
 
-    for candidate_ip in _resolve_ips(host):
+    for candidate_ip in _resolve_ips(host, resolve):
         if not is_ip_allowed(candidate_ip):
             raise ValueError(f"URL interdite (IP non routable/interne): {url!r}")
 
 
-def _resolve_ips(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+def _resolve_ips(host: str, resolve: bool = True) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
     # Host déjà un littéral IP (v4 ou v6, avec ou sans crochets déjà retirés par urlsplit).
     try:
         return [ipaddress.ip_address(host)]
     except ValueError:
-        pass
+        if not resolve:
+            return []
 
     try:
         infos = socket.getaddrinfo(host, None)

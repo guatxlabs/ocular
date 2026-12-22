@@ -253,13 +253,13 @@ cible :
   peut transiter entre le presse-papiers de l'analyste et la session, quel que soit le client
   noVNC utilisé côté navigateur.
 - **Aucun port hôte publié** : le conteneur de session (`ocular-runner-recon-vnc`) est lancé par
-  le broker sans `-p`/`--publish` (`broker/sessions.py::build_session_args`) ; `session_server`
+  le service `sandbox` sans `-p`/`--publish` (`sandbox/sessions.py`) ; `session_server`
   (8090) et websockify/noVNC (6080) écoutent sur `0.0.0.0` uniquement parce qu'il n'y a rien à
   publier vers l'hôte — l'isolation vient de l'absence de mapping combinée au réseau interne
   **dédié à la session**, jamais d'un bind localhost. Le serveur VNC brut (5900) n'écoute lui QUE sur
   `localhost` à l'intérieur du conteneur ; seul websockify (même conteneur) y accède.
 - **Isolation inter-sessions** : chaque session obtient son **propre** réseau docker
-  (`ocular-sess-net-{id}`), créé par le broker au lancement et supprimé au teardown. Deux
+  (`ocular-sess-net-{id}`), créé au lancement et supprimé au teardown. Deux
   sessions sont donc sur des réseaux **disjoints** : une session compromise ne peut pas joindre
   le `:6080` (websockify, sans auth propre) ni le `:8090` d'un pair — elle ne le voit tout
   simplement pas. Seul le `web` est attaché à chaque réseau de session (nécessaire au proxy) ;
@@ -268,7 +268,7 @@ cible :
 - **Conteneur éphémère + reaper** : chaque session a une durée de vie bornée — TTL absolu
   (`OCULAR_SESSION_TTL`, 1800 s par défaut) et timeout d'inactivité (`OCULAR_SESSION_IDLE`,
   600 s), contrôlés par un reaper qui tourne dans le broker (thread démon, intervalle
-  `OCULAR_REAPER_INTERVAL`, 60 s) et détruit (`docker kill` + `docker rm -f`) tout conteneur
+  `OCULAR_REAPER_INTERVAL`, 60 s) et détruit (`docker rm -f`) tout conteneur
   expiré, même orphelin (nom déterministe `ocular-sess-{id}`, pas de dépendance au registre).
 - **Balayage des orphelins** : au démarrage du broker *et* périodiquement (thread démon,
   intervalle `OCULAR_SWEEP_INTERVAL`, 600 s), les conteneurs `ocular-sess-*` et les réseaux
@@ -446,13 +446,16 @@ Sur un VPS :
    token est voulu) `OCULAR_ADMIN_TOKEN`, tous deux générés par `openssl rand -base64 32` — jamais
    les valeurs d'exemple.
 2. `make up` — construit automatiquement l'image runner (`build-runner` en dépendance) puis
-   démarre `redis`, `web` et `broker` via `docker compose`.
+   démarre les services (`redis`, `web`, `broker`, `sandbox`, `egress`, `gateway`) via
+   `docker compose`.
 3. `make down` pour arrêter ; `make gc` pour nettoyer les artefacts orphelins (fichiers du
    volume `ocular-artifacts` dont plus aucun résultat Redis ne référence le ref). `make gc`
    s'exécute dans le conteneur `broker` (via `docker compose exec`, qui a accès au bon Redis
    et au volume partagé) — la stack doit être démarrée (`make up`) au préalable.
 
-Le tier `web` n'a jamais accès à `docker.sock` (seul `broker` y accède). Il monte le volume partagé
+Seul le service `sandbox` accède au socket Docker ; il tourne en non-root et l'obtient par le
+groupe du socket : renseigner `OCULAR_DOCKER_GID` dans `deploy/.env` (`stat -c '%g'
+/var/run/docker.sock`), sans quoi aucune capture ne démarre. Le tier `web` monte le volume partagé
 `ocular-artifacts` en **lecture-écriture** — et non en lecture seule : il y écrit les artefacts des
 captures de session interactive (`POST /sessions/{id}/capture`). Ce qui borne le risque n'est pas le
 mode de montage mais le **store adressé par contenu** : `store_blobs` vérifie que `ref ==
@@ -466,7 +469,7 @@ toute exposition publique.
 Ocular **charge et exécute du contenu web hostile** : c'est sa fonction. Le confinement
 (séparation des privilèges, conteneurs éphémères durcis, isolation réseau par session, garde
 SSRF avec épinglage d'IP) est décrit dans [`SECURITY.md`](SECURITY.md), qui documente aussi
-les **limites connues et assumées** — dont le fait que le `broker` monte le socket Docker.
+les **limites connues et assumées** — dont le fait que le service `sandbox` monte le socket Docker.
 
 Pour signaler une vulnérabilité : **ne pas ouvrir d'issue publique**, voir
 [`SECURITY.md`](SECURITY.md).

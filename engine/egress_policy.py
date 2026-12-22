@@ -10,14 +10,22 @@ Les deux tiers gardent leur cycle de vie propre (context-manager one-shot vs
 `_state` persistant) ; seule la DÉCISION est factorisée ici."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Optional, Protocol
 
 from engine.browser_prefs import HARDENED_FIREFOX_PREFS
 from engine.egress_guard import EgressGuard
+from engine.egress_relay import EgressRelay
 from ocular_logging import get_logger
-from ocular_settings import egress_guard_enabled, require_egress_guard
+from ocular_settings import egress_guard_enabled, egress_socket, require_egress_guard
 
 log = get_logger("egress-policy")
+
+
+class LocalProxy(Protocol):
+    """Ce que le navigateur prend pour proxy, sur la boucle locale."""
+
+    async def start(self) -> int: ...
+    async def stop(self) -> None: ...
 
 
 def hardened_launch_kwargs() -> dict[str, Any]:
@@ -43,18 +51,21 @@ def hardened_launch_kwargs() -> dict[str, Any]:
     )
 
 
-async def maybe_start_egress_guard() -> tuple[Optional[EgressGuard], dict[str, Any]]:
+async def maybe_start_egress_guard() -> tuple[Optional[LocalProxy], dict[str, Any]]:
     """Applique la politique egress AVANT tout lancement navigateur. Retourne
     `(guard | None, proxy_kwargs)` — `proxy_kwargs` à fusionner dans les
     launch kwargs (`{"proxy": {...}}` si garde actif, `{}` sinon).
 
+    - filtre EXTÉRIEUR (`OCULAR_EGRESS_SOCKET`) : le conteneur n'a pas de réseau, un
+      simple relais mène au filtre, qui tourne ailleurs ;
     - garde activé (défaut) : démarre l'`EgressGuard` et route le navigateur
       dessus (fail-closed : si `start()` lève, l'exception remonte) ;
     - garde désactivé + **mode strict** (`OCULAR_REQUIRE_EGRESS_GUARD`) : lève
       `RuntimeError` (refus fail-closed d'un egress direct en réseau sensible) ;
     - garde désactivé, non strict : WARNING bruyant + egress DIRECT."""
-    if egress_guard_enabled():
-        guard = EgressGuard()
+    shared = egress_socket()
+    if shared or egress_guard_enabled():
+        guard: LocalProxy = EgressRelay(shared) if shared else EgressGuard()
         port = await guard.start()
         return guard, {"proxy": {"server": f"http://127.0.0.1:{port}"}}
     if require_egress_guard():

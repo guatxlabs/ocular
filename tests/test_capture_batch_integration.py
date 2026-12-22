@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import broker.launcher as launcher
+import sandbox.containers as containers
 from bus.queue import Job
 
 pytestmark = pytest.mark.integration
@@ -51,8 +52,9 @@ def test_pages_share_a_browser_and_nothing_else(monkeypatch, tmp_path):
                    cwd=_ROOT, check=True, capture_output=True, timeout=900)
     suffix = uuid.uuid4().hex[:8]
     net, site = f"ocular-batch-net-{suffix}", f"ocular-batch-site-{suffix}"
-    recon_args = launcher._recon_args
-    monkeypatch.setattr(launcher, "_recon_args", lambda *a, **k: ["--network", net, *recon_args(*a, **k)])
+    job_args = containers.job_args
+    monkeypatch.setattr(containers, "job_args",
+                        lambda *a: [*job_args(*a)[:2], "--network", net, *job_args(*a)[2:]])
     monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setenv("OCULAR_EGRESS_GUARD", "0")
     monkeypatch.setenv("OCULAR_DOMAIN_INTEL", "0")

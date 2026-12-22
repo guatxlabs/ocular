@@ -15,7 +15,7 @@ import uuid
 
 import pytest
 
-import broker.sessions as sessions_mod
+import sandbox.sessions as sandbox_sessions
 from broker.sessions import launch_session, stop_session
 
 pytestmark = pytest.mark.integration
@@ -173,7 +173,7 @@ def test_stop_session_removes_the_dedicated_network():
 
     suffix = uuid.uuid4().hex[:8]
     sid = f"iso-net-{suffix}"
-    net = sessions_mod._session_net(sid)
+    net = sandbox_sessions.session_net(sid)
     try:
         launch_session(sid)
         listed = subprocess.run(

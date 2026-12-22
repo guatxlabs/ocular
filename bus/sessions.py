@@ -242,9 +242,8 @@ class SessionRegistry:
 
 class SessionCmdQueue:
     """File Redis `ocular:session-cmds` : le web (sans Docker) enqueue des
-    demandes `launch`/`stop`, le broker (seul à avoir accès à Docker) les
-    consomme dans sa boucle et exécute `launch_session`/`stop_session` +
-    tient le registre à jour. Symétrique à `RedisJobQueue` (bus/queue.py)."""
+    demandes `launch`/`stop`, le broker les consomme dans sa boucle, exécute
+    `launch_session`/`stop_session` et tient le registre à jour. Symétrique à `RedisJobQueue` (bus/queue.py)."""
 
     def __init__(self, client) -> None:
         self._r = client

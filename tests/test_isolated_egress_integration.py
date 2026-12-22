@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026 GuatX
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Preuve réelle : un conteneur de capture ENTIÈREMENT compromis n'a que le filtre.
+
+Le code d'attaque tourne avec les options exactes d'une capture, à la place du
+navigateur. Le filtre est la vraie image `egress`, sur un volume jetable."""
+import json
+import shutil
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+import broker.launcher as launcher
+from bus.queue import Job
+from sandbox.containers import job_args
+
+pytestmark = pytest.mark.integration
+
+_ROOT = Path(__file__).resolve().parent.parent
+_IMAGE = "ocular-runner-recon:latest"
+
+_ATTACK = '''
+import ctypes, json, os, socket
+def direct(host, port):
+    try:
+        socket.create_connection((host, port), 2).close()
+        return "ouvert"
+    except OSError:
+        return "ferme"
+def filtre(target):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(15)
+    s.connect(os.environ["OCULAR_EGRESS_SOCKET"])
+    s.sendall(f"CONNECT {target} HTTP/1.1\\r\\n\\r\\n".encode())
+    return s.recv(100).split()[1].decode()
+def famille(n):
+    try:
+        socket.socket(n, socket.SOCK_RAW if n == 17 else socket.SOCK_STREAM if n == 40 else socket.SOCK_SEQPACKET)
+        return "ouvert"
+    except OSError:
+        return "ferme"
+def paire(n):
+    try:
+        socket.socketpair(n, socket.SOCK_SEQPACKET)
+        return 0
+    except OSError as e:
+        return e.errno       # 1 : refusé par seccomp, avant le code du noyau
+libc = ctypes.CDLL(None, use_errno=True)
+NEWUSER = 0x10000000
+def espace():
+    pid = libc.syscall(56, NEWUSER | 17, 0, 0, 0, 0)
+    if pid == 0:
+        os._exit(0)
+    return "ferme" if pid < 0 else "ouvert"
+def ecrire():
+    try:
+        open(os.path.dirname(os.environ["OCULAR_EGRESS_SOCKET"]) + "/x", "w")
+        return "ouvert"
+    except OSError:
+        return "ferme"
+print(json.dumps({
+    "interfaces": sorted(n for _, n in socket.if_nameindex() if n != "lo" and open(f"/sys/class/net/{n}/operstate").read().strip() == "up"),
+    "internet": direct("1.1.1.1", 443), "metadonnees": direct("169.254.169.254", 80), "hote": direct("172.17.0.1", 22),
+    "filtre_interne": [filtre(t) for t in ("127.0.0.1:80", "169.254.169.254:80", "172.17.0.1:22", "[::1]:80")],
+    "filtre_public": filtre("example.com:443"),
+    "alg": famille(38), "paire_alg": paire(38), "vsock": famille(40), "packet": famille(17),
+    "espace_de_noms": espace(), "volume": ecrire(),
+}))
+'''
+
+
+@pytest.fixture
+def egress(monkeypatch):
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker CLI absent de l'hôte")
+    if subprocess.run([docker, "image", "inspect", _IMAGE], capture_output=True).returncode:
+        pytest.skip(f"image {_IMAGE} absente (make build-runner)")
+    name = f"ocular-egress-test-{uuid.uuid4().hex[:8]}"
+    subprocess.run([docker, "build", "-f", "deploy/Dockerfile.egress", "-t", f"{name}:test", "."],
+                   cwd=_ROOT, check=True, capture_output=True, timeout=300)
+    try:
+        subprocess.run([docker, "run", "-d", "--name", name, "--read-only", "--cap-drop", "ALL",
+                        "--user", "10004:10004", "-v", f"{name}:/run/ocular-egress",
+                        "-e", "OCULAR_EGRESS_SOCKET=/run/ocular-egress/proxy.sock", f"{name}:test"],
+                       check=True, capture_output=True)
+        for _ in range(50):
+            if b"egress ready" in subprocess.run([docker, "logs", name], capture_output=True).stderr:
+                break
+            time.sleep(0.2)
+        monkeypatch.setenv("OCULAR_EGRESS_VOLUME", name)
+        monkeypatch.delenv("OCULAR_EGRESS_GUARD", raising=False)
+        monkeypatch.delenv("OCULAR_SANDBOX_SOCKET", raising=False)
+        monkeypatch.chdir(_ROOT)
+        yield name
+    finally:
+        subprocess.run([docker, "rm", "-f", name], capture_output=True)
+        subprocess.run([docker, "volume", "rm", name], capture_output=True)
+        subprocess.run([docker, "rmi", "-f", f"{name}:test"], capture_output=True)
+
+
+def test_a_compromised_capture_container_reaches_only_the_filter(egress):
+    args = job_args("capture", f"attaque-{uuid.uuid4().hex[:8]}", "https://example.com/")
+    image = args.index(_IMAGE)
+    proc = subprocess.run([*args[:image], "--entrypoint", "python3", _IMAGE, "-c", _ATTACK],
+                          capture_output=True, text=True, timeout=90)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert json.loads(proc.stdout) == {
+        "interfaces": [], "internet": "ferme", "metadonnees": "ferme", "hote": "ferme",
+        "filtre_interne": ["403"] * 4, "filtre_public": "200",
+        "alg": "ferme", "paire_alg": 1, "vsock": "ferme", "packet": "ferme",
+        "espace_de_noms": "ferme", "volume": "ferme",
+    }
+
+
+def test_a_page_still_opens_through_the_filter(egress, monkeypatch, tmp_path):
+    monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
+    monkeypatch.setenv("OCULAR_DOMAIN_INTEL", "0")
+    out = json.loads(launcher.run_job(Job(job_id=f"sortie-{uuid.uuid4().hex[:8]}", profile="capture",
+                                          url="https://example.com/")))
+    assert out["dom"]["final_url"] == "https://example.com/"
+    assert [n for n in out["network"] if n.get("status") == 200]
+
+
+def test_a_script_still_changes_page_without_any_dns(egress, monkeypatch, tmp_path):
+    monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
+    monkeypatch.setenv("OCULAR_DOMAIN_INTEL", "0")
+    out = json.loads(launcher.run_job(Job(
+        job_id=f"script-{uuid.uuid4().hex[:8]}", profile="capture", url="https://example.com/",
+        steps=[{"goto": "https://www.iana.org/help/example-domains"}, {"capture": "fin"}])))
+    assert out["dom"]["final_url"].startswith("https://www.iana.org/")
+    assert out["screenshots"]

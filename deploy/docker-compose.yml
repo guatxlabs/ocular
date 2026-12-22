@@ -162,27 +162,9 @@ services:
       # chemin RELATIF "artifacts" -> /app/artifacts, non inscriptible sous
       # read_only: true. Le volume nommé ne serait plus utilisé du tout.
       OCULAR_ARTIFACTS_DIR: "/artifacts"
-      # Le CLI docker résout son répertoire de config sur $HOME/.docker ; en
-      # non-root sans entrée passwd, HOME=/ -> / est sur le rootfs gelé. Aucune
-      # sous-commande utilisée ici n'écrit de config (run/kill/rm/ps/network),
-      # mais ce comportement dépend de la version du CLI : on le pointe donc
-      # explicitement vers le tmpfs, ce qui supprime la classe de risque.
-      DOCKER_CONFIG: "/tmp/.docker"
-      # Mode STRICT egress fail-closed, ON par défaut : le broker le transmet
-      # aux runners réseau-ON (egress_policy_env). Le garde egress est déjà ON
-      # par défaut ; ce flag REFUSE de démarrer un runner si le garde a été
-      # désactivé (OCULAR_EGRESS_GUARD=0) plutôt que de basculer en egress
-      # DIRECT silencieux. Mettre "0" seulement en labo réseau non sensible.
-      OCULAR_REQUIRE_EGRESS_GUARD: "${OCULAR_REQUIRE_EGRESS_GUARD:-1}"
-      # Résolution Xvfb des sessions interactives (LARGEURxHAUTEUR). Non hardcodé :
-      # ajuste-le à la taille d'écran cible (défaut 1920x1080). Le broker le
-      # transmet au conteneur de session (validé par regex).
-      OCULAR_SESSION_SCREEN: "${OCULAR_SESSION_SCREEN:-1920x1080}"
-      # Durée d'observation d'une page après son chargement, en secondes : le
-      # minimum vaut pour toute page, le maximum pour celle qui reste active ou
-      # annonce une redirection. Le broker transmet ces deux valeurs au runner.
-      OCULAR_CAPTURE_OBSERVE_S: "${OCULAR_CAPTURE_OBSERVE_S:-8}"
-      OCULAR_CAPTURE_OBSERVE_MAX_S: "${OCULAR_CAPTURE_OBSERVE_MAX_S:-15}"
+      # Par où demander un conteneur. Sans lui, le broker chercherait un client Docker
+      # qu'il n'a pas.
+      OCULAR_SANDBOX_SOCKET: "/run/ocular-sandbox/sandbox.sock"
       # Débit. Conteneurs simultanés : 0 = déduit de l'hôte. Le broker attend en
       # plus que la mémoire libre de l'hôte reste au-dessus du plancher.
       OCULAR_MAX_PARALLEL_JOBS: "${OCULAR_MAX_PARALLEL_JOBS:-0}"
@@ -204,51 +186,99 @@ services:
       OCULAR_WEBHOOK_URL: "${OCULAR_WEBHOOK_URL:-}"
       OCULAR_WEBHOOK_SECRET: "${OCULAR_WEBHOOK_SECRET:-}"
       OCULAR_WEBHOOK_ALLOW_INSECURE: "${OCULAR_WEBHOOK_ALLOW_INSECURE:-}"
-      # Conteneur web que le broker attache/détache aux réseaux per-session.
-      OCULAR_WEB_CONTAINER: "${OCULAR_WEB_CONTAINER:-ocular-web}"
-    # --- Durcissement du tier qui détient le socket Docker ---------------------
-    # Le broker montait /var/run/docker.sock en ROOT, rootfs inscriptible, toutes
-    # capabilities — soit strictement moins durci que le `web`, qui lui n'a PAS le
-    # socket. Incohérence de posture corrigée ici.
-    # Honnêteté sur ce que ça vaut : quiconque atteint le socket Docker peut
-    # `docker run -v /:/host --privileged` et devenir root sur l'HÔTE. Ces quatre
-    # flags ne ferment PAS ce chemin — seul le retrait du socket le fermerait, et
-    # le broker ne peut pas fonctionner sans. Ils ferment les étapes INTERMÉDIAIRES
-    # d'une RCE dans le broker : implant persistant sur le rootfs, escalade via
-    # binaire SUID, abus de capability.
+    # Ni socket Docker, ni client Docker : c'est ici qu'on lit des résultats hostiles et
+    # qu'on sort sur Internet. Les conteneurs se demandent au service `sandbox`.
     read_only: true
-    tmpfs: ["/tmp"]   # seul chemin inscriptible hors /artifacts (cf. DOCKER_CONFIG)
+    tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
-    # uid non-root arbitraire (aucun utilisateur dédié dans l'image ; /artifacts
-    # est pré-créé en 0777 par les deux Dockerfiles, donc inscriptible).
     user: "10002:10002"
-    # LE point délicat. Le socket est `srw-rw---- root:docker` : son GID est
-    # SPÉCIFIQUE À L'HÔTE (965 ici, 999 sur un Debian/Ubuntu standard, autre
-    # ailleurs). Le coder en dur casserait l'accès Docker — donc les sessions
-    # interactives — sur la plupart des hôtes. Il est donc paramétré, avec pour
-    # défaut la valeur la plus courante.
-    # ⚠️ OPÉRATEUR : `stat -c '%g' /var/run/docker.sock` et poser
-    # OCULAR_DOCKER_GID dans deploy/.env (fichier host-specific, non versionné).
-    # En cas de mauvaise valeur l'échec est BRUYANT et sans risque de sécurité :
-    # le broker perd le socket et les sessions échouent — il ne repasse pas root.
-    group_add: ["${OCULAR_DOCKER_GID:-999}"]
     mem_limit: 1g
     cpus: "1.0"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock  # SEUL le broker parle à Docker
-      - ../schemas:/app/schemas:ro
+      - ocular-sandbox:/run/ocular-sandbox:ro      # socket du service `sandbox`
       - ocular-artifacts:/artifacts                # broker ÉCRIT les artefacts
-    depends_on: [redis]
+    depends_on: [redis, sandbox, egress]
     networks:
       - default          # redis
       - ocular-sessions  # vestigial (voir `networks.ocular-sessions` ci-dessous)
-    # Le broker crée un réseau DÉDIÉ PAR SESSION (`ocular-sess-net-{id}`), y
-    # lance le conteneur de session, et y attache dynamiquement le conteneur web
-    # (docker network connect). Le réseau est supprimé au teardown de la session,
-    # et les réseaux orphelins sont balayés au démarrage du broker. Deux sessions
-    # sont donc sur des réseaux disjoints. AUCUNE session ne rejoint plus
-    # `ocular-sessions`.
+
+  # SEUL service à tenir le socket Docker, donc l'hôte. Il n'a aucun réseau, ne lit aucun
+  # résultat, et compose lui-même chaque commande : on ne peut lui demander qu'un type de
+  # job, un identifiant et une URL (cf. `sandbox/requests.py`).
+  sandbox:
+    build: { context: .., dockerfile: deploy/Dockerfile.sandbox }
+    restart: unless-stopped
+    network_mode: none
+    environment:
+      OCULAR_SANDBOX_SOCKET: "/run/ocular-sandbox/sandbox.sock"
+      # Volume du filtre de sortie, monté dans chaque capture et chaque session : elles
+      # n'ont pas d'autre chemin vers Internet. Même nom que sous `volumes:`.
+      OCULAR_EGRESS_VOLUME: "ocular-egress"
+      # Runtime Docker des conteneurs qui ouvrent les pages. Vide = celui de l'hôte ;
+      # "runsc" = gVisor, à installer d'abord (docs/DEPLOY-SECURITY.md §2.8).
+      OCULAR_RUNNER_RUNTIME: "${OCULAR_RUNNER_RUNTIME:-}"
+      # Le CLI docker résout son répertoire de config sur $HOME/.docker ; en
+      # non-root sans entrée passwd, HOME=/ -> / est sur le rootfs gelé. Aucune
+      # sous-commande utilisée ici n'écrit de config (run/kill/rm/ps/network),
+      # mais ce comportement dépend de la version du CLI : on le pointe donc
+      # explicitement vers le tmpfs, ce qui supprime la classe de risque.
+      DOCKER_CONFIG: "/tmp/.docker"
+      # Mode STRICT, ON par défaut : sans filtre de sortie, un navigateur REFUSE de
+      # démarrer au lieu de sortir en direct. "0" seulement en labo, réseau non
+      # sensible.
+      OCULAR_REQUIRE_EGRESS_GUARD: "${OCULAR_REQUIRE_EGRESS_GUARD:-1}"
+      # Résolution Xvfb des sessions interactives (LARGEURxHAUTEUR). Non hardcodé :
+      # ajuste-le à la taille d'écran cible (défaut 1920x1080). Transmise
+      # au conteneur de session (validée par regex).
+      OCULAR_SESSION_SCREEN: "${OCULAR_SESSION_SCREEN:-1920x1080}"
+      # Durée d'observation d'une page après son chargement, en secondes : le
+      # minimum vaut pour toute page, le maximum pour celle qui reste active ou
+      # annonce une redirection. Transmises au runner.
+      OCULAR_CAPTURE_OBSERVE_S: "${OCULAR_CAPTURE_OBSERVE_S:-8}"
+      OCULAR_CAPTURE_OBSERVE_MAX_S: "${OCULAR_CAPTURE_OBSERVE_MAX_S:-15}"
+      # Mêmes plafonds que le web et le broker, imposés ici à un broker compromis.
+      OCULAR_MAX_SESSIONS: "${OCULAR_MAX_SESSIONS:-25}"
+      OCULAR_MAX_PARALLEL_JOBS: "${OCULAR_MAX_PARALLEL_JOBS:-0}"
+      # Conteneur web, à attacher au réseau de chaque session.
+      OCULAR_WEB_CONTAINER: "${OCULAR_WEB_CONTAINER:-ocular-web}"
+    read_only: true
+    tmpfs: ["/tmp"]   # seul chemin inscriptible (cf. DOCKER_CONFIG)
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    user: "10003:10003"
+    # Le socket est `srw-rw---- root:docker`, et ce groupe dépend de l'HÔTE.
+    # ⚠️ OPÉRATEUR : `stat -c '%g' /var/run/docker.sock`, puis OCULAR_DOCKER_GID dans
+    # deploy/.env. Une mauvaise valeur se voit tout de suite : aucune capture ne part.
+    group_add: ["${OCULAR_DOCKER_GID:-999}"]
+    mem_limit: 1g      # un client Docker par capture en cours, 13 Mio chacun
+    cpus: "1.0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ocular-sandbox:/run/ocular-sandbox
+
+  # Filtre de sortie : seul chemin des captures et des sessions vers Internet. Il refuse
+  # toute adresse interne, et reste hors de portée d'un navigateur compromis.
+  egress:
+    build: { context: .., dockerfile: deploy/Dockerfile.egress }
+    restart: unless-stopped
+    environment:
+      OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    user: "10004:10004"
+    # Deux descripteurs par connexion, et jusqu'à 96 connexions par capture ou session.
+    ulimits: { nofile: 65536 }
+    # Un nom sans réponse rend son thread avant l'échéance d'une connexion (10 s).
+    dns_opt: ["timeout:3", "attempts:2"]
+    # Chaque refus est journalisé, et c'est la page qui choisit combien il y en a.
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+    mem_limit: 1g
+    cpus: "2.0"
+    volumes:
+      - ocular-egress:/run/ocular-egress
+    networks: [egress]   # à lui seul : ni redis, ni web, ni broker à portée
 
 volumes:
   # Noms EXPLICITES (comme le réseau ocular-sessions ci-dessous) : sans `name:`,
@@ -259,9 +289,15 @@ volumes:
     name: ocular-artifacts
   ocular-saved:
     name: ocular-saved
+  # Sockets Unix : un dossier, un service qui écoute, et ceux qui ont le droit d'appeler.
+  ocular-sandbox:
+    name: ocular-sandbox
+  ocular-egress:
+    name: ocular-egress
 
 networks:
   default: {}
+  egress: {}
   ocular-sessions:
     name: ocular-sessions  # nom stable, non préfixé par le projet compose.
     # VESTIGIAL : depuis l'isolation réseau par session, plus AUCUN conteneur de

@@ -42,6 +42,7 @@ EOF
 COPY engine ./engine
 COPY bus ./bus
 COPY broker ./broker
+COPY sandbox ./sandbox
 COPY web ./web
 COPY runner_recon ./runner_recon
 COPY runner_recon_vnc ./runner_recon_vnc
@@ -59,6 +60,7 @@ COPY ocular_settings.py ocular_logging.py saved_store.py ./
 # fuite »).
 COPY Makefile README.md AGENTS.md ./
 COPY deploy/docker-compose.yml deploy/gateway.conf deploy/Dockerfile.broker \
+     deploy/Dockerfile.sandbox deploy/Dockerfile.egress \
      deploy/Dockerfile.web deploy/Dockerfile.test deploy/.env.example ./deploy/
 # docs/ et scripts/ — deux familles de tests non-integration RELISENT le dépôt plutôt que le
 # code : la liste des résidus publiée dans `docs/DEPLOY-SECURITY.md` doit correspondre au

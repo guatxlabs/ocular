@@ -164,12 +164,3 @@ def test_lookup_is_cached_but_failures_are_retried(monkeypatch):
         cached_lookup(d)
     assert calls == ["a.test", "panne.test", "panne.test", "b.test", "c.test"]
     assert list(domain_intel._cache) == ["b.test", "c.test"]        # borné, la plus ancienne sort
-
-
-def test_observation_window_reaches_the_runner(monkeypatch):
-    from bus.queue import Job
-    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "3")
-    monkeypatch.delenv("OCULAR_CAPTURE_OBSERVE_MAX_S", raising=False)
-    args = launcher.build_docker_args(Job(job_id="j", profile="capture", url="https://x.test/"))
-    assert "OCULAR_CAPTURE_OBSERVE_S=3" in args
-    assert not [a for a in args if a.startswith("OCULAR_CAPTURE_OBSERVE_MAX_S")]

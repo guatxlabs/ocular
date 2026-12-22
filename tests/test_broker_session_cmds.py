@@ -150,28 +150,15 @@ def test_missing_session_id_is_noop(monkeypatch):
 # container="") puis la compléter -> le sweeper ne voit jamais de trou.
 
 
-def _docker_stub(calls, ps_out="", net_out=""):
-    def fake_run(args, capture_output=None, check=None, text=None, timeout=None):
-        calls.append(list(args))
-        if args[:2] == ["docker", "ps"]:
-            return type("P", (), {"returncode": 0, "stdout": ps_out, "stderr": ""})()
-        if args[:3] == ["docker", "network", "ls"]:
-            return type("P", (), {"returncode": 0, "stdout": net_out, "stderr": ""})()
-        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-
-    return fake_run
-
-
 def test_sweeper_concurrent_with_launch_does_not_kill_the_new_session(monkeypatch):
     """Fenêtre de course reproduite : le sweep tourne PENDANT `launch_session`,
     alors que le conteneur est déjà visible de `docker ps -a`. Il ne doit NI
     supprimer le conteneur NI supprimer son réseau dédié."""
     registry = SessionRegistry(fakeredis.FakeStrictRedis())
-    calls = []
-    monkeypatch.setattr(
-        sessions_mod.subprocess, "run",
-        _docker_stub(calls, ps_out="ocular-sess-s1\n", net_out="ocular-sess-net-s1\n"),
-    )
+    stopped = []
+    monkeypatch.setattr(sessions_mod.sandbox, "list_sessions",
+                        lambda: {"containers": ["s1"], "networks": ["s1"]})
+    monkeypatch.setattr(sessions_mod.sandbox, "stop_session", stopped.append)
 
     def fake_launch(sid, secret=""):
         # le _sweeper_loop tourne en parallèle du docker run
@@ -184,14 +171,7 @@ def test_sweeper_concurrent_with_launch_does_not_kill_the_new_session(monkeypatc
         {"action": "launch", "session_id": "s1", "token": "tok", "secret": "sek"}, registry
     )
 
-    assert ["docker", "rm", "-f", "ocular-sess-s1"] not in calls, (
-        "RÉGRESSION défaut A : le sweeper a détruit une session en cours de naissance"
-    )
-    assert ["docker", "kill", "ocular-sess-s1"] not in calls
-    assert ["docker", "network", "rm", "ocular-sess-net-s1"] not in calls, (
-        "RÉGRESSION défaut A : le réseau dédié d'une session naissante a été supprimé "
-        "(le `docker run --network …` échouerait en « network not found »)"
-    )
+    assert stopped == [], "le balayage a détruit une session en cours de naissance, ou son réseau"
     sess = registry.get("s1")
     assert sess is not None and sess["container"] == "ocular-sess-s1"
     assert sess["token"] == "tok" and sess["secret"] == "sek"

@@ -1,0 +1,21 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# SEULE image à contenir le client Docker, pour le SEUL service qui en a le socket. Aucune
+# dépendance Python : bibliothèque standard uniquement.
+# NB : sur Debian récent, `docker.io` ne fournit que le démon ; le client est à part.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends docker-cli \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ocular_settings.py ocular_logging.py ./
+COPY sandbox/ ./sandbox/
+# Lus par le client Docker au lancement d'un conteneur : ils font partie du service, un
+# broker compromis ne doit pas pouvoir les remplacer.
+COPY schemas/ ./schemas/
+
+# Dossier du socket, partagé avec le broker par un volume : seul ce service y écrit.
+RUN mkdir -p /run/ocular-sandbox && chown 10003:10003 /run/ocular-sandbox
+
+CMD ["python", "-m", "sandbox.server"]

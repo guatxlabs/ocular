@@ -55,6 +55,7 @@ packages = [
   "runner_analysis",
   "runner_recon",
   "runner_recon_vnc",
+  "sandbox",
   "tools",
   "web",
 ]

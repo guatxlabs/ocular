@@ -7,21 +7,21 @@ up: build-runner
 	docker compose -f deploy/docker-compose.yml up -d --build
 down:
 	docker compose -f deploy/docker-compose.yml down
-	@# Les conteneurs de session (ocular-sess-*) sont lancés hors-compose par le
-	@# broker (docker run) : `compose down` ne les retire pas -> nettoyage explicite
+	@# Les conteneurs de session (ocular-sess-*) sont lancés hors-compose par
+	@# `sandbox` (docker run) : `compose down` ne les retire pas -> nettoyage explicite
 	@# (sinon orphelins + réseau de session non supprimable).
 	@# Même remarque que pour les réseaux : `--filter name=` matche une
-	@# sous-chaîne -> on filtre sur le PRÉFIXE (cf. startswith(_CONTAINER_PREFIX)
-	@# dans broker/sessions.py) pour ne pas emporter un conteneur tiers.
+	@# sous-chaîne -> on filtre sur le PRÉFIXE (cf. CONTAINER_PREFIX dans
+	@# sandbox/sessions.py) pour ne pas emporter un conteneur tiers.
 	-@names=$$(docker ps -a --format '{{.Names}}' --filter name=ocular-sess- | grep '^ocular-sess-'); \
 	  if [ -n "$$names" ]; then docker rm -f $$names; fi
 	@# Idem pour les réseaux DÉDIÉS par session (ocular-sess-net-*), créés hors
-	@# compose par le broker. APRÈS les conteneurs : un réseau encore attaché à
+	@# compose par `sandbox`. APRÈS les conteneurs : un réseau encore attaché à
 	@# un conteneur n'est pas supprimable.
 	@# `--filter name=` est un filtre SOUS-CHAÎNE, pas un préfixe : sans garde,
 	@# un réseau tiers `foo-ocular-sess-net-bar` serait supprimé. On filtre donc
-	@# sur le PRÉFIXE, symétriquement au garde-fou `startswith(_NET_PREFIX)` de
-	@# broker/sessions.py::_sweep_orphan_networks.
+	@# sur le PRÉFIXE, symétriquement au garde-fou de
+	@# sandbox/sessions.py.
 	-@names=$$(docker network ls --format '{{.Name}}' --filter name=ocular-sess-net- | grep '^ocular-sess-net-'); \
 	  if [ -n "$$names" ]; then docker network rm $$names; fi
 analyze: build-runner

@@ -10,7 +10,7 @@ from collections import Counter
 import redis
 
 from bus.queue import REFS_PREFIX, RESULT_PREFIX, decode_result
-from engine.artifacts import filename_to_ref
+from engine.artifacts import PARTIAL_RE, filename_to_ref
 from ocular_logging import get_logger
 from ocular_settings import artifacts_dir, max_artifacts_mib, max_results_mib, redis_url
 
@@ -79,7 +79,8 @@ def collect(artifacts_dir: str, client, min_age_seconds: int = 300) -> int:
     artefacts orphelins (aucun résultat Redis ne référence leur ref).
     Garde-fous : (1) période de grâce — un fichier plus récent que min_age_seconds n'est
     jamais supprimé (évite d'effacer les artefacts d'un job écrit mais pas encore stocké
-    dans Redis) ; (2) ne touche QUE les fichiers au format `sha256_<64hex>`.
+    dans Redis) ; (2) ne touche QUE les fichiers au format `sha256_<64hex>`,
+    et leurs écritures inachevées.
     Retourne le nombre de fichiers supprimés."""
     enforce_budgets(artifacts_dir, client)
     referenced: set[str] = set()
@@ -96,7 +97,7 @@ def collect(artifacts_dir: str, client, min_age_seconds: int = 300) -> int:
     removed = 0
     for fname in os.listdir(artifacts_dir):
         try:
-            ref = filename_to_ref(fname)
+            ref = "" if PARTIAL_RE.fullmatch(fname) else filename_to_ref(fname)
         except ValueError:
             continue                                   # ignore les fichiers étrangers
         path = os.path.join(artifacts_dir, fname)

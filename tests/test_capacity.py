@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Parallélisme du broker : admission selon la mémoire, travailleurs, mode lot."""
 import json
+import os
 import threading
 import time
 
@@ -132,16 +133,15 @@ def test_only_plain_captures_share_a_browser(job, shareable):
 # --- lot ------------------------------------------------------------------------------
 
 def _fake_container(monkeypatch, tmp_path, lines, returncode=0, calls=None):
-    def run(args, input=None, stdout=None, stderr=None, timeout=None, **k):
+    """Le service `sandbox` : écrit droit dans les descripteurs qu'on lui passe."""
+    def run_job(kind, job_id, url, stdin, stdout, stderr):
         if calls is not None:
-            calls.append((args, input))
-        stdout.write(b"\n".join(line if isinstance(line, bytes) else json.dumps(line).encode() for line in lines))
-        stdout.flush()                   # docker écrit droit dans le fichier, sans tampon
-        if returncode is None:
-            raise launcher.subprocess.TimeoutExpired(args, timeout)
-        return type("P", (), {"returncode": returncode, "stderr": b""})()
+            calls.append((kind, job_id, url, os.read(stdin, 1 << 20)))
+        os.write(stdout, b"\n".join(line if isinstance(line, bytes) else json.dumps(line).encode()
+                                    for line in lines))
+        return returncode
     monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
-    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher.sandbox, "run_job", run_job)
     monkeypatch.setenv("OCULAR_DOMAIN_INTEL", "0")
 
 
@@ -161,27 +161,15 @@ def test_batch_keeps_only_what_it_asked_for(monkeypatch, tmp_path):
     ], calls=calls)
     out = launcher.run_batch([_job(i) for i in "abcde"])
     assert {j: json.loads(r)["verdict"] for j, r in out.items()} == {"a": "malicious", "d": "benign"}
-    args, stdin = calls[0]
-    assert "--batch" in args and not [a for a in args if ".test" in a]              # URL jamais dans `docker inspect`
+    kind, job_id, url, stdin = calls[0]
+    assert (kind, job_id, url) == ("batch", "lot-a", "")                            # URL jamais dans `docker inspect`
     assert [j["url"] for j in json.loads(stdin)["jobs"]] == [f"https://{i}.test/" for i in "abcde"]
-    for flag in ("--read-only", "--cap-drop", "--security-opt", "--memory", "--cpus"):
-        assert flag in args
 
 
 def test_batch_killed_at_the_timeout_keeps_what_came_out(monkeypatch, tmp_path):
-    killed = []
-
-    def run(args, input=None, stdout=None, stderr=None, timeout=None, capture_output=None, check=None):
-        if args[1] == "kill":
-            killed.append(args[2])
-            return None
-        stdout.write(json.dumps({"job_id": "a", "result": _result("a"), "blobs": {}}).encode() + b"\n")
-        raise launcher.subprocess.TimeoutExpired(args, timeout)
-    monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
-    monkeypatch.setattr(launcher.subprocess, "run", run)
-    monkeypatch.setenv("OCULAR_DOMAIN_INTEL", "0")
+    _fake_container(monkeypatch, tmp_path, [{"job_id": "a", "result": _result("a"), "blobs": {}}, b""],
+                    returncode=None)
     assert list(launcher.run_batch([_job("a"), _job("b")])) == ["a"]
-    assert killed == ["ocular-job-lot-a"]            # `docker run` tué ne tue pas le conteneur
 
 
 def test_jobs_without_a_result_are_replayed_alone(monkeypatch):
@@ -192,6 +180,18 @@ def test_jobs_without_a_result_are_replayed_alone(monkeypatch):
     assert q.get_result("a") and q.get_result("b") is None and q.is_accepted("b")
     retry = q.dequeue(timeout=1)
     assert retry.job_id == "b" and not retry.shareable             # en tête, et seul
+
+
+def test_a_missing_sandbox_does_not_drain_the_queue(monkeypatch):
+    """Simple redémarrage du service : le job n'a pas commencé, il attend."""
+    q = RedisJobQueue(fakeredis.FakeStrictRedis())
+
+    def absent(job):
+        raise main.sandbox.SandboxUnavailable("service sandbox injoignable")
+    monkeypatch.setattr(main, "run_job", absent)
+    main.process_one(q, _job("a"))
+    assert q.get_result("a") is None and q.is_accepted("a")
+    assert q.dequeue(timeout=1).job_id == "a"
 
 
 def test_a_lost_batch_loses_no_job(monkeypatch):
@@ -249,17 +249,6 @@ def test_batching_needs_the_operator_to_ask_for_it(monkeypatch):
         assert _wait(lambda: q.get_result("c")) and seen == expected
 
 
-def test_stale_job_containers_are_removed_at_startup(monkeypatch):
-    calls = []
-
-    def run(args, **k):
-        calls.append(args)
-        return type("P", (), {"returncode": 0, "stdout": "id1\nid2\n"})()
-    monkeypatch.setattr(launcher.subprocess, "run", run)
-    assert launcher.sweep_job_containers() == 2
-    assert calls[0][-1] == "name=^/?ocular-job-" and calls[1] == ["docker", "rm", "-f", "id1", "id2"]
-
-
 def test_broker_starts_its_workers_and_cleans_up_first(monkeypatch):
     r = fakeredis.FakeStrictRedis()
     monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "3")
@@ -268,7 +257,7 @@ def test_broker_starts_its_workers_and_cleans_up_first(monkeypatch):
         monkeypatch.setattr(main, name, lambda _: None)
     monkeypatch.setattr(main, "Admission", lambda: Admission(available=lambda: 100_000))
     swept, together = [], threading.Barrier(3, timeout=5)
-    monkeypatch.setattr(main, "sweep_job_containers", lambda: swept.append(r.zcard("ocular:queue")))
+    monkeypatch.setattr(main.sandbox, "sweep_jobs", lambda: swept.append(r.zcard("ocular:queue")))
     monkeypatch.setattr(main, "run_job", lambda job: together.wait() is not None and '{"ok": true}')
     q = RedisJobQueue(r)
     for i in range(3):
@@ -293,19 +282,15 @@ def test_a_container_that_floods_its_output_is_killed_and_not_believed(monkeypat
     et rien de sa sortie n'est retenu, pas même un résultat valide en tête."""
     killed = threading.Event()
 
-    def run(args, input=None, stdout=None, stderr=None, timeout=None, **k):
-        if args[:2] == ["docker", "kill"]:
-            killed.set()
-            return None
-        stdout.write(json.dumps({"job_id": "a", "result": _result("a"), "blobs": {}}).encode() + b"\n")
-        stderr.write(b"x" * 5000)
-        stdout.flush()
-        stderr.flush()
+    def run_job(kind, job_id, url, stdin, stdout, stderr):
+        os.write(stdout, json.dumps({"job_id": "a", "result": _result("a"), "blobs": {}}).encode() + b"\n")
+        os.write(stderr, b"x" * 5000)
         assert killed.wait(5), "jamais tué"
-        return type("P", (), {"returncode": 137})()
+        return 137
     monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher, "_MAX_JOB_OUTPUT", 1000)
-    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher.sandbox, "run_job", run_job)
+    monkeypatch.setattr(launcher.sandbox, "kill_job", lambda job_id: job_id == "lot-a" and killed.set())
     with pytest.raises(RuntimeError, match="hors plafond"):
         launcher.run_batch([_job("a"), _job("b")])
 
@@ -348,23 +333,16 @@ def test_one_job_of_a_batch_cannot_use_the_room_of_the_others(monkeypatch, tmp_p
     big = {"job_id": "a", "result": _result("a"), "blobs": {}, "bourre": "x" * 1500}
     _fake_container(monkeypatch, tmp_path, [big])
     monkeypatch.setattr(launcher, "_MAX_JOB_OUTPUT", 1000)       # 3000 pour le lot : non dépassé
-    with pytest.raises(RuntimeError, match="hors plafond"):
-        launcher.run_batch([_job("a"), _job("b"), _job("c")])
+    assert launcher.run_batch([_job("a"), _job("b"), _job("c")]) == {}       # chacun sera rejoué seul
 
 
 def test_a_result_far_over_its_budget_is_refused(monkeypatch, tmp_path):
     """Les résultats d'un lot restent en mémoire ensemble : leur taille est bornée."""
-    monkeypatch.setattr(launcher, "source_budget", lambda name: 1000)
-    fat = _result("a") | {"target": "https://a.test/", "verdict": "x" * 5000}
+    monkeypatch.setenv("OCULAR_MAX_RESULT_JSON_BYTES", "65536")
+    fat = _result("a") | {"target": "https://a.test/", "verdict": "x" * 200_000}
     _fake_container(monkeypatch, tmp_path, [
         {"job_id": "a", "result": fat, "blobs": {}}, {"job_id": "b", "result": _result("b"), "blobs": {}}])
     assert list(launcher.run_batch([_job("a"), _job("b")])) == ["b"]
     _fake_container(monkeypatch, tmp_path, [{"result": fat, "blobs": {}}])
-    with pytest.raises(ValueError, match="hors plafond"):
+    with pytest.raises(RuntimeError, match="hors plafond"):
         launcher.run_job(_job("a"))
-
-
-@pytest.mark.parametrize("job", [_job("a"), Job(job_id="h", profile="analysis", html="x")], ids=["capture", "analyse"])
-def test_memory_limit_is_not_doubled_by_swap(job):
-    args = launcher.build_docker_args(job)
-    assert args[args.index("--memory") + 1] == args[args.index("--memory-swap") + 1]

@@ -14,7 +14,7 @@ nom de domaine n'est qu'un segment de chemin validé — la page analysée ne
 choisit aucun hôte contacté ici. Le lien `related` désigne toutefois un hôte
 de REGISTRAIRE que rien ne garantit : chaque requête résout donc son hôte,
 refuse une IP non publique (`engine.ssrf`) et se connecte à CETTE IP-là
-(pinning, défait le DNS-rebinding) — le broker détient le socket Docker, il
+(pinning, défait le DNS-rebinding) — le broker est à portée de redis et du web, il
 ne doit jamais devenir un relais vers le réseau interne.
 
 Fail-safe : aucune fonction publique ne lève. Une consultation ratée donne

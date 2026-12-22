@@ -209,3 +209,17 @@ def test_capture_dict_form_is_final_capture_not_duplicated():
     out = validate_steps(raw)
     assert out[-1] == {"capture": {"label": "fin", "full_page": True}}
     assert sum(1 for s in out if "capture" in s) == 1
+
+
+def test_a_runner_without_network_judges_only_what_it_can_read(monkeypatch):
+    """Sans réseau, un nom ne se résout pas : refuser rendait vide toute capture
+    scriptée qui change de page. Ce qui se lit dans l'URL reste contrôlé."""
+    import engine.ssrf as ssrf
+
+    def no_dns(*_):
+        raise AssertionError("aucune résolution attendue")
+    monkeypatch.setattr(ssrf.socket, "getaddrinfo", no_dns)
+    assert validate_steps([{"goto": "https://exemple.test/"}], resolve=False)[0] == {"goto": "https://exemple.test/"}
+    for url in ("http://127.0.0.1/", "http://[::1]/", "http://169.254.169.254/", "file:///etc/passwd", "http:///x"):
+        with pytest.raises(StepValidationError):
+            validate_steps([{"goto": url}], resolve=False)

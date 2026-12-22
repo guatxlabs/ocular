@@ -1,0 +1,12 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Filtre de sortie des captures. Bibliothèque standard uniquement.
+COPY ocular_settings.py ocular_logging.py ./
+COPY engine/__init__.py engine/egress_guard.py engine/egress_service.py engine/ssrf.py ./engine/
+
+# Dossier du socket, monté en lecture seule dans les conteneurs de capture.
+RUN mkdir -p /run/ocular-egress && chown 10004:10004 /run/ocular-egress
+
+CMD ["python", "-m", "engine.egress_service"]

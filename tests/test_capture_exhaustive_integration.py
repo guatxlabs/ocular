@@ -107,7 +107,7 @@ def captures() -> dict[str, dict]:
             time.sleep(0.5)
 
         def capture(path: str) -> dict:
-            from broker.launcher import RECON_SECCOMP, base_hardening
+            from sandbox.containers import RECON_SECCOMP, base_hardening
             proc = subprocess.run(
                 [docker, "run", *base_hardening(f"ocular-exhaustive-{uuid.uuid4().hex[:8]}"),
                  "--network", net, "--security-opt", f"seccomp={RECON_SECCOMP}",

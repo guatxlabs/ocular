@@ -6,10 +6,13 @@ import base64
 import hashlib
 import os
 import re
+import secrets
 
 REF_HEX = "[0-9a-f]{64}"
 REF_RE = re.compile(r"sha256:" + REF_HEX)
 FILENAME_RE = re.compile(r"sha256_" + REF_HEX)
+# Artefact en cours d'écriture ; resté là si l'écrivain a été tué (cf. `broker.gc`).
+PARTIAL_RE = re.compile(r"\.sha256_" + REF_HEX + r"\.[0-9a-f]{16}")
 
 
 def ref_to_filename(ref: str) -> str:
@@ -59,8 +62,12 @@ def store_blobs(blobs: dict, artifacts_dir: str) -> None:
         data = base64.b64decode(b64)
         if hashlib.sha256(data).hexdigest() != ref.split(":", 1)[1]:
             continue                                # intégrité : hash != ref -> pas d'écriture
-        with open(path, "wb") as fh:
+        # Le nom promet le contenu : il n'apparaît qu'une fois l'écriture finie. Tronqué
+        # sous son nom définitif, l'artefact ne serait plus jamais réécrit.
+        partial = os.path.join(artifacts_dir, f".{fname}.{secrets.token_hex(8)}")
+        with open(partial, "wb") as fh:
             fh.write(data)
+        os.replace(partial, path)
 
 
 def filename_to_ref(fname: str) -> str:

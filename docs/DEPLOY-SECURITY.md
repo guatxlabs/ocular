@@ -8,12 +8,13 @@ Ce document distingue **ce qu'Ocular garantit dans son code** de **ce qui reste 
 
 ## 1. Ce qu'Ocular garantit dans le code (vérifié + testé)
 
-**Garde egress applicatif** (`engine/egress_guard.py`) sur les deux tiers réseau-ON (capture batch, session interactive) :
-- le navigateur est **forcé via un proxy local** (`127.0.0.1`) — Playwright `proxy=`.
+**Aucun réseau pour les pages, une seule sortie filtrée.** Une capture tourne en `--network none`, une session sur un réseau interne. Le filtre (`engine/egress_guard.py`) vit dans un autre conteneur, le service `egress` ; les runners le joignent par un socket Unix monté en lecture seule. **Un navigateur entièrement compromis n'a pas d'autre chemin** : ni l'hôte, ni les métadonnées du cloud, ni redis, ni Internet en direct. Seule exception : une session voit l'API du `web`, qui exige un jeton (§2.5).
+- le navigateur parle à un relais local (`127.0.0.1`, `engine/egress_relay.py`) qui recopie les octets vers le filtre et ne décide de rien.
+- chaque conteneur a sa part du filtre (96 connexions, 16 résolutions à la fois), reconnue par un groupe Unix qu'atteste le noyau : une page ne peut pas en priver les autres. Un conteneur compromis qui ouvre des connexions sans fin les ralentit (attente médiane mesurée : 0,2 s par connexion) sans les bloquer. Les en-têtes d'une requête sont bornés à 128 Kio et doivent arriver en 10 s.
 - chaque connexion : résolution DNS → **épinglage de l'IP** → connexion à l'IP validée, **jamais de re-résolution** (défait le DNS-rebinding) → sinon `403`.
 - **chaque redirection** est re-validée indépendamment ; le garde ne suit jamais les redirections lui-même.
 - `is_global` + **rejet multicast** (`engine/ssrf.py`) : bloque metadata/RFC1918/loopback/link-local/CGNAT/ULA/réservé/multicast (IPv4 et IPv6).
-- **fail-closed sur échec** : si le garde ne démarre pas, le navigateur n'est **pas** lancé en direct.
+- **fail-closed sur échec** : sans filtre, le navigateur n'a pas de réseau, et la capture échoue.
 
 **Prefs navigateur durcies** (`engine/browser_prefs.py`, source unique partagée par les deux tiers) — ferment les canaux egress **hors du proxy TCP** :
 - **WebRTC**, **QUIC/HTTP-3**, **WebTransport** désactivés (canaux UDP directs).
@@ -22,14 +23,15 @@ Ce document distingue **ce qu'Ocular garantit dans son code** de **ce qui reste 
 - DoH/TRR figé OFF ; télémétrie/update/Safe-Browsing/captive-portal/Normandy/push OFF (hygiène egress + anti-detect).
 
 **Séparation de privilèges & durcissement conteneur :**
-- `web` (FastAPI) **sans `docker.sock`** ; **seul le `broker`** parle à Docker.
+- **seul le service `sandbox` parle à Docker**. Il n'a aucun réseau et ne lit aucun contenu de page. Le `broker` lui demande un job ou une session par un socket Unix ; image, montages, réseau, limites et seccomp sont choisis par `sandbox`, jamais par le demandeur (`sandbox/requests.py`). Il applique aussi lui-même `OCULAR_MAX_SESSIONS` et `OCULAR_MAX_PARALLEL_JOBS` (32 jobs si la variable vaut 0).
+- la sortie d'un runner est lue dans un processus à part, sans secret dans son environnement, borné à 768 Mio et 60 s de CPU (`broker/result_reader.py`).
 - runners **éphémères**, `--cap-drop ALL`, `no-new-privileges`, **non-root**, **rootfs read-only**, tmpfs, `--pids-limit`, `--memory`.
-- **seccomp = allowlist deny-défaut** (jamais `unconfined`) : `ptrace`/`bpf`/`unshare`/`setns`/`mount`/`keyctl`/`pivot_root`/`process_vm_*`/`userfaultfd`/`init_module` **bloqués**.
+- **seccomp = allowlist deny-défaut** (jamais `unconfined`) : `ptrace`/`bpf`/`unshare`/`setns`/`mount`/`keyctl`/`pivot_root`/`process_vm_*`/`userfaultfd`/`init_module` **bloqués** ; `clone` refuse tout nouvel espace de noms, et `socket` n'accepte que les familles d'un navigateur (Unix, IPv4, IPv6, routes en lecture).
 - profil **analyse HTML = `--network none`** (isolation réseau totale).
 - **aucun port hôte publié** par les conteneurs de session (pas de `-p`) ; seul `web` publie `8000`.
 - auth Bearer fail-closed + temps-constant ; proxy WebSocket qui valide le token **avant** `accept()` (token hors URL) ; secret par session à la frontière conteneur ; store d'artefacts **content-addressed** (anti-empoisonnement).
 
-**Mode strict egress** (`OCULAR_REQUIRE_EGRESS_GUARD=1`) : le runner **REFUSE de démarrer** (fail-closed) si le garde est désactivé, au lieu de lancer un navigateur à egress direct. Un garde désactivé émet toujours un **WARNING bruyant**.
+**Mode strict egress** (`OCULAR_REQUIRE_EGRESS_GUARD=1`, le défaut du compose) : le runner **REFUSE de démarrer** (fail-closed) si le garde est désactivé, au lieu de lancer un navigateur à egress direct. Un garde désactivé émet toujours un **WARNING bruyant**.
 
 **Consultation RDAP des domaines** (`OCULAR_DOMAIN_INTEL`, ON par défaut) : après une capture, le **broker** (pas le runner) interroge le serveur RDAP officiel du TLD des domaines en cause — chaîne de redirection, page d'arrivée, cibles de formulaires, origine des fichiers — (annuaire IANA, https seul, sans redirection, 8 domaines et 10 s au plus, réponses gardées une heure en mémoire) pour en lire l'âge et le titulaire. Le registre apprend donc depuis l'IP du broker qu'on s'intéresse au domaine. `OCULAR_DOMAIN_INTEL=0` coupe ce flux sortant ; les signaux de triage de domaines restent alors muets.
 
@@ -54,10 +56,15 @@ Ce document distingue **ce qu'Ocular garantit dans son code** de **ce qui reste 
 
 ## 2. Résiduels à la charge de l'opérateur (couche réseau — INDISPENSABLE en réseau sensible)
 
-Le garde egress agit **dans le navigateur**. Il ne contraint **pas** le trafic au niveau réseau. Les points suivants **ne peuvent pas** être fermés par le seul code d'Ocular — ils exigent des contrôles L3 au déploiement. **En réseau entreprise/prod, ils sont obligatoires.**
+Avec la pile du dépôt (`docker compose`), les conteneurs qui ouvrent les pages n'ont plus de route vers votre réseau. Un composant en garde une par nature : `egress`, qui va sur Internet pour eux. Les contrôles qui suivent bornent ce qu'un `egress` défaillant ou compromis pourrait atteindre ; **en réseau entreprise/prod, posez-les.**
 
-### 2.1 Filtrage egress L3 (CRITIQUE)
-Un processus qui **échappe au bac à sable Firefox**, ou une dépendance compromise, peut ouvrir des **sockets bruts** (le seccomp autorise `socket`/`connect`, nécessaires au navigateur) et joindre directement metadata/RFC1918 — **sans passer par le garde**. De plus, le conteneur de **capture batch** tourne sur le **bridge Docker par défaut**, et chaque conteneur de **session** tourne sur un réseau docker **dédié, éphémère et non `internal`** (`ocular-sess-net-{id}`, créé au lancement de la session et détruit à son teardown).
+### 2.1 Filtrage egress L3 (HIGH ; CRITIQUE sans le service `egress`)
+**Ce que ces règles couvrent aujourd'hui :**
+- le service `egress`, seul conteneur exposé à la fois à des pages hostiles et à un réseau routé. Son code refuse les adresses internes ; ces règles tiennent même s'il se trompe ;
+- le `web` et le `broker`, qui ont eux aussi une route ;
+- **les sessions, si Docker est antérieur à la version 28** : leur réseau est interne, donc sans Internet, mais l'hôte y garde une adresse de passerelle, joignable depuis la session. À partir de Docker 28, Ocular demande un réseau sans cette adresse (`gateway_mode_ipv4=isolated`). Sinon `sandbox` l'écrit dans son journal, au démarrage ou à la création du réseau (« Docker 28 requis ») : posez alors la règle `INPUT` décrite plus bas.
+
+**Quand elles redeviennent CRITIQUES :** hors du compose (`make analyze`, tests), ou avec `OCULAR_EGRESS_GUARD=0`, les runners ont un réseau ordinaire et le filtre, s'il tourne, est dans leur conteneur. Un navigateur compromis peut alors l'ignorer. Les paragraphes ci-dessous, écrits pour ce cas, parlent de runners et de sessions routés.
 
 **⚠️ Conséquence directe sur l'écriture des règles.** Le sous-réseau d'un réseau de session est **alloué dynamiquement** par le pool d'adresses de Docker et le bridge hôte porte un nom volatil (`br-<hash>`) : **il n'existe aucun sous-réseau ni aucune interface stable à épingler pour le tier interactif**. Une règle écrite contre le sous-réseau d'un réseau nommé (l'ancien `ocular-sessions`) ou contre un `br-…` observé un jour donné **cesse silencieusement de couvrir les sessions** — le contrôle CRITIQUE dégénère alors en no-op, précisément sur la surface qui rend des pages hostiles.
 
@@ -336,18 +343,18 @@ Le périmètre stable, c'est **la ou les bases de `default-address-pools`** que 
   **En pratique, appliquer §2.1 fait de « fixer explicitement `default-address-pools`
   (§2.3) » un PRÉREQUIS**, pas une option : sans bases déclarées, vous n'avez aucune
   valeur stable et étroite à mettre derrière `-s`/`-d`.
-- **ou** réseau `internal: true` + un unique **conteneur egress-proxy** (le garde en sidecar) détenant la seule interface externe → chokepoint L3.
+- **ou** réseau `internal: true` + un unique conteneur détenant la seule interface externe : c'est ce que fait le compose du dépôt.
 - **ou** exécuter les runners dans un namespace réseau sans route vers l'interne.
 
 **Lien §2.1 ↔ §2.3 : le pool que vous fixez en §2.3 EST le périmètre des règles ci-dessus.** Les deux réglages ne sont pas indépendants — modifier `default-address-pools` sans réécrire les `-s`/`-d` de `DOCKER-USER` remet le tier interactif hors périmètre, **et** invalide les exceptions intra-base (proxy noVNC coupé).
 
 ### 2.2 Egress DNS (HIGH)
-Le garde résout **chaque** nom demandé (même ceux qu'il va bloquer) via le resolver du conteneur → une page hostile peut **exfiltrer par requêtes DNS** (`<données>.exfil.attaquant.com`) et sonder des noms internes, **même si le CONNECT TCP est ensuite refusé**.
-**À faire :** restreindre le `:53` sortant à un resolver contrôlé (loguant/allowlistant), ou `--dns <resolver_contrôlé>` sur les runners. Non fermable en Python seul.
+Le filtre résout **chaque** nom demandé (même ceux qu'il va bloquer) via le resolver du conteneur `egress` → une page hostile peut **exfiltrer par requêtes DNS** (`<données>.exfil.attaquant.com`) et sonder des noms internes, **même si le CONNECT TCP est ensuite refusé**.
+**À faire :** donner au service `egress` un resolver contrôlé (loguant/allowlistant), par `dns:` dans le compose : c'est lui, et lui seul, qui résout pour les pages. Non fermable en Python seul.
 
 ### 2.3 Isolation inter-sessions & VNC — ✅ FERMÉ DANS LE CODE (2026-07-18)
 Chaque session interactive vit désormais sur son **propre réseau docker**
-(`ocular-sess-net-{id}`), auquel le broker attache dynamiquement le conteneur
+(`ocular-sess-net-{id}`), interne, auquel `sandbox` attache dynamiquement le conteneur
 web. Deux sessions sont sur des réseaux **disjoints** : un conteneur de session
 compromis ne peut plus joindre le `:6080` (websockify, sans auth propre) ni le
 `:8090` d'un pair. Prouvé par `tests/test_session_isolation_integration.py`.
@@ -372,7 +379,7 @@ allouables sur **votre** hôte plutôt que de vous fier au plafond théorique.
 
 Avec `OCULAR_MAX_SESSIONS` à 25, une charge soutenue peut **épuiser le pool**
 (`docker network create` échoue, la session part en 504 — fail-safe mais
-dégradé, et le broker logue `session network create failed … pool d'adresses
+dégradé, et `sandbox` logue `session network create failed … pool d'adresses
 Docker épuisé ?`).
 
 **À faire** : déclarer explicitement le pool dans `/etc/docker/daemon.json`,
@@ -418,7 +425,7 @@ Le serveur reçoit `--requirepass "$OCULAR_REDIS_PASSWORD"` et `web`/`broker` li
 
 ### 2.5 Co-tenance plan de contrôle (MEDIUM)
 Depuis l'isolation réseau par session (2026-07-18), le résiduel se réduit au **seul `web`** :
-- le **`broker`** n'est attaché à **aucun** réseau de session — il se contente de créer le réseau, d'y lancer le conteneur et d'y attacher le `web` via le socket Docker. Un conteneur de session compromis **ne peut donc plus le joindre du tout** : il sort du périmètre de risque de cette section.
+- le **`broker`** n'est attaché à **aucun** réseau de session — il demande à `sandbox`, qui n'a aucun réseau, de créer la session. Un conteneur de session compromis **ne peut donc plus le joindre du tout** : il sort du périmètre de risque de cette section.
 - le **`web`** reste attaché à chaque réseau de session — c'est **nécessaire** au proxy interactif (relais RFB/noVNC vers `:6080`, pilotage `:8090`). Il est donc joignable depuis une session, protégé par l'auth Bearer ; toute future faille pré-auth deviendrait un pivot.
 
 **À faire :** pare-feu session→`web:8000` ; ne pas exposer d'API du plan de contrôle au réseau de session au-delà du strict proxy.
@@ -432,16 +439,13 @@ Dépendances pip majoritairement non épinglées (bornes `>=`, plancher seulemen
   - *Pourquoi pas `camoufox fetch` :* il installe la dernière version parue, quelle que soit la version de la bibliothèque. Un rebuild changeait donc de navigateur sans qu'aucune ligne du dépôt ne bouge.
   - *Procédure de montée :* relever le `digest` publié par GitHub pour l'archive `lin.x86_64`, changer les trois `ARG` ensemble, reconstruire, puis `make test-int`. **Rien ne propose cette montée automatiquement** (Dependabot ne lit pas ces `ARG`) : c'est un navigateur qui ouvre des pages hostiles, sa version est à revoir à chaque publication de sécurité de Firefox.
 
-- **Base du runner d'analyse épinglée par digest.** `runner_analysis/Dockerfile` est `FROM
-  mcr.microsoft.com/playwright/python:vX.Y.Z-jammy@sha256:…`. Le digest garantit l'immuabilité,
-  mais il **ne bouge jamais tout seul** : Dependabot propose une montée de *tag*, pas de digest sur
-  un tag figé. *Procédure de re-bump (à faire à chaque correctif de sécurité de la base) :*
-  1. relever le nouveau digest — `docker buildx imagetools inspect mcr.microsoft.com/playwright/python:<tag>` ;
-  2. remplacer `@sha256:…` dans `runner_analysis/Dockerfile` ;
-  3. si le **tag** change aussi, aligner la version `playwright==` du Dockerfile sur celle de la
-     base (les binaires navigateurs de l'image doivent correspondre à la version du paquet) ;
-  4. `make test` puis `make test-int` (le test d'image build et fait naviguer réellement le
-     conteneur sous durcissement complet) avant de déployer.
+- **Chromium d'analyse épinglé, et vérifié contre Google.** `runner_analysis/Dockerfile` part de `python:…-slim@sha256:…`, installe une version exacte de Playwright, et compare l'empreinte du navigateur installé à celle attendue (`CHROMIUM_SHA256`) : tout écart **fait échouer le build**. Rien d'autre qu'un Chromium sans interface n'est dans l'image.
+  - *Procédure de montée, à faire à chaque correctif de sécurité de Chromium :*
+    1. relever la dernière version de `playwright` et la version de Chromium qu'elle apporte (`playwright install --dry-run chromium-headless-shell`) ;
+    2. télécharger `chrome-headless-shell-linux64.zip` de cette version depuis le dépôt *Chrome for Testing* de Google, et relever le sha256 du binaire `chrome-headless-shell` ;
+    3. changer la version, l'empreinte et, au besoin, le digest de la base (`docker buildx imagetools inspect python:3.13-slim`) ;
+    4. `make test`, puis `make test-int`, qui analyse une vraie page sous durcissement complet.
+  - **Rien ne propose cette montée automatiquement** : Dependabot suit l'image de base, pas la version de Playwright écrite dans le Dockerfile.
 
 **Reste À faire (opérateur) :** épingler les dépendances pip avec **hashes** via un lockfile (`pip-compile --generate-hashes` de pip-tools, ou `uv lock`) et installer avec `pip install --require-hashes`. Non introduit par défaut pour ne pas ajouter silencieusement un outil de résolution au build (cf. TODO dans `pyproject.toml`).
 
@@ -450,26 +454,32 @@ Désarmée sauf `OCULAR_LLM_ENABLED=1` + `OCULAR_LLM_BASE_URL`. L'appel sortant 
 
 ### 2.8 Durcissement des conteneurs du plan de contrôle — ✅ FERMÉ DANS LE CODE (2026-07-18)
 
-**Constat d'audit.** Seul le `web` était durci. Le **`broker` n'avait aucun** des quatre flags — il tournait **root**, rootfs inscriptible, **toutes capabilities** — **alors que c'est lui, et lui seul, qui monte `/var/run/docker.sock`**. `redis` non plus. La posture était donc inversée : le tier le plus privilégié était le moins contraint.
+**Ce qui est appliqué dans `deploy/docker-compose.yml` :**
 
-**Ce qui est appliqué dans `deploy/docker-compose.yml`** — les trois services (`web`, `broker`, `redis`) portent désormais :
+| | rôle | réseau | `user:` | inscriptible |
+|---|---|---|---|---|
+| `web` | API et interface | plan de contrôle, réseaux de session | `10002` | `/tmp`, artefacts, sauvegardes |
+| `broker` | file, résultats | plan de contrôle | `10002` | `/tmp`, artefacts |
+| `sandbox` | lance les conteneurs, **seul à tenir le socket Docker** | **aucun** | `10003` + groupe du socket | `/tmp`, son socket |
+| `egress` | seule sortie des pages | le sien, sans voisin | `10004` | son socket |
+| `redis` | file et registre | plan de contrôle | `999` | `/data` (tmpfs) |
 
-| | `read_only` | `tmpfs` | `cap_drop: ALL` | `no-new-privileges` | `user:` non-root |
-|---|---|---|---|---|---|
-| `web` | ✅ | `/tmp` | ✅ | ✅ | `10002:10002` |
-| `broker` | ✅ | `/tmp` | ✅ | ✅ | `10002:10002` + `group_add` |
-| `redis` | ✅ | `/data:mode=1777` | ✅ | ✅ | `999:999` |
+Les cinq ont `read_only`, `cap_drop: ALL` et `no-new-privileges`.
 
-**⚠️ Ce que ça ne fait PAS — à lire avant de cocher quoi que ce soit.** Quiconque atteint le socket Docker peut lancer `docker run -v /:/host --privileged` et devenir **root sur l'hôte**. Ces flags **ne ferment pas** ce chemin : seul le retrait du socket le fermerait, et le broker ne peut pas fonctionner sans. Ils ferment les **étapes intermédiaires** d'une RCE dans le broker — implant persistant sur le rootfs, escalade via binaire SUID, abus de capability — et suppriment l'incohérence de posture. **Le socket Docker monté reste le risque structurel n°1 de la stack** ; le vrai correctif serait un proxy de socket filtrant (type `docker-socket-proxy`) restreignant les verbes autorisés, non fait à ce jour.
+**⚠️ Ce que ça ne fait PAS.** Quiconque atteint le socket Docker peut lancer `docker run -v /:/host --privileged` et devenir **root sur l'hôte**. Aucun durcissement de `sandbox` ne ferme ce chemin. Ce qui le protège, c'est ce qu'il ne fait pas : il n'a pas de réseau, il ne lit ni page, ni résultat, ni redis, et il refuse toute demande hors d'un contrat de quelques champs. Un `broker` compromis peut donc lancer et arrêter des captures et des sessions Ocular, dans la limite des plafonds que `sandbox` impose, **pas** choisir une image, un montage ou une option.
 
-**GID du socket Docker — action opérateur REQUISE.** Le broker étant non-root, il obtient l'accès au socket (`srw-rw---- root:docker`) via `group_add`. Ce GID est **spécifique à l'hôte** — un GID en dur casserait l'accès Docker, donc toutes les sessions interactives, sur la plupart des machines. Il est donc paramétré, avec `999` (Debian/Ubuntu standard) pour défaut :
+**Le noyau reste commun.** Une faille du noyau accessible depuis un navigateur donnerait l'hôte. `OCULAR_RUNNER_RUNTIME` choisit le moteur d'exécution des runners, pour un moteur qui interpose son propre noyau (gVisor, Kata). **Non éprouvé avec Ocular :** avec gVisor, il faut au moins autoriser les sockets Unix de l'hôte (`--host-uds=open`), par lesquels passe le service `egress`, et mesurer le coût. À valider sur votre hôte avant de compter dessus.
+
+**GID du socket Docker — action opérateur REQUISE.** `sandbox` étant non-root, il obtient l'accès au socket (`srw-rw---- root:docker`) via `group_add`. Ce GID est **spécifique à l'hôte** ; il est donc paramétré, avec `999` (Debian/Ubuntu standard) pour défaut :
 
 ```bash
 stat -c '%g' /var/run/docker.sock      # ex. 965
 echo "OCULAR_DOCKER_GID=965" >> deploy/.env
 ```
 
-En cas de mauvaise valeur, **l'échec est bruyant et sans risque de sécurité** : le broker perd le socket et les sessions échouent — il ne repasse pas root.
+En cas de mauvaise valeur, **l'échec est bruyant et sans risque de sécurité** : aucune capture ni session ne démarre, et rien ne repasse root.
+
+**En cas de panne d'un service.** `sandbox` redémarré : les captures en cours échouent avec une erreur nommée, leurs conteneurs sont retirés ; les suivantes restent en file jusqu'à son retour. `egress` redémarré : les connexions ouvertes sont coupées, les suivantes attendent jusqu'à 5 s son retour. `broker` arrêté : `sandbox` retire les conteneurs qu'il avait demandés.
 
 **Note `redis` — changement de comportement assumé.** Redis n'a jamais eu de volume : sa RDB s'écrivait sur le rootfs du conteneur (perdue à chaque recréation, conservée sur simple `restart`). Elle vit désormais sur un **tmpfs**, donc **en RAM** : les sessions ne survivent plus à un `restart` du conteneur redis. C'est délibéré — Redis porte les **secrets de session en clair**, qui n'ont pas à toucher le disque. Le `mode=1777` du tmpfs est **obligatoire** (redis tourne en uid 999, un tmpfs Docker est root:root 0755 par défaut) : sans lui, la première sauvegarde échoue et redis bascule en `MISCONF`, **refusant tout write** quelques minutes après le démarrage. Gardé par `tests/test_deploy_images.py`.
 
@@ -602,7 +612,8 @@ Une configuration qui brise l'invariant est maintenant **corrigée explicitement
 ## 3. Checklist de déploiement en réseau sensible
 
 - [ ] `OCULAR_REQUIRE_EGRESS_GUARD=1` (refus fail-closed si garde off).
-- [ ] Filtrage **egress L3** (DOCKER-USER DROP metadata+RFC1918, ou réseau `internal` + egress-proxy) — §2.1.
+- [ ] Filtrage **egress L3** (DOCKER-USER DROP metadata+RFC1918), en second rideau derrière le service `egress` — §2.1.
+- [ ] **Docker 28 ou plus récent**, pour que l'hôte n'ait pas d'adresse sur les réseaux de session ; sinon la règle `INPUT` ci-dessous est obligatoire — §2.1.
 - [ ] Si §2.1 appliquée : **exception intra-base en `RETURN`** posée **en tête** de `DOCKER-USER` pour chaque base du pool (sinon proxy noVNC/pilotage coupés), et **aucun `-j ACCEPT`** dans `DOCKER-USER` (il court-circuiterait `DOCKER-ISOLATION`) — §2.1.
 - [ ] **Surface `INPUT`** : `iptables -I INPUT -i br+ -j DROP` (+ `-i docker0`, + exception `:53` si les conteneurs résolvent via la passerelle) — `DOCKER-USER` **ne filtre pas** l'accès à l'hôte par l'IP de passerelle du bridge. Si non posée, **acter le résiduel** et vérifier qu'aucun service d'hôte n'est bindé sur `0.0.0.0` — §2.1.
 - [ ] **IPv6** : soit **désactivé** côté démon Docker, soit **mêmes règles répliquées en `ip6tables`** (`DOCKER-USER` + `INPUT`, bases IPv6 du pool, exception intra-base en `RETURN`) — les recettes IPv4 seules laissent l'IPv6 ouvert — §2.1.
@@ -610,10 +621,10 @@ Une configuration qui brise l'invariant est maintenant **corrigée explicitement
 - ~~**Isolation inter-sessions** (réseau par session / pare-feu)~~ — ✅ fermé dans le code (réseau docker par session), §2.3.
 - [ ] **Pool d'adresses Docker** déclaré explicitement (`default-address-pools`) — **prérequis** de §2.1, et le seul périmètre L3 stable ; `OCULAR_MAX_SESSIONS` ne règle que la tenue en charge — §2.3.
 - [ ] **Redis** avec `requirepass` : poser `OCULAR_REDIS_PASSWORD` dans `deploy/.env` (mécanisme câblé, défaut = pas d'auth) — §2.4.
-- [ ] **`OCULAR_DOCKER_GID`** posé à la valeur réelle de l'hôte (`stat -c '%g' /var/run/docker.sock`) — sinon le broker perd le socket et **toutes les sessions interactives échouent** — §2.8.
+- [ ] **`OCULAR_DOCKER_GID`** posé à la valeur réelle de l'hôte (`stat -c '%g' /var/run/docker.sock`) — sinon `sandbox` n'atteint pas Docker et **aucune capture ne démarre** — §2.8.
 - [ ] **`OCULAR_BIND`** laissé sur la loopback, sauf reverse-proxy authentifiant en amont — §2.9.
 - ~~**Plafonds de taille du résultat**~~ — ✅ fermé dans le code (défauts sûrs, §2.10). À ne réviser que si un tier manque de mémoire ; ne **jamais** tenter de les dé-plafonner.
-- ~~**Durcissement des conteneurs du plan de contrôle** (`read_only`/`cap_drop`/`no-new-privileges`/non-root)~~ — ✅ fermé dans le code, §2.8. **Ne ferme PAS** l'évasion via le socket Docker (§2.8), seulement ses étapes intermédiaires.
+- ~~**Durcissement des conteneurs du plan de contrôle** (`read_only`/`cap_drop`/`no-new-privileges`/non-root)~~ — ✅ fermé dans le code, §2.8. Le socket Docker n'est plus que dans `sandbox`, sans réseau ni contenu hostile (§2.8).
 - [ ] `web` **jamais exposé en direct** : derrière un reverse-proxy authentifié qui strippe les en-têtes d'identité clients ; garder `OCULAR_TOKEN` comme filet ; pare-feu session→web — §2.5.
 - [ ] Dépendances **épinglées** + checksum Camoufox — §2.6.
 - [ ] Ne **jamais** poser `OCULAR_EGRESS_GUARD=0` en prod (réservé à l'analyse d'une cible interne de confiance en environnement isolé).
@@ -623,4 +634,4 @@ Une configuration qui brise l'invariant est maintenant **corrigée explicitement
 
 ## 4. Posture
 
-La séparation de privilèges et le bac à sable process d'Ocular sont **solides** (pas d'injection de commande, seccomp strict, non-root, éphémère, analyse `--network none`). Depuis 2026-07-18, les **trois conteneurs du plan de contrôle** sont durcis de façon homogène (§2.8) — le `broker`, qui détient le socket Docker, n'est plus le tier le moins contraint de la stack. **Ce durcissement ne supprime pas le risque structurel du socket Docker monté** : il en ferme les étapes intermédiaires, pas la sortie vers l'hôte (§2.8). Le garde egress est **bien implémenté comme filtre HTTP/CONNECT** (anti-rebinding, blocage metadata/interne, canaux UDP fermés côté navigateur). **La couche à durcir au déploiement est le réseau L3** (§2) : c'est là, et non dans le code applicatif, que se joue la garantie « Ocular n'est pas un pivot » une fois posé dans un vrai réseau.
+Une page hostile est à trois frontières de votre réseau : le navigateur, son conteneur sans réseau, puis le filtre d'un autre conteneur. Le plan de contrôle est durci de façon homogène, et le socket Docker, qui vaut l'hôte, n'est tenu que par un service sans réseau ni contenu hostile (§2.8). **Restent deux risques de structure :** le noyau, commun à l'hôte et aux conteneurs, et `sandbox` lui-même. Les règles L3 (§2.1) sont un second rideau derrière `egress` ; elles redeviennent le premier si vous lancez Ocular sans ce service.

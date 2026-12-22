@@ -44,7 +44,7 @@ def _sel(v):
     return v
 
 
-def _one(step):
+def _one(step, resolve=True):
     if not isinstance(step, dict) or len(step) != 1:
         raise StepValidationError("chaque step doit être un objet mono-clé")
     (verb, arg), = step.items()
@@ -52,7 +52,7 @@ def _one(step):
         if not isinstance(arg, str) or len(arg) > 2048:
             raise StepValidationError("goto: url invalide ou trop longue")
         try:
-            validate_capture_url(arg)
+            validate_capture_url(arg, resolve)
         except ValueError as e:
             # e vient de engine.ssrf (hors périmètre de ce correctif) : on ne
             # fait pas confiance à sa longueur, on la borne ici aussi.
@@ -131,7 +131,8 @@ def _one(step):
     raise StepValidationError(f"verbe non autorisé: {verb[:64]!r}")
 
 
-def validate_steps(raw):
+def validate_steps(raw, resolve=True):
+    """`resolve=False` : sans contrôle DNS des `goto` (cf. `validate_capture_url`)."""
     if not isinstance(raw, list):
         raise StepValidationError("steps doit être une liste")
     # La borne porte sur les steps utilisateur ; la capture finale auto
@@ -140,7 +141,7 @@ def validate_steps(raw):
     effective = raw[:-1] if (raw and isinstance(raw[-1], dict) and set(raw[-1]) == {"capture"}) else raw
     if len(effective) > MAX_STEPS:
         raise StepValidationError(f"trop de steps (max {MAX_STEPS})")
-    out = [_one(s) for s in raw]
+    out = [_one(s, resolve) for s in raw]
     # capture final implicite : garantit un screenshot d'état de fin,
     # sauf si le dernier step normalisé est déjà un `capture`.
     if not (out and set(out[-1]) == {"capture"}):

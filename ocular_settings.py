@@ -12,6 +12,9 @@ chacun). De même, un intervalle à `0` produisait `sleep(0)`, soit une boucle
 folle à 100 % CPU martelant Docker et Redis.
 
 Tout nouvel accesseur numérique DOIT donc passer par `_env_int` / `_env_float`.
+
+Seule exception : les noms Docker de `_docker_name`, qui portent une protection. Lus par
+le seul service `sandbox`, et contrôlés à son démarrage.
 """
 from __future__ import annotations
 
@@ -427,6 +430,42 @@ def require_egress_guard() -> bool:
     return os.environ.get("OCULAR_REQUIRE_EGRESS_GUARD", "").strip().lower() in (
         "1", "true", "yes", "on",
     )
+
+
+def sandbox_socket() -> str:
+    """Socket Unix du service qui tient Docker (`sandbox.server`). Vide : le broker
+    exécute lui-même les commandes Docker (développement, installation sans compose)."""
+    return os.environ.get("OCULAR_SANDBOX_SOCKET", "").strip()
+
+
+def egress_socket() -> str:
+    """Socket Unix du filtre de sortie. Côté service (`engine.egress_service`), où
+    écouter ; côté runner, par où sortir — le conteneur n'a alors aucun réseau. Vide :
+    le filtre tourne dans le conteneur du navigateur."""
+    return os.environ.get("OCULAR_EGRESS_SOCKET", "").strip()
+
+
+_DOCKER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def _docker_name(variable: str) -> str:
+    """Nom d'objet Docker posé par l'exploitant, `""` s'il est absent. Une valeur
+    invalide LÈVE : l'ignorer retirerait en silence la protection qu'il a demandée."""
+    value = os.environ.get(variable, "").strip()
+    if value and not _DOCKER_NAME_RE.fullmatch(value):
+        raise ValueError(f"{variable} invalide: {value!r}")
+    return value
+
+
+def egress_volume() -> str:
+    """Volume Docker qui porte le socket du filtre de sortie, monté dans les runners."""
+    return _docker_name("OCULAR_EGRESS_VOLUME")
+
+
+def runner_runtime() -> str:
+    """Runtime Docker des runners (`runsc` pour gVisor), déclaré au préalable dans
+    `/etc/docker/daemon.json`. Vide : celui de Docker par défaut."""
+    return _docker_name("OCULAR_RUNNER_RUNTIME")
 
 
 def session_ready_timeout() -> float:

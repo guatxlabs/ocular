@@ -21,13 +21,16 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 ## Livré
 
-- **Séparation de privilèges** — le frontal web n'a jamais accès au socket Docker : il passe par
-  Redis, un broker, puis un runner **éphémère et durci** (seccomp deny par défaut, `cap-drop ALL`,
-  non-root, système de fichiers en lecture seule, `--network none` pour l'analyse).
-- **Isolation par session** — chaque session interactive vit dans son propre réseau Docker, créé au
-  lancement et détruit au démontage. Deux sessions n'ont aucune route l'une vers l'autre.
-- **Garde egress** — le runner résout puis **épingle l'IP**, refuse les adresses non publiques,
-  défait le DNS-rebinding et ne suit pas une redirection vers un réseau interne. WebRTC désactivé.
+- **Séparation de privilèges** — un seul service, `sandbox`, tient le socket Docker : sans réseau, sans
+  contenu hostile, il n'accepte que « lancer ou arrêter ce job » et choisit lui-même les options. Le
+  web et le broker n'ont aucun accès à Docker. Les runners sont **éphémères et durcis** (seccomp deny
+  par défaut sans espaces de noms ni sockets exotiques, `cap-drop ALL`, non-root, lecture seule).
+- **Aucun réseau pour les pages** — capture en `--network none`, session sur un réseau interne. Leur
+  seule sortie est le service `egress`, dans un autre conteneur : il résout, **épingle l'IP**, refuse
+  les adresses non publiques, défait le DNS-rebinding. WebRTC désactivé. Deux sessions n'ont aucune
+  route l'une vers l'autre.
+- **Lecture bornée des résultats** — la sortie d'un runner est lue dans un processus limité en mémoire
+  et en temps : un résultat piégé fait échouer son job, pas le broker.
 - **Authentification** — bearer fail-closed à comparaison temps-constant ; **forward-auth** (opt-in
   strict) derrière n'importe quel reverse-proxy ; **validation OIDC JWT dans l'application** pour un
   IdP sans proxy. Les groupes de l'IdP peuvent accorder l'admin, sans escalade possible.
@@ -55,13 +58,11 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 - **Angles morts de la capture** — shadow DOM fermés, contenu des Web Workers, en-têtes de réponse et
   adresses IP des serveurs ne sont pas relevés. Le mode interactif ne relève pas encore les
   téléchargements. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
-- **Filet egress au niveau réseau** — la garde vit dans le runner. Un filet L3 au déploiement
-  (iptables, réseau Docker restreint) couvrirait tout canal non proxifié. Responsabilité opérateur,
-  au même titre que le strip de l'en-tête forward-auth.
-- **Lecture des résultats dans le broker** — la sortie d'un runner est plafonnée en octets, pas une
-  fois désérialisée : un runner compromis peut encore faire gonfler la mémoire du broker, dont le
-  redémarrage perd les captures en cours. Remède : lecture dans un processus borné, et file qui rend
-  les jobs non terminés.
+- **Noyau partagé avec l'hôte** — `OCULAR_RUNNER_RUNTIME` accepte un moteur qui interpose son propre
+  noyau (gVisor, Kata), mais aucun n'a encore été éprouvé avec Ocular.
+- **Reprise après un arrêt du broker** — les captures en cours sont marquées interrompues, pas relancées.
+- **Navigateurs à maintenir** — Camoufox et Chromium sont épinglés par empreinte ; leur montée est un
+  geste manuel, à faire à chaque publication de sécurité.
 - **Rôles plus fins qu'admin / non-admin** — viewer, analyste. Aucun besoin ne s'est manifesté.
 - **Authentik** — la validation OIDC est éprouvée contre un Keycloak réel, pas contre Authentik.
 - **Récupération JWKS synchrone** — sur un chemin `async`, bornée (une par TTL, échéance courte).

@@ -173,7 +173,7 @@ def _run_driver(extra_args: list[str], timeout_s: int) -> dict:
         "--network", f"container:{gateway}",
         "--entrypoint", "python3",
         # Même durcissement que le tier capture en production
-        # (broker/launcher.py::build_docker_args) : si le smoke tourne sous un
+        # (sandbox/containers.py) : si le smoke tourne sous un
         # profil plus permissif, il ne prouve rien du navigateur réellement
         # déployé. `/work` doit être inscriptible : HOME/TMPDIR y pointent et
         # Camoufox y écrit son profil (cf. runner_recon/Dockerfile).
