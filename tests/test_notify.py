@@ -81,7 +81,8 @@ def test_whatever_the_refusal_an_event_alone_in_failing_is_skipped(client, answe
 
 def test_the_address_never_reaches_the_logs(client, monkeypatch):
     lines = []
-    monkeypatch.setattr(notify.log, "handle", lambda record: lines.append(record.getMessage()))
+    # Pas `caplog` : le niveau du logger dépend des tests joués avant.
+    monkeypatch.setattr(notify.log, "warning", lambda text, *args: lines.append(text % args))
     hook, _ = _webhook(client, [OSError("https://siem.test/jeton-secret")])
     EventLog(client).append({"n": 1})
     hook.step()
