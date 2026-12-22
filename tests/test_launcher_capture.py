@@ -24,7 +24,7 @@ def test_capture_args_full_hardening():
     assert "--read-only" in a
     assert "--user" in a and "10001:10001" in a
     assert "--pids-limit" in a and "512" in a
-    assert "--memory" in a and "4g" in a
+    assert "--memory" in a and "2g" in a
     assert a.count("--tmpfs") == 2
     tmpfs_values = [a[i + 1] for i, v in enumerate(a) if v == "--tmpfs"]
     assert any(v.startswith("/work:") for v in tmpfs_values)
@@ -62,12 +62,13 @@ class _FakeCompletedProcess:
 def test_run_job_analysis_passes_html_stdin_and_60s_timeout(monkeypatch, tmp_path):
     calls = {}
 
-    def fake_run(args, input=None, capture_output=None, timeout=None):
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
         calls["args"] = args
         calls["input"] = input
         calls["timeout"] = timeout
         wrapper = json.dumps({"result": {"ok": True}, "blobs": {}})
-        return _FakeCompletedProcess(returncode=0, stdout=wrapper.encode())
+        stdout.write(wrapper.encode())
+        return _FakeCompletedProcess()
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
@@ -81,12 +82,13 @@ def test_run_job_analysis_passes_html_stdin_and_60s_timeout(monkeypatch, tmp_pat
 def test_run_job_capture_no_stdin_90s_timeout_and_url_arg(monkeypatch, tmp_path):
     calls = {}
 
-    def fake_run(args, input=None, capture_output=None, timeout=None):
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
         calls["args"] = args
         calls["input"] = input
         calls["timeout"] = timeout
         wrapper = json.dumps({"result": {"ok": True}, "blobs": {}})
-        return _FakeCompletedProcess(returncode=0, stdout=wrapper.encode())
+        stdout.write(wrapper.encode())
+        return _FakeCompletedProcess()
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
@@ -99,11 +101,12 @@ def test_run_job_capture_no_stdin_90s_timeout_and_url_arg(monkeypatch, tmp_path)
 
 
 def test_run_job_nonzero_returncode_raises_runtime_error(monkeypatch, tmp_path):
-    def fake_run(args, input=None, capture_output=None, timeout=None):
-        return _FakeCompletedProcess(returncode=1, stdout=b"", stderr=b"boom")
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
+        stderr.write(b"boom")
+        return _FakeCompletedProcess(returncode=1)
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="boom"):
         run_job(Job(job_id="j3", profile="analysis", html="x"))

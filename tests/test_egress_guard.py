@@ -229,3 +229,191 @@ async def test_absolute_http_relay_rewrites_to_origin_form_with_mocked_check(gua
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def test_http_connection_is_never_reused(guard, monkeypatch):
+    """Le garde ne lit que la première requête d'une connexion. Réutilisée, elle
+    portait les suivantes en forme « proxy » jusqu'au site visité, qui voyait ainsi
+    qu'il était observé."""
+    received: list[bytes] = []
+
+    async def handle(reader, writer):
+        received.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b"HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n"
+                     b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nConnection: Keep-Alive\r\nKeep-Alive: timeout=60\r\n"
+                     b"Content-Length: 2\r\n\r\nok")
+        await writer.drain()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", lambda host, port=0: "127.0.0.1")
+        reader, writer = await _open_client(guard.port)
+        writer.write(f"GET http://a.invalid:{port}/x HTTP/1.1\r\nHost: a.invalid\r\nX-Garde: oui\r\n"
+                     "Connection: keep-alive\r\nProxy-Connection: keep-alive\r\n\r\n".encode())
+        await writer.drain()
+        answer = await asyncio.wait_for(reader.readuntil(b"\r\n\r\nok"), timeout=5)
+        lines = received[0].split(b"\r\n")
+        assert lines[0] == b"GET /x HTTP/1.1" and b"X-Garde: oui" in lines
+        assert [h for h in lines if b"onnection" in h] == [b"Connection: close"]
+        # Le site garde la connexion ouverte et l'annonce : le navigateur doit lire l'inverse.
+        assert b"HTTP/1.1 103 Early Hints" in answer and b"\r\nSet-Cookie: a=1\r\n" in answer
+        assert answer.count(b"Connection: close") == 1 and b"keep-alive" not in answer.lower()
+        writer.close()
+    finally:
+        server.close()
+
+
+async def test_a_slow_name_does_not_stop_the_others(guard, monkeypatch):
+    import time
+
+    def slow(host, port=0):
+        time.sleep(0.5)
+        return None
+    monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", slow)
+
+    async def ask(i):
+        reader, writer = await _open_client(guard.port)
+        writer.write(f"CONNECT h{i}.invalid:443 HTTP/1.1\r\n\r\n".encode())
+        await writer.drain()
+        assert "403" in await _read_status_line(reader)
+        writer.close()
+    start = time.monotonic()
+    await asyncio.gather(*(ask(i) for i in range(4)))
+    assert time.monotonic() - start < 1.5            # 2 s si les résolutions se suivent
+
+
+@pytest.mark.parametrize("sent,expected", [
+    # Fins de ligne nues, nom suivi d'une espace.
+    (b"HTTP/1.1 200 OK\nX: 1\nConnection : keep-alive\n\nok",
+     b"HTTP/1.1 200 OK\nX: 1\nConnection: close\r\n\nok"),
+    # Plus d'en-têtes, et plus longs, que ce que lit le garde côté requête.
+    (b"HTTP/1.1 200 OK\r\n" + b"A: b\r\n" * 500 + b"L: " + b"x" * 200_000 + b"\r\n\r\nok",
+     b"HTTP/1.1 200 OK\r\n" + b"A: b\r\n" * 500 + b"L: " + b"x" * 200_000 + b"\r\nConnection: close\r\n\r\nok"),
+    # Une ligne du CORPS qui ressemble à un en-tête n'est pas touchée.
+    (b"HTTP/1.0 200 OK\r\n\r\nConnection: keep-alive\r\nfin",
+     b"HTTP/1.0 200 OK\r\nConnection: close\r\n\r\nConnection: keep-alive\r\nfin"),
+    # Pas du HTTP/1, ou réponse coupée : relayé tel quel.
+    (b"<h1>nu</h1>\n\nConnection: x\n", b"<h1>nu</h1>\n\nConnection: x\n"),
+    (b"HTTP/1.1 200 OK\r\nX: 1", b"HTTP/1.1 200 OK\r\nX: 1"),
+], ids=["lf-seul", "tres-gros", "corps", "http09", "coupe"])
+async def test_odd_responses_reach_the_browser_intact(guard, monkeypatch, sent, expected):
+    """Sinon un site rendrait sa page illisible à Ocular, et à lui seul."""
+    async def handle(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(sent)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", lambda host, port=0: "127.0.0.1")
+        reader, writer = await _open_client(guard.port)
+        writer.write(f"GET http://a.invalid:{port}/ HTTP/1.1\r\nHost: a.invalid\r\n\r\n".encode())
+        await writer.drain()
+        assert await asyncio.wait_for(reader.read(), timeout=5) == expected
+        writer.close()
+    finally:
+        server.close()
+
+
+async def test_names_that_never_answer_hold_back_neither_the_page_nor_the_result(monkeypatch):
+    """Une page peut réclamer des centaines de noms à un DNS muet : ni l'analyse des
+    corps (threads d'asyncio) ni la sortie du résultat ne doivent les attendre."""
+    import threading
+    import time
+    release = threading.Event()
+    monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", lambda host, port=0: release.wait(10) and None)
+    guard = EgressGuard(connect_timeout=0.5)
+    port = await guard.start()
+
+    async def ask(i):
+        reader, writer = await _open_client(port)
+        writer.write(f"CONNECT h{i}.invalid:443 HTTP/1.1\r\n\r\n".encode())
+        await writer.drain()
+        await asyncio.wait_for(reader.read(), timeout=5)      # rendu à l'échéance, pas avant la réponse
+        writer.close()
+    try:
+        start = time.monotonic()
+        asks = asyncio.gather(*(ask(i) for i in range(60)))
+        await asyncio.sleep(0.1)
+        await asyncio.wait_for(asyncio.to_thread(int), timeout=0.3)
+        await asks
+        await guard.stop()
+        await asyncio.get_running_loop().shutdown_default_executor()     # ce que fait `asyncio.run`
+        assert time.monotonic() - start < 3
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("body", [b"", b"champ=1&x=" + b"y" * 100_000], ids=["get", "post"])
+async def test_a_second_request_never_reaches_the_first_site(guard, monkeypatch, body):
+    """Le site masque son en-tête de réponse pour que la connexion reste ouverte.
+    Relayée, la requête suivante lui donnerait la parole au nom d'un autre domaine."""
+    guard._idle_timeout = 60          # fermée tout de suite, pas faute d'activité
+    received = bytearray()
+    done = asyncio.Event()
+
+    async def handle(reader, writer):
+        while len(received) < len(body) or b"\r\n\r\n" not in received:
+            received.extend(await reader.read(65536))
+        writer.write(b"http/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+        await writer.drain()
+        while chunk := await reader.read(65536):
+            received.extend(chunk)
+        done.set()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", lambda host, port=0: "127.0.0.1")
+        reader, writer = await _open_client(guard.port)
+        writer.write(f"POST http://pirate.invalid:{port}/ HTTP/1.1\r\nHost: pirate.invalid\r\n"
+                     f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        await writer.drain()
+        await asyncio.wait_for(reader.readuntil(b"ok"), timeout=5)
+        writer.write(b"GET http://banque.invalid/ HTTP/1.1\r\nHost: banque.invalid\r\n\r\n")
+        await writer.drain()
+        assert await asyncio.wait_for(reader.read(), timeout=5) == b""        # fermée, sans réponse
+        await asyncio.wait_for(done.wait(), timeout=5)
+        assert b"banque" not in received and received.endswith(body)
+        writer.close()
+    finally:
+        server.close()
+
+
+async def test_a_request_of_unknown_length_is_refused(guard, monkeypatch):
+    monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", lambda host, port=0: pytest.fail("rien ne doit sortir"))
+    for header in ("Transfer-Encoding: chunked", "Content-Length: -1", "Content-Length: 1x"):
+        reader, writer = await _open_client(guard.port)
+        writer.write(f"POST http://a.invalid/ HTTP/1.1\r\nHost: a.invalid\r\n{header}\r\n\r\n".encode())
+        await writer.drain()
+        assert "411" in await _read_status_line(reader)
+        writer.close()
+
+
+async def test_a_second_request_glued_to_the_first_is_cut_off(guard, monkeypatch):
+    received = bytearray()
+    done = asyncio.Event()
+
+    async def handle(reader, writer):
+        while chunk := await reader.read(65536):
+            received.extend(chunk)
+        done.set()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", lambda host, port=0: "127.0.0.1")
+        reader, writer = await _open_client(guard.port)
+        writer.write(f"POST http://pirate.invalid:{port}/ HTTP/1.1\r\nHost: pirate.invalid\r\n"
+                     "Content-Length: 3\r\n\r\nx=1GET http://banque.invalid/ HTTP/1.1\r\n\r\n".encode())
+        await writer.drain()
+        await asyncio.wait_for(done.wait(), timeout=5)
+        assert received.endswith(b"\r\n\r\nx=1")
+        writer.close()
+    finally:
+        server.close()

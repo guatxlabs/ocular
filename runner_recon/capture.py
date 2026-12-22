@@ -39,7 +39,7 @@ from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html  #
 from engine.steps import validate_steps  # noqa: E402
 from engine.urlnorm import url_input_hash  # noqa: E402
 from engine.verdict import compute_capture_verdict  # noqa: E402
-from engine.wrapper import NetworkCapture, ResultBuilder, emit_wrapper  # noqa: E402
+from engine.wrapper import NetworkCapture, ResultBuilder, emit_job, emit_wrapper  # noqa: E402
 from ocular_settings import capture_observe_seconds  # noqa: E402
 from runner_recon.observe import Observed, PageObserver  # noqa: E402
 from runner_recon.steps_exec import run_steps  # noqa: E402
@@ -279,6 +279,16 @@ _TURNSTILE_POST_CLICK_WAIT_S = 4
 _CF_INDICATOR_JS = CF_INDICATOR_JS
 _CF_INDICATOR_POLL_ATTEMPTS = 6
 _CF_INDICATOR_POLL_INTERVAL_S = 0.6
+_CF_SEARCH_S = _CF_INDICATOR_POLL_ATTEMPTS * _CF_INDICATOR_POLL_INTERVAL_S
+
+
+async def _challenge_present(page: Any) -> bool:
+    """Un challenge Cloudflare apparaît-il dans la fenêtre d'injection ?"""
+    for _ in range(_CF_INDICATOR_POLL_ATTEMPTS):
+        if await page.evaluate(_CF_INDICATOR_JS):
+            return True
+        await asyncio.sleep(_CF_INDICATOR_POLL_INTERVAL_S)
+    return False
 
 
 async def solve_turnstile(
@@ -323,13 +333,7 @@ async def solve_turnstile(
     boucle de retry, juste des `evaluate` légers. Présent (même tardivement)
     -> la boucle de retry vision + solve ci-dessous s'exécute exactement comme
     avant."""
-    indicator = False
-    for _ in range(_CF_INDICATOR_POLL_ATTEMPTS):
-        if await page.evaluate(_CF_INDICATOR_JS):
-            indicator = True
-            break
-        await asyncio.sleep(_CF_INDICATOR_POLL_INTERVAL_S)
-    if not indicator:
+    if not await _challenge_present(page):
         return None  # AUCUN challenge CF -> tri-état N.A. (pas un « non passé »)
 
     det = None
@@ -533,27 +537,38 @@ async def _camoufox_session() -> AsyncIterator[Any]:
 
 
 async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, dict[str, bytes]]:
+    """Capture dans un navigateur À ELLE : lancé pour cette URL, jeté après."""
+    started = time.monotonic()
+    async with _camoufox_session() as browser:
+        return await _capture_in(browser, url, started, timeout_ms)
+
+
+class NeedsOwnBrowser(Exception):
+    """La page ne peut pas être capturée dans un navigateur partagé."""
+
+
+async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 45000,
+                      shared: bool = False) -> tuple[OcularResult, dict[str, bytes]]:
     """Pilote Camoufox (anti-detect Firefox headed, Xvfb) : navigue vers `url`,
     tente de résoudre un Turnstile interactif via la vision (template matching)
     + clic OS xdotool (cf. runner_recon/vision.py, porté d'un socle
-    d'automatisation navigateur interne), capture screenshots/réseau/DOM, puis
-    délègue l'assemblage du résultat à `build_result`."""
-    import vision  # copié dans runner_recon/, sur le PYTHONPATH du conteneur
+    d'automatisation navigateur interne), observe la page, capture
+    screenshots/réseau/DOM, puis délègue l'assemblage à `build_result`.
 
-    started = time.monotonic()
+    `shared` : d'autres pages sont ouvertes dans ce navigateur. Un challenge y
+    lève `NeedsOwnBrowser` — sa résolution clique À L'ÉCRAN, où les fenêtres se
+    recouvrent : le clic irait à une autre page."""
     capture = NetworkCapture()
     screenshots: list[tuple[int, str, bytes]] = []
     turnstile_solved = None   # tri-état : None = aucun challenge (défaut), True/False sinon
-    # (dom_html/title/final_url ne sont plus prédéclarés ici : `_capture_dom`
-    # ne lève jamais, donc la seule affectation qui compte est celle après le
-    # `async with` ci-dessous — cf. `_capture_dom`.)
 
-    async with _camoufox_session() as ctx:
-        page = await ctx.new_page()
+    page = await browser.new_page()
+    try:
         observer = PageObserver(capture)
         observer.attach(page)
 
         await _goto_with_fallback(page, url, timeout_ms, capture.console)
+        loaded = time.monotonic()
 
         png0 = await page.screenshot(full_page=False)
         screenshots.append((0, "initial", png0))
@@ -562,9 +577,16 @@ async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, 
         # rendu async du widget) + mapping viewport->écran + clic OS xdotool +
         # vérif post-clic (cf. solve_turnstile, cause racine détaillée là-bas).
         try:
-            turnstile_solved = await solve_turnstile(
-                page, screenshots, capture.console, vision, next_index=len(screenshots)
-            )
+            if shared:
+                if await _challenge_present(page):
+                    raise NeedsOwnBrowser(url)
+            else:
+                import vision  # copié dans runner_recon/, sur le PYTHONPATH du conteneur
+                turnstile_solved = await solve_turnstile(
+                    page, screenshots, capture.console, vision, next_index=len(screenshots)
+                )
+        except NeedsOwnBrowser:
+            raise
         except Exception as exc:
             capture.console.append({"level": "warning", "text": f"turnstile: {type(exc).__name__}"})
 
@@ -574,9 +596,15 @@ async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, 
         def left(reserve: float = 0.0) -> float:
             return max(1.0, started + _CAPTURE_BUDGET_S - reserve - time.monotonic())
 
+        # Un challenge résolu amène une AUTRE page : l'observation repart de zéro.
+        # Le temps passé à en chercher un compte, mais pas au-delà de sa durée normale :
+        # une page qui gèle son script pendant ce temps n'a rien montré.
+        since = max(loaded, time.monotonic() - _CF_SEARCH_S) if turnstile_solved is None else None
+        spent = time.monotonic() - since if since is not None else 0.0
         low, high = capture_observe_seconds()
-        await observer.settle(min(low, left(_AFTER_OBSERVATION_S)), min(high, left(_AFTER_OBSERVATION_S)),
-                              expects_redirect=lambda: _announces_redirect(page))
+        await observer.settle(min(low, spent + left(_AFTER_OBSERVATION_S)),
+                              min(high, spent + left(_AFTER_OBSERVATION_S)),
+                              expects_redirect=lambda: _announces_redirect(page), since=since)
 
         dom_html, title, final_url = await _bounded_dom(
             page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
@@ -584,12 +612,36 @@ async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, 
             await asyncio.wait_for(_final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
+    finally:
+        if shared:
+            # Ferme le CONTEXTE (cookies, stockage, popups), pas seulement la page.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(page.context.close(), 5)
 
     return build_result(
         url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=capture.truncation(),
         redirect_chain=capture.redirect_chain(), observed=observed,
     )
+
+
+async def capture_batch(jobs: list[dict[str, str]], emit: Any) -> None:
+    """Captures de plusieurs URL dans UN navigateur, chacune dans son contexte.
+
+    `emit(job_id, résultat, blobs)` est appelé dès qu'une capture aboutit. Un job
+    qui échoue, ou qui exige son propre navigateur, n'est PAS émis : le broker le
+    rejoue seul. Un résultat d'erreur ici mentirait — la panne peut venir d'une
+    autre page du lot."""
+    started = time.monotonic()
+    async with _camoufox_session() as browser:
+        async def one(job: dict[str, str]) -> None:
+            try:
+                result, blobs = await _capture_in(browser, job["url"], started, shared=True)
+            except Exception as exc:  # noqa: BLE001 - rejoué seul par le broker
+                log.warning("job_id=%s shared capture abandoned err=%s", job["job_id"], type(exc).__name__)
+                return
+            emit(job["job_id"], result, blobs)
+        await asyncio.gather(*(one(job) for job in jobs))
 
 
 # Compte à rebours vers une autre page. `location` seul ne suffit pas (il est dans
@@ -835,7 +887,13 @@ def main() -> None:
     # argument CLI/env — pas de fuite dans `docker inspect`) : optionnel ici,
     # re-imposé plus bas seulement si aucun job scripté n'est reçu.
     ap.add_argument("--url", required=False, default=None)
+    # Plusieurs URL dans un navigateur, `{"jobs": [{"job_id", "url"}]}` sur stdin.
+    ap.add_argument("--batch", action="store_true")
     args = ap.parse_args()
+
+    if args.batch:
+        asyncio.run(capture_batch(json.load(sys.stdin)["jobs"], emit_job))
+        return
 
     try:
         payload = _read_stdin_payload()

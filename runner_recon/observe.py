@@ -250,14 +250,18 @@ class PageObserver:
     # -- temps -------------------------------------------------------------
 
     async def settle(self, minimum: float, maximum: float,
-                     expects_redirect: Optional[Callable[[], Awaitable[bool]]] = None) -> None:
+                     expects_redirect: Optional[Callable[[], Awaitable[bool]]] = None,
+                     since: Optional[float] = None) -> None:
         """Attend que la page ait fini d'agir : au moins `minimum`, puis jusqu'au
         calme réseau, au plus `maximum`.
 
         `expects_redirect` est interrogé UNE fois au minimum : une page qui porte
         une redirection différée et n'a pas encore bougé est observée jusqu'au
-        maximum. Le silence d'une page à compte à rebours n'est pas du calme."""
-        start = self._clock()
+        maximum. Le silence d'une page à compte à rebours n'est pas du calme.
+
+        `since` : instant du chargement, si du temps d'observation s'est déjà
+        écoulé (recherche d'un challenge). La page n'a pas arrêté d'agir pendant."""
+        start = self._clock() if since is None else since
         hops = len(self._capture.navigations)
         waiting: Optional[bool] = None
         while (elapsed := self._clock() - start) < maximum:

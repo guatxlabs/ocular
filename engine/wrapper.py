@@ -1067,3 +1067,10 @@ def emit_wrapper(result: OcularResult, blobs: dict[str, bytes]) -> None:
     """Écrit `{result, blobs(base64)}` sur stdout — LE seul flux stdout du
     runner, consommé par broker/launcher.py. Les logs partent ailleurs (stderr)."""
     sys.stdout.write(json.dumps(wrapper_payload(result, blobs)) + "\n")
+
+
+def emit_job(job_id: str, result: OcularResult, blobs: dict[str, bytes]) -> None:
+    """Une ligne par job (mode lot) : le wrapper habituel, plus `job_id`. Vidée
+    aussitôt : ce qui est sorti survit si le navigateur meurt ensuite."""
+    sys.stdout.write(json.dumps({"job_id": job_id, **wrapper_payload(result, blobs)}) + "\n")
+    sys.stdout.flush()

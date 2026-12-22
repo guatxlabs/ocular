@@ -34,6 +34,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 - **Capture dans la durée** — la page est observée au moins 8 s : redirections tardives, appels
   différés, téléchargements (empreinte seule, fichier jamais conservé), popups, iframes, shadow DOM
   et scripts externes. Navigateur épinglé par version et sha256, sans bloqueur de publicité.
+- **Captures parallèles** — nombre déduit de l'hôte, admission selon sa mémoire libre, limites de
+  CPU et de mémoire par conteneur. Mode lot en option, plusieurs pages par navigateur, avec reprise
+  individuelle de tout ce qui échoue.
 - **Verdict** — calculé à partir des détecteurs, corroboré plutôt que déclenché par un signal isolé,
   et **jamais écrasé** par la révision d'un analyste, qui est enregistrée à côté avec son auteur.
 - **Sauvegardes** — SQLite auto-contenu, dédup par empreinte du contenu, provenance (qui, quand,
@@ -45,15 +48,20 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 ## Ce qui reste ouvert
 
-- **Débit** — le broker traite une capture à la fois, et chacune lance son navigateur (~25 s, ~1 Gio).
-  Plusieurs captures en parallèle, puis des conteneurs préchauffés à usage unique, sont l'étape
-  suivante.
+- **Éviter des captures** — ouvrir une vraie page coûte 12 à 28 s de CPU, quoi qu'on règle. Au-delà de
+  quelques dizaines par minute, le gain ne vient plus du navigateur mais de ce qu'on ne lui donne
+  pas : résultat réutilisé pour une URL déjà vue, première passe sans navigateur, priorités et quotas
+  par analyste, borne de la file.
 - **Angles morts de la capture** — shadow DOM fermés, contenu des Web Workers, en-têtes de réponse et
   adresses IP des serveurs ne sont pas relevés. Le mode interactif ne relève pas encore les
   téléchargements.
 - **Filet egress au niveau réseau** — la garde vit dans le runner. Un filet L3 au déploiement
   (iptables, réseau Docker restreint) couvrirait tout canal non proxifié. Responsabilité opérateur,
   au même titre que le strip de l'en-tête forward-auth.
+- **Lecture des résultats dans le broker** — la sortie d'un runner est plafonnée en octets, pas une
+  fois désérialisée : un runner compromis peut encore faire gonfler la mémoire du broker, dont le
+  redémarrage perd les captures en cours. Remède : lecture dans un processus borné, et file qui rend
+  les jobs non terminés.
 - **Rôles plus fins qu'admin / non-admin** — viewer, analyste. Aucun besoin ne s'est manifesté.
 - **Authentik** — la validation OIDC est éprouvée contre un Keycloak réel, pas contre Authentik.
 - **Récupération JWKS synchrone** — sur un chemin `async`, bornée (une par TTL, échéance courte).

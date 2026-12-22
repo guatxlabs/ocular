@@ -35,3 +35,10 @@ def _no_observation_wait(monkeypatch):
     navigateur factice. Les tests de la durée elle-même posent leurs valeurs."""
     monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "0")
     monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_MAX_S", "0")
+
+
+@pytest.fixture(autouse=True)
+def _single_worker(monkeypatch):
+    """Un seul travailleur, dans le thread du test : le parallélisme a ses propres
+    tests (tests/test_capacity.py)."""
+    monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "1")

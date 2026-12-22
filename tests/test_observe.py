@@ -525,3 +525,101 @@ async def test_leaving_the_page_is_neither_an_error_nor_retried_in_http(message)
     console = []
     await cap._goto_with_fallback(Page(), "https://x.test/f.exe", 1000, console)
     assert calls == ["https://x.test/f.exe"] and console == []
+
+
+# --- navigateur partagé -----------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_time_already_spent_on_the_page_counts_as_observation(monkeypatch):
+    page, clock = _Page(), _Clock(monkeypatch)
+    obs = PageObserver(NetworkCapture(), clock=clock)
+    obs.attach(page)
+    clock.now = 3.0                                  # 3 s de recherche d'un challenge
+    await obs.settle(8, 15, since=0.0)
+    assert 8 <= clock.now < 8.5
+
+
+class _SharedPage(_Page):
+    def __init__(self, challenge=False):
+        super().__init__()
+        self.challenge, self.context = challenge, self
+        self.context_closed = False
+
+    async def goto(self, url, **k):
+        self.url = url
+
+    async def screenshot(self, **k):
+        return b"png"
+
+    async def evaluate(self, js):
+        return self.challenge if js == cap._CF_INDICATOR_JS else ""
+
+    async def content(self):
+        return "<html><body><p>x</p></body></html>"
+
+    async def title(self):
+        return "t"
+
+    async def close(self):
+        self.context_closed = True
+
+
+def _shared_browser(monkeypatch, pages):
+    class Browser:
+        async def new_page(self):
+            page = pages.pop(0)
+            if isinstance(page, Exception):
+                raise page
+            return page
+
+    @cap.contextlib.asynccontextmanager
+    async def session():
+        yield Browser()
+    monkeypatch.setattr(cap, "_camoufox_session", session)
+    monkeypatch.setattr(cap, "_CF_INDICATOR_POLL_INTERVAL_S", 0)
+
+
+@pytest.mark.asyncio
+async def test_batch_emits_what_succeeds_and_stays_silent_on_the_rest(monkeypatch):
+    ok, challenged = _SharedPage(), _SharedPage(challenge=True)
+    _shared_browser(monkeypatch, [ok, challenged, RuntimeError("navigateur mort")])
+    out = []
+    await cap.capture_batch([{"job_id": j, "url": f"https://{j}.test/"} for j in ("a", "defi", "mort")],
+                            lambda job_id, result, blobs: out.append((job_id, result.target, result.verdict)))
+    assert out == [("a", "https://a.test/", "benign")]       # jamais un « unknown » pour la panne d'un voisin
+    assert ok.context_closed and challenged.context_closed
+
+
+def test_batch_mode_writes_one_line_per_job(monkeypatch, capsys):
+    import io
+    import json
+    import sys
+    _shared_browser(monkeypatch, [_SharedPage(), _SharedPage()])
+    monkeypatch.setattr(sys, "argv", ["capture", "--batch"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"jobs": [
+        {"job_id": "a", "url": "https://a.test/"}, {"job_id": "b", "url": "https://b.test/"}]})))
+    cap.main()
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert {(d["job_id"], d["result"]["target"]) for d in lines} == {("a", "https://a.test/"), ("b", "https://b.test/")}
+    assert all(d["blobs"] for d in lines)
+
+
+@pytest.mark.asyncio
+async def test_a_page_frozen_during_the_challenge_search_gains_nothing(monkeypatch):
+    """Elle bloque son script 20 s, puis agit : ce gel ne vaut pas observation."""
+    seen = {}
+
+    class Frozen(_SharedPage):
+        async def evaluate(self, js):
+            if js == cap._CF_INDICATOR_JS and not seen:
+                seen["gel"] = real() + 20
+                monkeypatch.setattr(cap.time, "monotonic", lambda: real() + 20)
+            return await super().evaluate(js)
+    real = cap.time.monotonic
+
+    async def settle(self, low, high, *, expects_redirect=None, since=None):
+        seen["credit"] = cap.time.monotonic() - since
+    monkeypatch.setattr(PageObserver, "settle", settle)
+    _shared_browser(monkeypatch, [Frozen()])
+    await cap.capture_batch([{"job_id": "a", "url": "https://a.test/"}], lambda *a: None)
+    assert seen["credit"] <= cap._CF_SEARCH_S + 0.5

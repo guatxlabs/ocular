@@ -9,10 +9,11 @@ from datetime import datetime, timezone
 
 import redis
 
+from broker.capacity import Admission, batch_size, parallel_jobs
 from broker.gc import collect
-from broker.launcher import run_job
+from broker.launcher import run_batch, run_job, sweep_job_containers
 from broker.sessions import launch_session, purge_session_results, reap, stop_session, sweep_orphans
-from bus.queue import RedisJobQueue
+from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
 from ocular_logging import get_logger
 from ocular_settings import (
@@ -72,6 +73,27 @@ def process_one(queue: RedisJobQueue, job) -> None:
     else:
         log.info("job done job_id=%s", job.job_id)
     queue.set_result(job.job_id, result_json, ttl=result_ttl())
+
+
+def process_batch(queue: RedisJobQueue, jobs: list[Job]) -> None:
+    """Traite plusieurs captures dans un même navigateur. Tout job sans résultat
+    est remis en file pour être rejoué SEUL : une page qui fait tomber le navigateur
+    ralentit ses voisines, elle ne décide pas de leur résultat."""
+    for job in jobs:
+        try:
+            queue.mark_accepted(job.job_id, job_ttl())
+        except Exception:  # noqa: BLE001 - best-effort, cf. process_one
+            pass
+    try:
+        results = run_batch(jobs)
+    except Exception as exc:  # noqa: BLE001 - lot perdu : chacun sera rejoué
+        log.error("batch failed jobs=%d err=%s", len(jobs), str(exc)[:200])
+        results = {}
+    for job in jobs:
+        if job.job_id in results:
+            queue.set_result(job.job_id, results[job.job_id], ttl=result_ttl())
+        else:
+            queue.requeue_alone(job)
 
 
 def process_session_cmd(cmd: dict, registry: SessionRegistry) -> None:
@@ -340,6 +362,10 @@ def run_forever() -> None:
         sweep_orphans(registry)
     except Exception as exc:  # noqa: BLE001 - le démarrage ne dépend pas du sweep
         log.error("startup orphan sweep error err=%s", str(exc)[:200])
+    try:
+        sweep_job_containers()
+    except Exception as exc:  # noqa: BLE001 - même règle
+        log.error("startup job sweep error err=%s", str(exc)[:200])
     _start_reaper(client)
     _start_gc(client)
     # …puis EN CONTINU : un orphelin peut aussi naître en cours de vie (teardown
@@ -356,6 +382,18 @@ def run_forever() -> None:
     # que le broker finissait par lancer le conteneur : session_id vivant perdu
     # côté client, conteneur ~4 g + sous-réseau Docker retenus entre-temps.
     _start_session_cmds(client)
+    # Plusieurs travailleurs, identiques : l'un d'eux est ce thread-ci. Ils se
+    # partagent la file Redis (`blpop` ne rend un élément qu'à un seul).
+    workers, admission = parallel_jobs(), Admission()
+    log.info("job workers=%d pages_per_browser=%d", workers, batch_size())
+    for i in range(1, workers):
+        threading.Thread(target=_job_loop, args=(queue, admission), daemon=True,
+                         name=f"ocular-job-{i}").start()
+    _job_loop(queue, admission)
+
+
+def _job_loop(queue: RedisJobQueue, admission: Admission) -> None:
+    """Boucle d'un travailleur. Ne rend jamais la main."""
     while True:
         # Le DÉPILAGE est gardé : la désérialisation (pydantic `Job`)
         # a lieu dans `dequeue`, hors du `try` de traitement ci-dessous. Un seul
@@ -369,18 +407,29 @@ def run_forever() -> None:
         except Exception as exc:  # noqa: BLE001 - élément illisible : on l'abandonne
             log.error("job illisible ignoré err=%s", type(exc).__name__)
             continue
-        if job is not None:
-            try:
-                process_one(queue, job)
-            except Exception as exc:  # le broker SURVIT à une erreur de traitement
-                # Symétrie avec le chemin session-cmd ci-dessous : sans ce garde,
-                # une erreur (ex. Redis qui hoquette dans set_result, job déjà
-                # blpop'é) remonterait jusqu'au `while True` et TUERAIT le broker
-                # (threads reaper/gc morts, job perdu sans résultat). Best-effort
-                # de marquer le job en erreur pour ne pas laisser un fantôme.
-                log.error("job processing failed job_id=%s err=%s", job.job_id, str(exc)[:200])
+        if job is None:
+            continue
+        jobs = [job]
+        try:
+            # On ne prend que ce qui attend DÉJÀ : un job isolé part tout de suite.
+            if job.shareable and batch_size() > 1:
+                jobs += queue.dequeue_shareable(batch_size() - 1)
+            with admission.slot(pages=len(jobs)):
+                if len(jobs) > 1:
+                    process_batch(queue, jobs)
+                else:
+                    process_one(queue, job)
+        except Exception as exc:  # le broker SURVIT à une erreur de traitement
+            # Symétrie avec le chemin session-cmd ci-dessous : sans ce garde,
+            # une erreur (ex. Redis qui hoquette dans set_result, job déjà
+            # blpop'é) remonterait jusqu'au `while True` et TUERAIT le broker
+            # (threads reaper/gc morts, job perdu sans résultat). Best-effort
+            # de marquer le job en erreur pour ne pas laisser un fantôme.
+            for lost in jobs:
+                log.error("job processing failed job_id=%s err=%s", lost.job_id, str(exc)[:200])
                 try:
-                    queue.set_result(job.job_id, error_result(job.job_id, exc))
+                    if queue.get_result(lost.job_id) is None:
+                        queue.set_result(lost.job_id, error_result(lost.job_id, exc))
                 except Exception:  # noqa: BLE001 - Redis encore en vrac : on abandonne ce job proprement
                     pass
 

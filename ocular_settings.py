@@ -311,6 +311,29 @@ def egress_guard_enabled() -> bool:
     )
 
 
+def max_parallel_jobs() -> int:
+    """`OCULAR_MAX_PARALLEL_JOBS` : conteneurs de job simultanés. 0 (défaut) =
+    déduit de l'hôte (cf. `broker.capacity.parallel_jobs`)."""
+    return _env_int("OCULAR_MAX_PARALLEL_JOBS", 0, minimum=0, maximum=64)
+
+
+def min_free_memory_mib() -> int:
+    """`OCULAR_MIN_FREE_MEMORY_MIB` : mémoire de l'hôte qu'un lancement ne doit pas
+    entamer. En dessous, le broker attend qu'une capture se termine."""
+    return _env_int("OCULAR_MIN_FREE_MEMORY_MIB", 1024, minimum=0)
+
+
+def pages_per_browser() -> int:
+    """`OCULAR_PAGES_PER_BROWSER` : URL capturées dans un même navigateur.
+
+    1 (défaut) = un conteneur jetable par page, l'isolation la plus forte. Au-delà,
+    une page qui COMPROMET le navigateur peut lire et falsifier les captures de ses
+    voisines : à réserver au volume sans confidentialité entre analystes
+    (cf. docs/DEPLOY-SECURITY.md). Plafonné à 8, au-delà le navigateur devient
+    instable."""
+    return _env_int("OCULAR_PAGES_PER_BROWSER", 1, minimum=1, maximum=8)
+
+
 def capture_observe_seconds() -> tuple[float, float]:
     """`(minimum, maximum)` d'observation d'une page après son chargement.
 

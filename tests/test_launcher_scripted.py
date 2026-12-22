@@ -62,12 +62,13 @@ def test_run_job_capture_scripted_passes_stdin_and_no_url_arg_leak(monkeypatch, 
             self.stdout = stdout
             self.stderr = stderr
 
-    def fake_run(args, input=None, capture_output=None, timeout=None):
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
         calls["args"] = args
         calls["input"] = input
         calls["timeout"] = timeout
         wrapper = json.dumps({"result": {"ok": True}, "blobs": {}})
-        return _FakeCompletedProcess(returncode=0, stdout=wrapper.encode())
+        stdout.write(wrapper.encode())
+        return _FakeCompletedProcess()
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
@@ -101,10 +102,11 @@ def test_run_job_capture_without_steps_still_no_stdin(monkeypatch, tmp_path):
             self.stdout = stdout
             self.stderr = stderr
 
-    def fake_run(args, input=None, capture_output=None, timeout=None):
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
         calls["input"] = input
         wrapper = json.dumps({"result": {"ok": True}, "blobs": {}})
-        return _FakeCompletedProcess(returncode=0, stdout=wrapper.encode())
+        stdout.write(wrapper.encode())
+        return _FakeCompletedProcess()
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
@@ -126,10 +128,11 @@ def test_run_job_capture_without_steps_keeps_90s_timeout(monkeypatch, tmp_path):
             self.stdout = stdout
             self.stderr = stderr
 
-    def fake_run(args, input=None, capture_output=None, timeout=None):
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
         calls["timeout"] = timeout
         wrapper = json.dumps({"result": {"ok": True}, "blobs": {}})
-        return _FakeCompletedProcess(returncode=0, stdout=wrapper.encode())
+        stdout.write(wrapper.encode())
+        return _FakeCompletedProcess()
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
@@ -150,10 +153,11 @@ def test_run_job_capture_with_empty_steps_list_keeps_90s_timeout(monkeypatch, tm
             self.stdout = stdout
             self.stderr = stderr
 
-    def fake_run(args, input=None, capture_output=None, timeout=None):
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
         calls["timeout"] = timeout
         wrapper = json.dumps({"result": {"ok": True}, "blobs": {}})
-        return _FakeCompletedProcess(returncode=0, stdout=wrapper.encode())
+        stdout.write(wrapper.encode())
+        return _FakeCompletedProcess()
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
@@ -175,11 +179,12 @@ def test_run_job_analysis_stdin_unchanged(monkeypatch, tmp_path):
             self.stdout = stdout
             self.stderr = stderr
 
-    def fake_run(args, input=None, capture_output=None, timeout=None):
+    def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
         calls["input"] = input
         calls["timeout"] = timeout
         wrapper = json.dumps({"result": {"ok": True}, "blobs": {}})
-        return _FakeCompletedProcess(returncode=0, stdout=wrapper.encode())
+        stdout.write(wrapper.encode())
+        return _FakeCompletedProcess()
 
     monkeypatch.setattr(launcher_mod, "_ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)

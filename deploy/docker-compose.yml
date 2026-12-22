@@ -177,6 +177,14 @@ services:
       # annonce une redirection. Le broker transmet ces deux valeurs au runner.
       OCULAR_CAPTURE_OBSERVE_S: "${OCULAR_CAPTURE_OBSERVE_S:-8}"
       OCULAR_CAPTURE_OBSERVE_MAX_S: "${OCULAR_CAPTURE_OBSERVE_MAX_S:-15}"
+      # Débit. Conteneurs simultanés : 0 = déduit de l'hôte. Le broker attend en
+      # plus que la mémoire libre de l'hôte reste au-dessus du plancher.
+      OCULAR_MAX_PARALLEL_JOBS: "${OCULAR_MAX_PARALLEL_JOBS:-0}"
+      OCULAR_MIN_FREE_MEMORY_MIB: "${OCULAR_MIN_FREE_MEMORY_MIB:-1024}"
+      # Pages par navigateur. 1 = un conteneur jetable par page. Au-delà, plus
+      # rapide mais les pages ne sont plus isolées entre elles : lire
+      # docs/DEPLOY-SECURITY.md §1 avant de changer.
+      OCULAR_PAGES_PER_BROWSER: "${OCULAR_PAGES_PER_BROWSER:-1}"
       # Consultation RDAP (âge et titulaire des domaines). "0" coupe ce flux
       # sortant du broker, cf. docs/DEPLOY-SECURITY.md §1.
       OCULAR_DOMAIN_INTEL: "${OCULAR_DOMAIN_INTEL:-1}"

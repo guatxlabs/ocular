@@ -78,7 +78,7 @@ def build_session_args(
         "--security-opt", f"seccomp={RECON_SECCOMP}",
         "--tmpfs", "/work:size=512m,mode=1777",
         "--tmpfs", "/tmp:size=64m,mode=1777",
-        "--memory", CAPTURE_MEMORY,
+        "--memory", CAPTURE_MEMORY, "--memory-swap", CAPTURE_MEMORY,   # pas de swap en plus
         "--pids-limit", CAPTURE_PIDS_LIMIT,
         # Secret de session à la frontière conteneur (défense-en-profondeur
         # F1/F2) : le session_server exige ce secret sur /goto,/load,/capture.

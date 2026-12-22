@@ -76,6 +76,19 @@ si elle reste active ou annonce une redirection (`OCULAR_CAPTURE_OBSERVE_S`,
 | scripts externes | URL, empreinte, taille, motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
 | écran | à l'arrivée, puis après observation si l'image a changé, et les deux premières popups |
 
+**Débit.** Le broker mène plusieurs captures de front, autant que la mémoire de l'hôte le permet
+(`OCULAR_MAX_PARALLEL_JOBS`, `OCULAR_MIN_FREE_MEMORY_MIB`). Ordres de grandeur mesurés sur des sites
+publics courants :
+
+| | durée | CPU par page | mémoire par page |
+|---|---|---|---|
+| un conteneur par page (défaut) | 14 à 28 s | 12 à 28 s | 0,7 à 1,2 Gio |
+| huit pages par navigateur (`OCULAR_PAGES_PER_BROWSER=8`) | ~35 s le lot | ~11 s | ~0,3 Gio |
+
+Soit, à la louche, **15 captures par minute pour 4 vCPU** par défaut, et une vingtaine en lot. Le coût
+est celui du site visité : aucun réglage ne le fait disparaître. Le mode lot **affaiblit l'isolation**
+entre les pages — lire [`docs/DEPLOY-SECURITY.md`](docs/DEPLOY-SECURITY.md) §1 avant de l'activer.
+
 Si aucun document n'a pu être lu (navigateur mort, connexion refusée, URL qui livre directement un
 fichier), le verdict est `unknown`, jamais `benign` : rien n'a été jugé.
 

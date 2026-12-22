@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from engine.ssrf import resolve_allowed_ip
@@ -15,6 +16,7 @@ _DEFAULT_CONNECT_TIMEOUT = 10.0
 _DEFAULT_IDLE_TIMEOUT = 60.0
 _RELAY_CHUNK = 65536
 _MAX_HEADER_LINES = 200
+_DNS_THREADS = 32
 
 
 def _split_host_port(target: str, default_port: int) -> tuple[str, int] | None:
@@ -54,6 +56,30 @@ def _split_host_port(target: str, default_port: int) -> tuple[str, int] | None:
     return host, port
 
 
+# En-têtes qui ne concernent que le saut navigateur -> garde.
+_HOP_BY_HOP = (b"connection", b"proxy-connection", b"keep-alive")
+
+# Plus long en-tête de réponse relayé. Firefox refuse un bloc de plus de 384 Kio :
+# au-delà, la page ne s'ouvrirait pas non plus sans le garde.
+_MAX_RESPONSE_LINE = 1024 * 1024
+
+
+def _is_hop_by_hop(line: bytes) -> bool:
+    return line.partition(b":")[0].strip().lower() in _HOP_BY_HOP
+
+
+def _single_use(raw_headers: bytes) -> bytes:
+    """Bloc d'en-têtes à réémettre, connexion fermée après la réponse.
+
+    Le garde ne lit que la PREMIÈRE requête d'une connexion, puis relaie les
+    octets. Réutilisée, la connexion transportait donc les suivantes telles que
+    le navigateur les adresse à un proxy (`GET http://hôte/…`) : le site visité
+    voyait qu'un proxy le regarde, et une requête pour un autre hôte serait
+    partie vers le premier. Une connexion par requête ferme les deux."""
+    kept = [line for line in raw_headers.split(b"\r\n") if line and not _is_hop_by_hop(line)]
+    return b"\r\n".join([*kept, b"Connection: close", b"", b""])
+
+
 class EgressGuard:
     """Proxy asyncio HTTP/CONNECT filtrant utilisé comme egress guard des
     runners réseau-ON.
@@ -79,12 +105,28 @@ class EgressGuard:
         self._server: asyncio.AbstractServer | None = None
         self._connect_timeout = connect_timeout
         self._idle_timeout = idle_timeout
+        # Threads propres au garde. Dans ceux d'asyncio, une page réclamant des
+        # centaines de noms sans réponse affamait l'analyse des corps, et la fin de
+        # la boucle attendait toute la file : le résultat ne sortait pas à temps.
+        self._dns: ThreadPoolExecutor | None = None
+
+    async def _resolve(self, host: str, port: int) -> str | None:
+        """`resolve_allowed_ip` hors de la boucle : sur elle, un nom lent à résoudre
+        gelait toutes les autres connexions — autres ressources de la page, et autres
+        pages en mode partagé. Échéance bornée, qui retire aussi de la file."""
+        if self._dns is None:
+            self._dns = ThreadPoolExecutor(_DNS_THREADS, thread_name_prefix="egress-dns")
+        future = asyncio.get_running_loop().run_in_executor(self._dns, resolve_allowed_ip, host, port)
+        return await asyncio.wait_for(future, self._connect_timeout)
 
     async def start(self) -> int:
         self._server = await asyncio.start_server(self._handle_client, "127.0.0.1", 0)
         return self._server.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:
+        if self._dns is not None:
+            self._dns.shutdown(wait=False, cancel_futures=True)
+            self._dns = None
         if self._server is None:
             return
         self._server.close()
@@ -149,7 +191,7 @@ class EgressGuard:
         # CONNECT n'a pas de corps ; on draine les en-têtes (souvent absents/inutiles).
         await self._read_headers(reader)
 
-        ip = resolve_allowed_ip(host, port)
+        ip = await self._resolve(host, port)
         if ip is None:
             logger.warning("egress blocked host=%s", host)
             await self._send_status(writer, 403, "Forbidden")
@@ -186,7 +228,13 @@ class EgressGuard:
             return
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
-        ip = resolve_allowed_ip(host, port)
+        # Taille du corps, pour savoir où s'arrête la requête. Firefox l'annonce toujours.
+        length = headers.get("content-length", "0")
+        if "transfer-encoding" in headers or not (length.isascii() and length.isdigit()):
+            await self._send_status(writer, 411, "Length Required")
+            return
+
+        ip = await self._resolve(host, port)
         if ip is None:
             logger.warning("egress blocked host=%s", host)
             await self._send_status(writer, 403, "Forbidden")
@@ -194,7 +242,7 @@ class EgressGuard:
 
         try:
             upstream_reader, upstream_writer = await asyncio.wait_for(
-                asyncio.open_connection(ip, port), timeout=self._connect_timeout
+                asyncio.open_connection(ip, port, limit=_MAX_RESPONSE_LINE), timeout=self._connect_timeout
             )
         except (OSError, asyncio.TimeoutError):
             await self._send_status(writer, 502, "Bad Gateway")
@@ -206,10 +254,10 @@ class EgressGuard:
         version = first_line.rsplit(" ", 1)[-1]
         new_first_line = f"{method} {origin_path} {version}\r\n"
         upstream_writer.write(new_first_line.encode("latin-1"))
-        upstream_writer.write(raw_headers)
+        upstream_writer.write(_single_use(raw_headers))
         await upstream_writer.drain()
 
-        await self._relay(reader, writer, upstream_reader, upstream_writer)
+        await self._relay(reader, writer, upstream_reader, upstream_writer, request_body=int(length))
 
     # -- primitives ------------------------------------------------------
 
@@ -236,13 +284,62 @@ class EgressGuard:
             raw += b"\r\n"
         return headers, bytes(raw)
 
+    async def _read_line(self, reader: asyncio.StreamReader) -> bytes:
+        return await asyncio.wait_for(reader.readline(), timeout=self._idle_timeout)
+
     async def _relay(
         self,
         client_reader: asyncio.StreamReader,
         client_writer: asyncio.StreamWriter,
         upstream_reader: asyncio.StreamReader,
         upstream_writer: asyncio.StreamWriter,
+        request_body: int | None = None,
     ) -> None:
+        """Relaie les deux sens. `request_body` : HTTP en clair, une seule requête,
+        dont il reste ce nombre d'octets à lire ; `None` : tunnel opaque."""
+        async def single_request(remaining: int) -> None:
+            """Le corps annoncé, puis plus RIEN. Une deuxième requête sur la même
+            connexion viserait peut-être un autre hôte : relayée ici, elle échapperait
+            au contrôle, et le premier site répondrait sous le nom du second. Le
+            navigateur la rejoue sur une connexion neuve."""
+            with contextlib.suppress(ConnectionError, OSError, asyncio.TimeoutError):
+                while remaining:
+                    chunk = await asyncio.wait_for(
+                        client_reader.read(min(_RELAY_CHUNK, remaining)), timeout=self._idle_timeout)
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    upstream_writer.write(chunk)
+                    await upstream_writer.drain()
+                if await client_reader.read(1):
+                    logger.warning("egress guard: connexion HTTP réutilisée, fermée")
+            with contextlib.suppress(Exception):
+                upstream_writer.close()                # termine aussi `answer`, donc le client
+
+        async def answer() -> None:
+            """Relaie la réponse en y annonçant la fermeture : c'est elle que le
+            navigateur croit, et un site peut ignorer celle demandée dans la
+            requête. Ligne à ligne et sans rien borner ni normaliser : un en-tête
+            bizarre ne doit pas suffire à rendre une page illisible au garde."""
+            with contextlib.suppress(ConnectionError, OSError, ValueError, asyncio.TimeoutError):
+                final = request_body is None
+                while not final:
+                    status = await self._read_line(upstream_reader)
+                    client_writer.write(status)
+                    if not status.startswith(b"HTTP/"):
+                        break                          # pas du HTTP/1 : rien à réécrire
+                    # 1xx : réponse provisoire, la vraie suit.
+                    final = not status.partition(b" ")[2].startswith(b"1")
+                    while line := await self._read_line(upstream_reader):
+                        if final and line in (b"\r\n", b"\n"):
+                            client_writer.write(b"Connection: close\r\n")
+                        if not _is_hop_by_hop(line):
+                            client_writer.write(line)
+                        await client_writer.drain()
+                        if line in (b"\r\n", b"\n"):
+                            break
+            await pump(upstream_reader, client_writer)
+
         async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
             try:
                 while True:
@@ -262,8 +359,8 @@ class EgressGuard:
 
         try:
             await asyncio.gather(
-                pump(client_reader, upstream_writer),
-                pump(upstream_reader, client_writer),
+                pump(client_reader, upstream_writer) if request_body is None else single_request(request_body),
+                answer(),
             )
         finally:
             with contextlib.suppress(Exception):

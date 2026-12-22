@@ -22,6 +22,13 @@ class Job(BaseModel):
     html: Optional[str] = None
     url: Optional[str] = None
     steps: Optional[list] = None
+    # À capturer dans un navigateur à lui, quel que soit le mode : le job a déjà
+    # échoué dans un lot, ou sa page exige un clic à l'écran.
+    alone: bool = False
+
+    @property
+    def shareable(self) -> bool:
+        return self.profile == "capture" and not self.steps and not self.alone
 
 
 class RedisJobQueue:
@@ -52,6 +59,28 @@ class RedisJobQueue:
             return None
         _, raw = item
         return Job.model_validate_json(raw)
+
+    def dequeue_shareable(self, limit: int) -> list[Job]:
+        """Jusqu'à `limit` jobs partageables pris en TÊTE de file, sans attendre.
+        S'arrête au premier qui ne l'est pas : l'ordre d'arrivée est respecté."""
+        jobs: list[Job] = []
+        while len(jobs) < limit:
+            raw = self._r.lpop(_QUEUE_KEY)
+            if raw is None:
+                break
+            try:
+                job = Job.model_validate_json(raw)
+            except ValueError:
+                continue                     # illisible : consommé, comme dans `dequeue`
+            if not job.shareable:
+                self._r.lpush(_QUEUE_KEY, raw)
+                break
+            jobs.append(job)
+        return jobs
+
+    def requeue_alone(self, job: Job) -> None:
+        """Remet un job en TÊTE de file, à traiter seul : il a déjà attendu."""
+        self._r.lpush(_QUEUE_KEY, job.model_copy(update={"alone": True}).model_dump_json())
 
     def set_result(self, job_id: str, result_json: str, ttl: Optional[int] = None) -> None:
         # ttl > 0 -> expiration ; None/0/négatif -> clé permanente (Redis
