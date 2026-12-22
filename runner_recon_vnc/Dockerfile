@@ -1,6 +1,6 @@
 # Image conteneur session interactif (phase 3b). DÉRIVE de l'image recon
-# (ocular-runner-recon) qui a déjà : Camoufox fetché dans /opt/camoufox,
-# playwright==1.49.1, fix fontconfig, HOME=/work + XDG_CACHE_HOME=/opt/camoufox/.cache,
+# (ocular-runner-recon) qui a déjà : Camoufox installé dans /opt/camoufox,
+# playwright==1.49.1, HOME=/work + XDG_CACHE_HOME=/opt/camoufox/.cache,
 # engine/, runner_recon/, vision.py, user 10001. On n'ajoute QUE la couche VNC
 # (x11vnc clipboard-off + websockify + noVNC + session_server) — DRY, aucune
 # duplication du setup Camoufox, build en ~1 min (couches recon réutilisées).

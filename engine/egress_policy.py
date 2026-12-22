@@ -22,8 +22,19 @@ log = get_logger("egress-policy")
 
 def hardened_launch_kwargs() -> dict[str, Any]:
     """Kwargs de lancement Camoufox durcis (headed Xvfb, anti-detect, prefs
-    fermant les canaux egress hors-proxy). Copie fraîche à chaque appel."""
+    fermant les canaux egress hors-proxy). Copie fraîche à chaque appel.
+
+    `exclude_addons` : Camoufox charge uBlock Origin par défaut. Dans un outil de
+    capture c'est un défaut de PREUVE — il annule des requêtes que la page a bien
+    émises (mesuré : `NS_ERROR_ABORT` sur un script tiers qui répond 200 sans
+    lui) — et un coût (×2,7 de CPU au repos)."""
+    try:
+        from camoufox.addons import DefaultAddons
+        no_addons = {"exclude_addons": list(DefaultAddons)}
+    except ImportError:   # hors de l'image runner (tests unitaires) : rien à exclure
+        no_addons = {}
     return dict(
+        **no_addons,
         headless=False,
         os="linux",
         humanize=0.3,

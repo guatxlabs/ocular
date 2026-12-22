@@ -6,27 +6,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 \
     libcairo2 libasound2 libgtk-3-0 libdbus-glib-1-2 libxt6 fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
-# playwright PINNÉ (pas la dernière version) : le binaire Camoufox fetché plus
-# bas est un Firefox patché v135.0.1-beta.24 (protocole d'automation Juggler
-# figé à cette release). `pip install playwright` sans version prend la
-# dernière (1.61.0 au moment d'écrire) dont le driver Juggler a dérivé du
-# protocole de ce Firefox v135 -- observé empiriquement : le lancement du
-# navigateur (`BrowserType.launch`) reste bloqué indéfiniment (deadlock de
-# handshake, 180s de timeout Playwright), IDENTIQUE avec
-# `--security-opt seccomp=unconfined` (donc PAS un blocage seccomp : le
-# process Firefox reste juste en lecture bloquante sur le pipe
-# `-wait-for-browser`, en attente d'un signal du driver Node qui ne vient
-# jamais). `playwright==1.49.1` (contemporain de ce build Camoufox) résout le
-# handshake -- testé empiriquement : navigation + capture OK.
-# camoufox PINNÉ lui aussi, pour la même raison : sans version, un rebuild du
-# 2026-10-29 a tiré camoufox 0.5.8, incompatible sur deux points mesurés --
-# (1) il écrit au LANCEMENT un fontconfig dans INSTALL_DIR/fontconfig, chemin
-# qu'occupe le symlink `fontconfig -> fontconfigs` posé plus bas (et que la
-# 0.5.8 ne fournit plus) : `FileExistsError`, toute capture échoue ;
-# (2) une fois ce point contourné, `Browser.new_page()` lui passe un argument
-# `contrast` inconnu de playwright 1.49.1 (`TypeError`). Monter camoufox impose
-# donc de monter playwright ET de revoir le symlink fontconfig, ensemble.
-RUN pip install --no-cache-dir "camoufox[geoip]==0.4.11" opencv-python-headless numpy "playwright==1.49.1" pydantic
+# playwright PINNÉ : son driver parle Juggler, protocole figé par la version du
+# navigateur Camoufox installé plus bas. Un écart ne se voit pas au build mais
+# au lancement (deadlock de handshake, 180 s). Le couple 1.49.1 / Firefox 159
+# est celui qu'on a ESSAYÉ (navigation + capture) : monter l'un impose de
+# re-tester l'autre.
+# camoufox PINNÉ : la bibliothèque 0.5.x passe à `Browser.new_page()` un
+# argument `contrast` que playwright 1.49.1 ne connaît pas (`TypeError`).
+# Sans l'extra `geoip` : la base GeoLite n'est lue qu'avec `geoip=True`, que
+# `engine.egress_policy` ne pose pas.
+RUN pip install --no-cache-dir "camoufox==0.4.11" opencv-python-headless numpy "playwright==1.49.1" pydantic
 # Pas de patch coreBundle.js ici : avec playwright==1.49.1 le fichier
 # driver/package/lib/coreBundle.js visé par l'ancien sed n'existe plus (le
 # sed tournait donc en no-op silencieux, masqué par le `|| true`). La
@@ -42,63 +31,32 @@ RUN pip install --no-cache-dir "camoufox[geoip]==0.4.11" opencv-python-headless 
 # pas /root (racine par défaut du fetch, hors de portée d'un UID non-root au
 # runtime) ni /work (tmpfs, recréé vide à chaque démarrage de conteneur).
 #
-# Tentative initiale : faire le fetch en tant qu'UID 10001 (`su runner -c
-# "python3 -m camoufox fetch"`) AVANT le `USER 10001` final, avec
-# HOME=/opt/camoufox déjà réglé. Ça ÉCHOUE :
-#   PermissionError: [Errno 13] Permission denied:
-#   '/usr/local/lib/python3.11/site-packages/camoufox/GeoLite2-City.mmdb'
-# `camoufox[geoip]` télécharge la base GeoIP DANS l'arborescence pip
-# (site-packages/camoufox/), pas sous $HOME -- ce chemin appartient à root
-# (créé par `pip install` exécuté en root plus haut) et n'est pas accessible
-# en écriture à l'UID 10001. Donc le fetch DOIT s'exécuter en root (seul le
-# binaire Camoufox lui-même respecte $HOME ; le sidecar GeoIP non).
+# PAS `python3 -m camoufox fetch` : épingler la BIBLIOTHÈQUE n'épingle pas le
+# NAVIGATEUR. `fetch` demande à l'API GitHub la dernière version parue ; à
+# bibliothèque constante (0.4.11), un simple rebuild est ainsi passé de Firefox
+# 135 à Firefox 159 sans qu'aucune ligne du dépôt ne bouge. L'archive est donc
+# désignée par son URL et vérifiée par sha256 — un écart fait ÉCHOUER le build.
 #
-# Fix retenu : fetch en ROOT (écriture OK partout) avec HOME=/opt/camoufox
-# déjà positionné -> le binaire Camoufox atterrit dans /opt/camoufox (couche
-# image, lecture seule au runtime) et la mmdb GeoIP dans site-packages
-# (également couche image). On chown ensuite /opt/camoufox vers 10001:10001
-# par cohérence/traçabilité, même si la lecture seule suffirait déjà (fichiers
-# world-readable par défaut après un `pip install`/fetch en root).
+# Monter le navigateur : changer les trois ARG ensemble (le sha256 est le
+# `digest` que GitHub publie pour l'archive), reconstruire, puis `make test-int`.
+#
+# Deux parties de l'archive ne sont pas installées :
+#   - `addons/` : uBlock Origin, que Camoufox charge par défaut. Un outil de
+#     capture ne doit rien bloquer (cf. `engine.egress_policy`) ;
+#   - `fonts/{M,MW,W}` : polices que `fonts/groups.json` ne fait lire qu'aux
+#     identités macOS/Windows (~1,2 Go). Ocular se présente toujours en Linux.
+ARG CAMOUFOX_VERSION=159.0
+ARG CAMOUFOX_RELEASE=beta.44
+ARG CAMOUFOX_SHA256=2fb6566b9a4b6ad649d5e0dd800b83b658180ba36ff5e2bef86a28783763a727
 RUN useradd -u 10001 -m runner \
     && mkdir -p /opt/camoufox /work \
     && chown -R 10001:10001 /opt/camoufox /work
 ENV HOME=/opt/camoufox
-RUN python3 -m camoufox fetch && chown -R 10001:10001 /opt/camoufox
-
-# --- Chaîne d'approvisionnement (DEPLOY-SECURITY §2.6, MEDIUM) : `camoufox fetch`
-# télécharge le binaire en HTTPS SANS épinglage de checksum. On calcule un hash
-# agrégé REPRODUCTIBLE de l'arborescence fetchée (sha256 par fichier -> liste
-# triée -> un seul sha256) et on l'AFFICHE toujours, pour que l'opérateur puisse
-# le capturer puis l'épingler. Si `CAMOUFOX_EXPECTED_SHA256` est fourni au build
-# (--build-arg), on VÉRIFIE et un écart FAIT ÉCHOUER le build (fail-loud, jamais
-# `|| true`). Vide par défaut (placeholder assumé) : le build n'est pas bloqué
-# mais AVERTIT bruyamment que le binaire est NON VÉRIFIÉ — jamais silencieux.
-# Renseigner ce hash épinglé est l'action recommandée en production.
-ARG CAMOUFOX_EXPECTED_SHA256=""
-RUN set -eu; \
-    actual="$(find /opt/camoufox/.cache/camoufox -type f -exec sha256sum {} + \
-        | cut -d' ' -f1 | sort | sha256sum | cut -d' ' -f1)"; \
-    echo "camoufox: sha256 arborescence fetchée = $actual"; \
-    if [ -n "$CAMOUFOX_EXPECTED_SHA256" ]; then \
-        if [ "$actual" != "$CAMOUFOX_EXPECTED_SHA256" ]; then \
-            echo "FATAL camoufox checksum: attendu=$CAMOUFOX_EXPECTED_SHA256 obtenu=$actual" >&2; \
-            exit 1; \
-        fi; \
-        echo "camoufox: checksum vérifié OK"; \
-    else \
-        echo "AVERTISSEMENT camoufox: binaire NON VÉRIFIÉ (CAMOUFOX_EXPECTED_SHA256 vide) -- épingler en prod, cf. DEPLOY-SECURITY §2.6" >&2; \
-    fi
-
-# Bug de nommage upstream camoufox==0.4.11 : `camoufox/utils.py` construit
-# FONTCONFIG_PATH via get_path("fontconfig/<os>") mais le binaire fetché
-# stocke ces fichiers sous "fontconfigs/<os>" (avec un s) -- constaté
-# empiriquement (le dossier "fontconfig" n'existe pas, seul "fontconfigs"
-# existe). Sans correctif, FONTCONFIG_PATH pointe vers un répertoire
-# inexistant : fontconfig retombe sur les polices système au lieu du jeu de
-# polices bundlées anti-fingerprinting de Camoufox (régression furtivité,
-# silencieuse). Symlink minimal qui fait pointer "fontconfig" vers
-# "fontconfigs" existant, sans toucher au code Python vendored.
-RUN ln -s fontconfigs /opt/camoufox/.cache/camoufox/fontconfig
+COPY runner_recon/install_camoufox.py /tmp/install_camoufox.py
+RUN python3 /tmp/install_camoufox.py "$CAMOUFOX_VERSION" "$CAMOUFOX_RELEASE" "$CAMOUFOX_SHA256" \
+        /opt/camoufox/.cache/camoufox \
+    && rm /tmp/install_camoufox.py \
+    && chown -R 10001:10001 /opt/camoufox
 
 COPY engine/ ./engine/
 COPY ocular_settings.py ocular_logging.py ./
@@ -133,7 +91,7 @@ RUN chmod +x /entrypoint_recon.sh && chown -R 10001:10001 /app
 # XDG_CACHE_HOME (règle où *camoufox* résout son propre binaire/fontconfig
 # via `platformdirs.user_cache_dir("camoufox")`, qui consulte XDG_CACHE_HOME
 # EN PRIORITÉ sur HOME -- donc rester pointé sur la couche image en lecture
-# seule où `camoufox fetch` a écrit plus haut, sans avoir besoin d'écrire dedans
+# seule où `install_camoufox.py` a écrit plus haut, sans avoir besoin d'écrire dedans
 # au runtime, uniquement de le lire). Vérifié empiriquement : avec ce split,
 # le smoke durci complet (cap-drop ALL + read-only + tmpfs + user 10001)
 # navigue et émet un wrapper valide.
