@@ -65,8 +65,8 @@ def _drive_run_forever(monkeypatch, seed, on_job=None, on_cmd=None):
     neutralisés, et rend la main quand `_StopLoop` remonte. Retourne la liste
     des éléments réellement TRAITÉS par le broker."""
     r = fakeredis.FakeStrictRedis()
-    for key, raw in seed:
-        r.rpush(key, raw)
+    for rank, (key, raw) in enumerate(seed):
+        r.zadd(key, {b"%d|" % rank + raw: rank})
 
     monkeypatch.setattr(main.redis.Redis, "from_url", staticmethod(lambda _url: r))
     for name in ("_start_reaper", "_start_gc", "_start_sweeper", "_start_session_cmds"):
@@ -121,8 +121,8 @@ def _drive_session_cmds(monkeypatch, seed, turns=2, on_cmd=None):
 
 def test_job_with_missing_required_field_does_not_kill_the_broker(monkeypatch):
     processed = _drive_run_forever(monkeypatch, [
-        ("ocular:jobs", b'{"job_id": "malforme"}'),          # `profile` manquant
-        ("ocular:jobs", b'{"job_id": "bon", "profile": "analysis", "html": "x"}'),
+        ("ocular:queue", b'{"job_id": "malforme"}'),          # `profile` manquant
+        ("ocular:queue", b'{"job_id": "bon", "profile": "analysis", "html": "x"}'),
     ])
     assert processed == ["bon"], (
         "RÉGRESSION défaut B : un job sans champ requis doit être ignoré, "
@@ -132,8 +132,8 @@ def test_job_with_missing_required_field_does_not_kill_the_broker(monkeypatch):
 
 def test_non_json_job_does_not_kill_the_broker(monkeypatch):
     processed = _drive_run_forever(monkeypatch, [
-        ("ocular:jobs", b"ceci n'est pas du json"),
-        ("ocular:jobs", b'{"job_id": "bon", "profile": "analysis", "html": "x"}'),
+        ("ocular:queue", b"ceci n'est pas du json"),
+        ("ocular:queue", b'{"job_id": "bon", "profile": "analysis", "html": "x"}'),
     ])
     assert processed == ["bon"]
 
@@ -173,10 +173,10 @@ def test_failing_session_cmd_does_not_kill_the_loop(monkeypatch):
 
 
 def test_malformed_item_is_not_reprocessed_in_a_loop(monkeypatch):
-    """L'élément fautif est déjà consommé par `blpop` : le `continue` ne peut
+    """L'élément fautif est déjà consommé par `bzpopmin` : le `continue` ne peut
     pas boucler à l'infini dessus (la file est vidée du malformé)."""
     r = fakeredis.FakeStrictRedis()
-    r.rpush("ocular:jobs", b"pas du json")
+    r.zadd("ocular:queue", {b"0|pas du json": 1})
     monkeypatch.setattr(main.redis.Redis, "from_url", staticmethod(lambda _url: r))
     for name in ("_start_reaper", "_start_gc", "_start_sweeper"):
         monkeypatch.setattr(main, name, lambda _client: None)
@@ -196,7 +196,7 @@ def test_malformed_item_is_not_reprocessed_in_a_loop(monkeypatch):
         main.run_forever()
     except _StopLoop:
         pass
-    assert r.llen("ocular:jobs") == 0
+    assert r.zcard("ocular:queue") == 0
 
 
 # --- Défaut D : les commandes de session étaient AFFAMÉES par un job long ----
@@ -220,7 +220,7 @@ def test_session_cmd_is_processed_while_a_job_is_running(monkeypatch):
     servies par la même boucle, `process_session_cmd` ne peut pas être appelé
     avant le retour de `process_one`, et l'attente ci-dessous expire."""
     r = fakeredis.FakeStrictRedis()
-    r.rpush("ocular:jobs", b'{"job_id": "lent", "profile": "analysis", "html": "x"}')
+    r.zadd("ocular:queue", {b'0|{"job_id": "lent", "profile": "analysis", "html": "x"}': 1})
     monkeypatch.setattr(main.redis.Redis, "from_url", staticmethod(lambda _url: r))
     # Les 3 démons historiques sont neutralisés : ce test ne parle QUE du
     # couplage jobs / commandes de session.
@@ -283,3 +283,11 @@ def test_malformed_item_is_not_logged_verbatim(monkeypatch, caplog):
             ("ocular:session-cmds", b'{"action": "launch", "session_id": "s-bon"}'),
         ])
     assert all(secret not in r.getMessage() for r in caplog.records)
+
+
+def test_a_job_left_by_a_stopped_broker_is_concluded_at_startup(monkeypatch):
+    seen = []
+    monkeypatch.setattr(main, "conclude_interrupted", lambda queue: seen.append(queue.depth()))
+    raw = b'{"job_id": "suivant", "profile": "analysis", "html": "x"}'
+    assert _drive_run_forever(monkeypatch, [("ocular:queue", raw)]) == ["suivant"]
+    assert seen == [1]                    # avant d'avoir rien dépilé

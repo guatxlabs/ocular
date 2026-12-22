@@ -10,9 +10,13 @@ from datetime import datetime, timezone
 import redis
 
 from broker.capacity import Admission, batch_size, parallel_jobs
+from broker.completion import finish
 from broker.gc import collect
 from broker.launcher import run_batch, run_job, sweep_job_containers
+from broker.notify import start_webhook
+from broker.preflight import Preflight, Unreachable
 from broker.sessions import launch_session, purge_session_results, reap, stop_session, sweep_orphans
+from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
 from ocular_logging import get_logger
@@ -22,7 +26,6 @@ from ocular_settings import (
     job_ttl,
     reaper_interval,
     redis_url,
-    result_ttl,
     session_disconnect_grace,
     session_idle,
     session_ttl,
@@ -45,11 +48,40 @@ _FALLBACK_INTERVAL = 60
 _SESSION_CMD_INTERVAL = 0.05
 
 
+class Interrupted(Exception):
+    """Le broker s'est arrêté pendant ce job."""
+
+
+_CODES: dict[type, str] = {Unreachable: "unreachable", Interrupted: "interrupted"}
+
+
 def error_result(job_id: str, exc: Exception) -> str:
     """Résultat JSON TOUJOURS valide pour un job échoué (le message d'exception
     peut contenir des guillemets/newlines venant de stderr Docker). `status`
     à "error" pour que l'UI distingue un échec réel d'un verdict "unknown"."""
-    return json.dumps({"job_id": job_id, "status": "error", "error": str(exc)[:200]})
+    code = _CODES.get(type(exc), "failed")
+    return json.dumps({"job_id": job_id, "status": "error", "code": code, "error": str(exc)[:200]})
+
+
+def _mark_started(queue: RedisJobQueue, job: Job) -> None:
+    """Le job a attendu en file aussi longtemps qu'il le fallait ; à partir d'ici, il
+    a `job_ttl` pour aboutir. Au-delà, il est perdu et ses places sont rendues."""
+    try:
+        queue.mark_accepted(job.job_id, job_ttl())
+        Intake(queue).hold(job, job_ttl())
+    except Exception:  # noqa: BLE001 - best-effort, ne bloque pas le traitement
+        pass
+
+
+def conclude_interrupted(queue: RedisJobQueue) -> None:
+    """Conclut les jobs laissés par un broker arrêté en plein travail : sans cela ils
+    restent « en attente », et les demandes suivantes s'y rattachent. Pas rejoués :
+    l'un d'eux est peut-être la cause de l'arrêt."""
+    for job in queue.interrupted():
+        log.warning("job interrupted job_id=%s", job.job_id)
+        # Le résultat peut exister : arrêté juste avant de prévenir.
+        finish(queue, job, queue.get_result(job.job_id) or error_result(
+            job.job_id, Interrupted("interrompu par un redémarrage, à soumettre de nouveau")))
 
 
 def process_one(queue: RedisJobQueue, job) -> None:
@@ -57,14 +89,7 @@ def process_one(queue: RedisJobQueue, job) -> None:
     (ou l'erreur). Extrait de run_forever() pour être testable sans mocker
     une boucle infinie."""
     log.info("job start job_id=%s", job.job_id)
-    # Rafraîchit la fenêtre d'acceptation au moment où le job DÉMARRE réellement :
-    # sous une file profonde de jobs scriptés (broker mono-thread), le marqueur
-    # posé au submit pouvait expirer avant le démarrage -> GET /jobs renverrait
-    # un faux « unknown » terminal alors que le job va aboutir.
-    try:
-        queue.mark_accepted(job.job_id, job_ttl())
-    except Exception:  # noqa: BLE001 - best-effort, ne bloque pas le traitement
-        pass
+    _mark_started(queue, job)
     try:
         result_json = run_job(job)
     except Exception as exc:  # le job échoue proprement, le broker survit
@@ -72,7 +97,7 @@ def process_one(queue: RedisJobQueue, job) -> None:
         result_json = error_result(job.job_id, exc)
     else:
         log.info("job done job_id=%s", job.job_id)
-    queue.set_result(job.job_id, result_json, ttl=result_ttl())
+    finish(queue, job, result_json)
 
 
 def process_batch(queue: RedisJobQueue, jobs: list[Job]) -> None:
@@ -80,10 +105,7 @@ def process_batch(queue: RedisJobQueue, jobs: list[Job]) -> None:
     est remis en file pour être rejoué SEUL : une page qui fait tomber le navigateur
     ralentit ses voisines, elle ne décide pas de leur résultat."""
     for job in jobs:
-        try:
-            queue.mark_accepted(job.job_id, job_ttl())
-        except Exception:  # noqa: BLE001 - best-effort, cf. process_one
-            pass
+        _mark_started(queue, job)
     try:
         results = run_batch(jobs)
     except Exception as exc:  # noqa: BLE001 - lot perdu : chacun sera rejoué
@@ -91,7 +113,7 @@ def process_batch(queue: RedisJobQueue, jobs: list[Job]) -> None:
         results = {}
     for job in jobs:
         if job.job_id in results:
-            queue.set_result(job.job_id, results[job.job_id], ttl=result_ttl())
+            finish(queue, job, results[job.job_id])
         else:
             queue.requeue_alone(job)
 
@@ -366,6 +388,10 @@ def run_forever() -> None:
         sweep_job_containers()
     except Exception as exc:  # noqa: BLE001 - même règle
         log.error("startup job sweep error err=%s", str(exc)[:200])
+    try:
+        conclude_interrupted(queue)
+    except Exception as exc:  # noqa: BLE001 - même règle
+        log.error("startup interrupted jobs error err=%s", str(exc)[:200])
     _start_reaper(client)
     _start_gc(client)
     # …puis EN CONTINU : un orphelin peut aussi naître en cours de vie (teardown
@@ -382,17 +408,29 @@ def run_forever() -> None:
     # que le broker finissait par lancer le conteneur : session_id vivant perdu
     # côté client, conteneur ~4 g + sous-réseau Docker retenus entre-temps.
     _start_session_cmds(client)
+    start_webhook(client)
     # Plusieurs travailleurs, identiques : l'un d'eux est ce thread-ci. Ils se
-    # partagent la file Redis (`blpop` ne rend un élément qu'à un seul).
-    workers, admission = parallel_jobs(), Admission()
+    # partagent la file Redis (`bzpopmin` ne rend un élément qu'à un seul).
+    workers, admission, preflight = parallel_jobs(), Admission(), Preflight()
     log.info("job workers=%d pages_per_browser=%d", workers, batch_size())
     for i in range(1, workers):
-        threading.Thread(target=_job_loop, args=(queue, admission), daemon=True,
+        threading.Thread(target=_job_loop, args=(queue, admission, preflight), daemon=True,
                          name=f"ocular-job-{i}").start()
-    _job_loop(queue, admission)
+    _job_loop(queue, admission, preflight)
 
 
-def _job_loop(queue: RedisJobQueue, admission: Admission) -> None:
+def _drop_dead(queue: RedisJobQueue, jobs: list[Job], preflight: Preflight) -> list[Job]:
+    """Conclut les jobs dont le site ne répond plus et rend les autres."""
+    dead = preflight.dead_jobs(jobs)
+    for job in jobs:
+        if job.job_id in dead:
+            log.info("job unreachable job_id=%s", job.job_id)
+            finish(queue, job, error_result(job.job_id, Unreachable(
+                "site injoignable : aucune de ses adresses n'accepte de connexion")))
+    return [job for job in jobs if job.job_id not in dead]
+
+
+def _job_loop(queue: RedisJobQueue, admission: Admission, preflight: Preflight) -> None:
     """Boucle d'un travailleur. Ne rend jamais la main."""
     while True:
         # Le DÉPILAGE est gardé : la désérialisation (pydantic `Job`)
@@ -400,7 +438,7 @@ def _job_loop(queue: RedisJobQueue, admission: Admission) -> None:
         # élément corrompu en file (champ requis manquant, contenu non-JSON)
         # remontait donc jusqu'au `while True` et ARRÊTAIT le process broker —
         # emportant les 3 threads démon (reaper/gc/sweeper) avec lui. L'élément
-        # fautif est déjà consommé par `blpop` : on le journalise SANS son
+        # fautif est déjà consommé par `bzpopmin` : on le journalise SANS son
         # contenu brut (qui peut porter un token/secret) et on reboucle.
         try:
             job = queue.dequeue(timeout=1)
@@ -414,22 +452,26 @@ def _job_loop(queue: RedisJobQueue, admission: Admission) -> None:
             # On ne prend que ce qui attend DÉJÀ : un job isolé part tout de suite.
             if job.shareable and batch_size() > 1:
                 jobs += queue.dequeue_shareable(batch_size() - 1)
+            # Avant l'admission : attendre un site muet ne coûte que du temps.
+            jobs = _drop_dead(queue, jobs, preflight)
+            if not jobs:
+                continue
             with admission.slot(pages=len(jobs)):
                 if len(jobs) > 1:
                     process_batch(queue, jobs)
                 else:
-                    process_one(queue, job)
+                    process_one(queue, jobs[0])
         except Exception as exc:  # le broker SURVIT à une erreur de traitement
             # Symétrie avec le chemin session-cmd ci-dessous : sans ce garde,
             # une erreur (ex. Redis qui hoquette dans set_result, job déjà
-            # blpop'é) remonterait jusqu'au `while True` et TUERAIT le broker
+            # dépilé) remonterait jusqu'au `while True` et TUERAIT le broker
             # (threads reaper/gc morts, job perdu sans résultat). Best-effort
             # de marquer le job en erreur pour ne pas laisser un fantôme.
             for lost in jobs:
                 log.error("job processing failed job_id=%s err=%s", lost.job_id, str(exc)[:200])
                 try:
                     if queue.get_result(lost.job_id) is None:
-                        queue.set_result(lost.job_id, error_result(lost.job_id, exc))
+                        finish(queue, lost, error_result(lost.job_id, exc))
                 except Exception:  # noqa: BLE001 - Redis encore en vrac : on abandonne ce job proprement
                     pass
 

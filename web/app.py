@@ -16,30 +16,36 @@ from functools import lru_cache
 
 import redis
 import websockets
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketState
 
 import saved_store
+from bus.events import CURSOR_RE, EventLog, is_before
+from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
 from engine.artifacts import ref_to_filename, store_blobs
-from engine.ssrf import DnsResolutionError, validate_capture_url
+from engine.ssrf import validate_capture_url
 from engine.steps import StepValidationError, validate_steps
-from engine.urlnorm import normalize_url
+from engine.summary import summarize
 from ocular_logging import get_logger
 from ocular_settings import (
     admin_group,
     artifacts_dir,
-    job_ttl,
     llm_base_url,
     llm_enabled,
     max_html_bytes,
+    max_pending_jobs,
+    max_pending_per_analyst,
     max_sessions,
     oidc_enabled,
     redis_url,
     result_ttl,
+    reuse_seconds,
     saved_db_path,
     session_ready_timeout,
     trust_forward_auth,
@@ -47,19 +53,21 @@ from ocular_settings import (
 from web.identity import client_ip, has_admin_group, resolve_groups, resolve_identity
 from web.llm import llm_explain, llm_summary_payload
 from web.middleware import MaxBodySizeMiddleware
-from web.models import AnalystVerdictRequest, JobRequest, JobResponse, SessionRequest, SessionResponse
+from web.models import (
+    AnalystVerdictRequest,
+    BatchRequest,
+    BatchResponse,
+    JobRequest,
+    JobResponse,
+    SessionRequest,
+    SessionResponse,
+)
+from web.submissions import Refused, check_url, enqueue, new_job_id, reuse, submit_batch, url_to_open
 
 app = FastAPI(title="Ocular")
 log = get_logger("web")
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# Distinct d'« url interdite » (refus de POLITIQUE : scheme, IP interne). Ici
-# le nom n'a pas pu être RÉSOLU : panne d'infrastructure, rien à corriger dans
-# les règles de sécurité. Confondre les deux fait perdre un temps considérable
-# — quand le DNS des conteneurs est tombé, toutes les captures répondaient
-# « url interdite » et envoyaient chercher une règle SSRF inexistante.
-# Le nom d'hôte n'est PAS renvoyé (pas de réflexion de l'entrée client).
-_DNS_DETAIL = "résolution DNS impossible"
 _PROTECTED = ("/jobs", "/saved", "/sessions", "/auth")
 
 
@@ -153,6 +161,14 @@ async def _csp(request, call_next):
     return response
 
 
+@app.exception_handler(RequestValidationError)
+async def _invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """422 sans la valeur refusée : FastAPI la renvoie par défaut, et une moitié de
+    caractère Unicode, impossible à encoder, y changeait le refus en erreur 500."""
+    return JSONResponse(status_code=422, content={
+        "detail": [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]})
+
+
 # Plafond de taille de corps de requête (garde anti-OOM).
 # Les endpoints POST (/jobs, /sessions, /saved) acceptent du JSON dont la
 # taille légitime est bornée par `max_html_bytes()` (contenu `html`, déjà
@@ -236,43 +252,117 @@ def whoami(request: Request) -> dict:
     }
 
 
+def _http_error(exc: Refused) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=exc.detail,
+                         headers={"Retry-After": "30"} if exc.retry else None)
+
+
+def _checked_url(url: str) -> str:
+    """URL à ouvrir, normalisée PUIS passée à la garde SSRF — ou 400. Un nom que le
+    DNS ne résout pas et une cible interdite ont chacun leur message : confondus,
+    une panne DNS envoie chercher une règle de sécurité inexistante. Le nom d'hôte
+    n'est jamais renvoyé (pas de réflexion de l'entrée client)."""
+    try:
+        url = url_to_open(url)
+        check_url(url, validate_capture_url)
+    except Refused as exc:
+        raise _http_error(exc) from None
+    return url
+
+
 @app.post("/jobs", response_model=JobResponse)
-def submit_job(req: JobRequest, queue: RedisJobQueue = Depends(get_queue)) -> JobResponse:
+def submit_job(req: JobRequest, request: Request, queue: RedisJobQueue = Depends(get_queue)) -> JobResponse:
     if req.html and len(req.html.encode("utf-8")) > max_html_bytes():
         raise HTTPException(status_code=422, detail="html trop volumineux")
     if req.steps is not None and req.profile != "capture":
         raise HTTPException(status_code=422, detail="steps réservé au profil capture")
+    owner = getattr(request.state, "identity", None) or ""
+    steps = None
     if req.profile == "capture":
         if not req.url:
             raise HTTPException(status_code=422, detail="url requis pour capture")
-        # Normalise AVANT la garde SSRF : un domaine nu ("example.com") se voit
-        # préfixer "https://" (comportement attendu côté utilisateur), tandis
-        # qu'un scheme explicite (http/https) reste inchangé. La validation
-        # SSRF porte donc sur l'URL normalisée, et c'est elle qui est enqueue.
-        # normalize_url() est couvert par le même try/except que la garde SSRF :
-        # un scheme non-réseau (data:/mailto:/javascript:/...) ou une entrée
-        # tordue ne doit jamais produire un 500, seulement un 400 propre.
-        try:
-            req.url = normalize_url(req.url)
-            validate_capture_url(req.url)
-        except DnsResolutionError:
-            raise HTTPException(status_code=400, detail=_DNS_DETAIL)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="url interdite")
-    if req.profile == "analysis" and not req.html:
+        req.url = _checked_url(req.url)
+        if req.steps is None:
+            found = reuse(queue, req.url, owner, req.priority, req.max_age, req.same_page)
+            if found:
+                return found
+    elif not req.html:
         raise HTTPException(status_code=422, detail="html requis pour analysis")
-    steps = None
     if req.steps is not None:
         try:
             steps = validate_steps(req.steps)
         except StepValidationError as e:
             raise HTTPException(status_code=422, detail=str(e))
-    job_id = "job-" + uuid.uuid4().hex[:12]
-    queue.enqueue(Job(job_id=job_id, profile=req.profile, html=req.html, url=req.url, steps=steps))
-    queue.mark_accepted(job_id, job_ttl())   # fenêtre d'acceptation (anti job fantôme)
-    log.info("job submitted job_id=%s profile=%s html_bytes=%d",
-              job_id, req.profile, len(req.html or ""))
-    return JobResponse(job_id=job_id)
+    try:
+        return enqueue(queue, Job(job_id=new_job_id(), profile=req.profile, html=req.html, url=req.url,
+                                  steps=steps, owner=owner, priority=req.priority))
+    except Refused as exc:
+        raise _http_error(exc) from None
+
+
+@app.post("/jobs/batch", response_model=BatchResponse)
+def submit_jobs(req: BatchRequest, request: Request, queue: RedisJobQueue = Depends(get_queue)) -> BatchResponse:
+    """Jusqu'à 100 URL d'un coup, une réponse par URL : ce qui est refusé porte
+    `error`, et `retry` quand il suffit d'attendre."""
+    try:
+        return BatchResponse(items=submit_batch(
+            queue, req.urls, getattr(request.state, "identity", None) or "", req.priority,
+            reuse_seconds() if req.max_age is None else req.max_age, req.same_page, validate_capture_url))
+    except Refused as exc:
+        raise _http_error(exc) from None
+
+
+@app.get("/jobs/queue")
+def queue_state(request: Request, queue: RedisJobQueue = Depends(get_queue)) -> dict:
+    """Occupation de la file, pour qu'un client ralentisse avant d'être refusé."""
+    total, mine = Intake(queue).usage(getattr(request.state, "identity", None) or "")
+    return {"waiting": queue.depth(), "pending": total, "limit": max_pending_jobs(),
+            "mine": mine, "mine_limit": max_pending_per_analyst()}
+
+
+_EVENTS_SCAN = 1000
+
+
+def _visible_events(events: EventLog, cursor: str, limit: int, identity: str, is_admin: bool) -> tuple[list[dict], str]:
+    """Événements que l'appelant peut voir, et le curseur où reprendre : il avance
+    AUSSI au-delà de ceux des autres, sinon un analyste les relirait sans fin."""
+    seen: list[dict] = []
+    for event in events.after(cursor, _EVENTS_SCAN):
+        requested_by = event.data.get("requested_by") or []
+        if is_admin or identity in requested_by:
+            data = event.data if is_admin else {k: v for k, v in event.data.items() if k != "requested_by"}
+            seen.append({"id": event.id, **data})
+        cursor = event.id
+        if len(seen) >= limit:
+            break
+    return seen, cursor
+
+
+@app.get("/jobs/events")
+async def job_events(
+    request: Request,
+    after: str = "0",
+    limit: int = Query(default=100, ge=1, le=500),
+    wait: float = Query(default=0.0, ge=0.0, le=30.0),
+    queue: RedisJobQueue = Depends(get_queue),
+) -> dict:
+    """Jobs terminés depuis `after` : les siens, ou tous pour l'admin. `wait` garde
+    la requête ouverte jusqu'au premier, sans retenir de thread entre deux lectures.
+    `gap` : le journal ne remonte plus jusqu'à `after`, des événements ont pu être
+    perdus."""
+    if not CURSOR_RE.fullmatch(after):
+        raise HTTPException(status_code=422, detail="curseur invalide")
+    events = EventLog(queue.client)
+    identity, is_admin = getattr(request.state, "identity", None) or "", _admin_granted(request)
+    oldest = await run_in_threadpool(events.oldest)
+    gap = after != "0" and oldest is not None and is_before(after, oldest)
+    deadline = time.monotonic() + wait
+    cursor = after
+    while True:
+        found, cursor = await run_in_threadpool(_visible_events, events, cursor, limit, identity, is_admin)
+        if found or time.monotonic() >= deadline:
+            return {"events": found, "next": cursor, "gap": gap}
+        await asyncio.sleep(1.0)
 
 
 @app.get("/jobs/{job_id}")
@@ -291,6 +381,13 @@ def get_job(job_id: str, queue: RedisJobQueue = Depends(get_queue)) -> dict:
         return json.loads(result)
     except (ValueError, TypeError):
         raise HTTPException(status_code=500, detail="résultat corrompu")
+
+
+@app.get("/jobs/{job_id}/summary")
+def get_job_summary(job_id: str, queue: RedisJobQueue = Depends(get_queue)) -> dict:
+    """Conclusion et indicateurs, sans le trafic complet : ce qu'un SIEM indexe."""
+    result = get_job(job_id, queue)
+    return result if result.get("status") else summarize(result)
 
 
 def _serve_artifact_bytes(data: bytes, fname: str) -> Response:
@@ -570,18 +667,7 @@ def create_session(
     if cap and len(registry.list_active()) >= cap:
         raise HTTPException(status_code=429, detail="trop de sessions actives, réessayez plus tard")
     if req.url:
-        # Même normalisation qu'à la soumission d'un job capture (cf.
-        # submit_job) : AVANT la garde SSRF, pour que "example.com" devienne
-        # "https://example.com" tout en respectant un scheme explicite.
-        # normalize_url() est couvert par le même try/except que la garde SSRF
-        # (jamais de 500 pour un scheme non-réseau ou une entrée tordue).
-        try:
-            req.url = normalize_url(req.url)
-            validate_capture_url(req.url)
-        except DnsResolutionError:
-            raise HTTPException(status_code=400, detail=_DNS_DETAIL)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="url interdite")
+        req.url = _checked_url(req.url)
 
     session_id = "sess-" + uuid.uuid4().hex[:12]
     token = secrets.token_urlsafe(32)

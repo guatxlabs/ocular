@@ -37,6 +37,10 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 - **Captures parallèles** — nombre déduit de l'hôte, admission selon sa mémoire libre, limites de
   CPU et de mémoire par conteneur. Mode lot en option, plusieurs pages par navigateur, avec reprise
   individuelle de tout ce qui échoue.
+- **Intégration à un SIEM** — lots d'URL, capture récente redonnée au lieu d'être refaite, file
+  équitable entre analystes avec priorités et limites, journal des jobs terminés lu par curseur ou
+  envoyé par webhook signé, résumé pour machine ([`SIEM.md`](SIEM.md)). Une vraie page coûte 12 à
+  28 s de CPU : au-delà de quelques dizaines par minute, le gain vient des captures évitées.
 - **Verdict** — calculé à partir des détecteurs, corroboré plutôt que déclenché par un signal isolé,
   et **jamais écrasé** par la révision d'un analyste, qui est enregistrée à côté avec son auteur.
 - **Sauvegardes** — SQLite auto-contenu, dédup par empreinte du contenu, provenance (qui, quand,
@@ -44,17 +48,13 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 - **Résultats exploitables** — filtrage structuré des entrées réseau et des findings (domaine, type
   MIME, URL, statut ; inclusions et exclusions cumulables), sans expression régulière libre.
 - **Cycle de vie** — plafonds anti-OOM déclarés dans le résultat quand ils ont coupé, TTL des jobs,
-  reaper de sessions, ramasse-miettes des artefacts.
+  reaper de sessions, ramasse-miettes des artefacts, budget de mémoire et de disque pour les résultats.
 
 ## Ce qui reste ouvert
 
-- **Éviter des captures** — ouvrir une vraie page coûte 12 à 28 s de CPU, quoi qu'on règle. Au-delà de
-  quelques dizaines par minute, le gain ne vient plus du navigateur mais de ce qu'on ne lui donne
-  pas : résultat réutilisé pour une URL déjà vue, première passe sans navigateur, priorités et quotas
-  par analyste, borne de la file.
 - **Angles morts de la capture** — shadow DOM fermés, contenu des Web Workers, en-têtes de réponse et
   adresses IP des serveurs ne sont pas relevés. Le mode interactif ne relève pas encore les
-  téléchargements.
+  téléchargements. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
 - **Filet egress au niveau réseau** — la garde vit dans le runner. Un filet L3 au déploiement
   (iptables, réseau Docker restreint) couvrirait tout canal non proxifié. Responsabilité opérateur,
   au même titre que le strip de l'en-tête forward-auth.
@@ -87,8 +87,6 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 ## Sous-projets
 
-- **Adaptateur SIEM** — intégrer le tier analyse/capture à un SIEM interne, en construisant
-  l'adaptateur côté Ocular et sans modifier le SIEM.
 - **Documentation auth/secrets portable** — OIDC/LDAP/reverse-proxy quelconque, `.env` ou Vault/SOPS.
 
 ## Gouvernance du dépôt

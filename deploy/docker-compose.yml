@@ -74,6 +74,12 @@ services:
       # dans /etc/docker/daemon.json (prérequis de déploiement, cf.
       # `docs/DEPLOY-SECURITY.md` §2.3) ou abaisser cette valeur.
       OCULAR_MAX_SESSIONS: "${OCULAR_MAX_SESSIONS:-25}"
+      # Places de la file (jobs en cours compris) : en tout, et par identité.
+      # Au-delà, une soumission reçoit 429. 0 = sans limite.
+      OCULAR_MAX_PENDING_JOBS: "${OCULAR_MAX_PENDING_JOBS:-1000}"
+      OCULAR_MAX_PENDING_PER_ANALYST: "${OCULAR_MAX_PENDING_PER_ANALYST:-500}"
+      # Âge maximal (s) d'un résultat redonné à un LOT à la place d'une capture.
+      OCULAR_REUSE_SECONDS: "${OCULAR_REUSE_SECONDS:-3600}"
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
@@ -188,6 +194,16 @@ services:
       # Consultation RDAP (âge et titulaire des domaines). "0" coupe ce flux
       # sortant du broker, cf. docs/DEPLOY-SECURITY.md §1.
       OCULAR_DOMAIN_INTEL: "${OCULAR_DOMAIN_INTEL:-1}"
+      # Connexion TCP au site avant d'ouvrir un navigateur : un site fermé rend une
+      # erreur au lieu d'une capture. "0" la coupe, cf. docs/SIEM.md.
+      OCULAR_PREFLIGHT: "${OCULAR_PREFLIGHT:-1}"
+      # Place accordée aux résultats non sauvegardés : mémoire (Redis) et disque.
+      OCULAR_MAX_RESULTS_MIB: "${OCULAR_MAX_RESULTS_MIB:-512}"
+      OCULAR_MAX_ARTIFACTS_MIB: "${OCULAR_MAX_ARTIFACTS_MIB:-8192}"
+      # Notification signée de chaque fin de job, cf. docs/SIEM.md. Vide = désactivé.
+      OCULAR_WEBHOOK_URL: "${OCULAR_WEBHOOK_URL:-}"
+      OCULAR_WEBHOOK_SECRET: "${OCULAR_WEBHOOK_SECRET:-}"
+      OCULAR_WEBHOOK_ALLOW_INSECURE: "${OCULAR_WEBHOOK_ALLOW_INSECURE:-}"
       # Conteneur web que le broker attache/détache aux réseaux per-session.
       OCULAR_WEB_CONTAINER: "${OCULAR_WEB_CONTAINER:-ocular-web}"
     # --- Durcissement du tier qui détient le socket Docker ---------------------

@@ -171,6 +171,7 @@ export function renderSubmit(app) {
       if (ex.detail) return 'URL refusée : ' + ex.detail;
       return 'URL interdite : cible non publique (IP exposée / SSRF). Utilise une URL publique.';
     }
+    if (ex && ex.status === 429 && ex.detail) return 'Refusé : ' + ex.detail;
     if (ex && ex.status === 422) {
       if (ex.detail) return 'Requête refusée : ' + ex.detail;
       return prof === 'capture'

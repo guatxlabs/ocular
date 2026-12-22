@@ -141,6 +141,18 @@ curl http://localhost:8000/jobs/<job_id> \
 Toutes les routes exigent `Authorization: Bearer $OCULAR_TOKEN` ; sans `OCULAR_TOKEN` configuré
 côté serveur, l'API répond `503` (fail-closed), jamais un accès sans auth.
 
+### Depuis un SIEM
+
+Envoi par lots de 100 URL, réutilisation d'une capture récente, priorités, limites par analyste,
+résumé pour machine, et fin de job lue par curseur ou reçue par webhook signé :
+[`docs/SIEM.md`](docs/SIEM.md).
+
+```sh
+curl -X POST http://localhost:8000/jobs/batch \
+  -H "Authorization: Bearer $OCULAR_TOKEN" -H "Content-Type: application/json" \
+  -d '{"urls": ["https://exemple-suspect.tld/a", "https://exemple-suspect.tld/b"]}'
+```
+
 ### Tier dynamique scripté (3c)
 
 Le profil `capture` seul ne voit que ce qui se charge **au chargement de la page**. Or beaucoup de

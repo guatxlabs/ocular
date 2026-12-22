@@ -12,6 +12,7 @@ import broker.capacity as capacity
 import broker.launcher as launcher
 import broker.main as main
 from broker.capacity import Admission, batch_size, parallel_jobs
+from broker.preflight import Preflight
 from bus.queue import Job, RedisJobQueue
 from engine.result import OcularResult
 
@@ -208,7 +209,7 @@ def test_a_lost_batch_loses_no_job(monkeypatch):
 def _start_loops(q, count):
     adm = Admission(available=lambda: 100_000)
     for _ in range(count):
-        threading.Thread(target=main._job_loop, args=(q, adm), daemon=True).start()
+        threading.Thread(target=main._job_loop, args=(q, adm, Preflight()), daemon=True).start()
 
 
 def _wait(condition, seconds=5):
@@ -267,7 +268,7 @@ def test_broker_starts_its_workers_and_cleans_up_first(monkeypatch):
         monkeypatch.setattr(main, name, lambda _: None)
     monkeypatch.setattr(main, "Admission", lambda: Admission(available=lambda: 100_000))
     swept, together = [], threading.Barrier(3, timeout=5)
-    monkeypatch.setattr(main, "sweep_job_containers", lambda: swept.append(r.llen("ocular:jobs")))
+    monkeypatch.setattr(main, "sweep_job_containers", lambda: swept.append(r.zcard("ocular:queue")))
     monkeypatch.setattr(main, "run_job", lambda job: together.wait() is not None and '{"ok": true}')
     q = RedisJobQueue(r)
     for i in range(3):

@@ -42,3 +42,10 @@ def _single_worker(monkeypatch):
     """Un seul travailleur, dans le thread du test : le parallélisme a ses propres
     tests (tests/test_capacity.py)."""
     monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "1")
+
+
+@pytest.fixture(autouse=True)
+def _no_preflight(monkeypatch):
+    """Le broker se connecte au site avant d'ouvrir un navigateur : aucun test
+    unitaire ne sort sur le réseau. Ses propres tests injectent leurs connexions."""
+    monkeypatch.setenv("OCULAR_PREFLIGHT", "0")

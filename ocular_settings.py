@@ -90,6 +90,64 @@ def job_ttl() -> int:
     return _env_int("OCULAR_JOB_TTL", 1800)
 
 
+def max_results_mib() -> int:
+    """`OCULAR_MAX_RESULTS_MIB` : mémoire accordée aux résultats dans Redis
+    (compressés). Au-delà, les plus proches de leur expiration partent d'abord."""
+    return _env_int("OCULAR_MAX_RESULTS_MIB", 512, minimum=16)
+
+
+def max_artifacts_mib() -> int:
+    """`OCULAR_MAX_ARTIFACTS_MIB` : disque accordé aux écrans et DOM des résultats
+    non sauvegardés. Même règle que `max_results_mib`."""
+    return _env_int("OCULAR_MAX_ARTIFACTS_MIB", 8192, minimum=64)
+
+
+def max_pending_jobs() -> int:
+    """`OCULAR_MAX_PENDING_JOBS` : places de la file, jobs en cours compris (cf.
+    `bus.queue.Job.slots`). Au-delà, une soumission est refusée (429) plutôt
+    qu'acceptée pour dans une heure. 0 = sans limite."""
+    return _env_int("OCULAR_MAX_PENDING_JOBS", 1000, minimum=0)
+
+
+def max_pending_per_analyst() -> int:
+    """`OCULAR_MAX_PENDING_PER_ANALYST` : part de la file qu'UNE identité peut
+    occuper. Tous les porteurs du jeton statique partagent la même. 0 = sans
+    limite."""
+    return _env_int("OCULAR_MAX_PENDING_PER_ANALYST", 500, minimum=0)
+
+
+def reuse_seconds() -> int:
+    """`OCULAR_REUSE_SECONDS` : âge maximal d'un résultat rendu à la place d'une
+    nouvelle capture, pour un LOT qui n'en demande pas un autre. Une soumission
+    unitaire capture toujours, sauf si elle précise `max_age`."""
+    return _env_int("OCULAR_REUSE_SECONDS", 3600, minimum=0)
+
+
+def preflight_enabled() -> bool:
+    """Contrôle de connexion avant d'ouvrir un navigateur (cf. `broker.preflight`).
+    ON par défaut ; `OCULAR_PREFLIGHT=0` pour le couper."""
+    return os.environ.get("OCULAR_PREFLIGHT", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def webhook_url() -> str:
+    """`OCULAR_WEBHOOK_URL` : adresse prévenue de chaque fin de job. Fixée par
+    l'opérateur, JAMAIS par une requête. Vide = désactivé."""
+    return os.environ.get("OCULAR_WEBHOOK_URL", "").strip()
+
+
+def webhook_secret() -> str:
+    """Clé HMAC-SHA256 des notifications. Sans elle, rien n'est envoyé."""
+    return os.environ.get("OCULAR_WEBHOOK_SECRET", "").strip()
+
+
+def webhook_allow_insecure() -> bool:
+    """Autorise un webhook en `http://`, sur un réseau de confiance : le corps
+    porte les URL enquêtées, en clair."""
+    return os.environ.get("OCULAR_WEBHOOK_ALLOW_INSECURE", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
 def max_html_bytes() -> int:
     return _env_int("OCULAR_MAX_HTML_BYTES", 5000000)
 

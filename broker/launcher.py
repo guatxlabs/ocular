@@ -159,6 +159,18 @@ def _store_wrapper(wrapper: dict[str, Any], artifacts_dir: str) -> str:
     return result_json
 
 
+def read_outcome(result_json: str) -> dict[str, Any]:
+    """Conclusion d'un résultat, en quelques champs : ce qu'un événement en dit."""
+    with _PARSE_LOCK:
+        result = json.loads(result_json)
+        if result.get("status") == "error":
+            return {"status": "error", "error": result.get("error"), "code": result.get("code")}
+        triage = result.get("triage") or {}
+        return {"status": "done", "verdict": result.get("verdict"),
+                "score": triage.get("score"), "band": triage.get("band"),
+                "final_url": (result.get("dom") or {}).get("final_url")}
+
+
 def _urls_to_identify(result: OcularResult) -> list[str]:
     """URLs dont le domaine mérite une fiche. Le module n'en consulte que les
     premiers domaines : les trois familles sont donc ENTRELACÉES, pour qu'une page

@@ -1,0 +1,128 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Ocular — Intégration à un SIEM
+
+Le SIEM envoie des URL, Ocular prévient quand chacune est jugée. Rien n'est propre à un produit :
+JSON sur HTTP, un journal lu par curseur et un webhook signé.
+
+```sh
+API=http://localhost:8000
+AUTH="Authorization: Bearer $OCULAR_TOKEN"
+```
+
+## 1. Envoyer des URL
+
+```sh
+curl -X POST $API/jobs/batch -H "$AUTH" -H "Content-Type: application/json" -d '{
+  "urls": ["https://exemple-suspect.tld/login?id=1", "https://interne.example/"],
+  "priority": "low", "max_age": 3600, "same_page": false }'
+```
+
+De 1 à 100 URL. La réponse donne un élément par URL, dans l'ordre ; une URL refusée n'arrête pas les
+autres :
+
+| `status` | sens |
+|---|---|
+| `queued` | capture nouvelle, en file |
+| `pending` | cette URL est déjà en cours de capture, on s'y rattache |
+| `done` | capture récente redonnée, résultat prêt |
+| `rejected` | refusée : `error` dit pourquoi, `retry: true` s'il suffit d'attendre |
+
+- **`max_age`** (secondes) : âge maximal d'une capture existante acceptée à la place. Par défaut
+  `OCULAR_REUSE_SECONDS` (3600) pour un lot, et **0 pour `POST /jobs`** : un clic d'analyste recapture
+  toujours. `POST /jobs` accepte les mêmes champs.
+  Une capture malveillante de cette URL passe avant une plus récente qui ne l'est pas : certains kits
+  ne se montrent qu'une fois.
+- **`same_page`** : une campagne envoie souvent la même page avec un identifiant par destinataire.
+  À `true`, une capture **malveillante** de la même adresse sans ses paramètres suffit
+  (`reused: "same_page"`, et le `target` du résultat est l'autre lien). Un verdict « benign » n'est
+  jamais étendu à un autre lien. À éviter pour les sites où le paramètre choisit tout le contenu,
+  comme les redirecteurs.
+- **`priority`** : `high`, `normal` (défaut de `POST /jobs`) ou `low` (défaut d'un lot).
+
+## 2. Partage entre analystes
+
+Chaque identité reçoit sa part : mille URL déposées par le SIEM ne font pas attendre celle qu'un
+analyste vient de soumettre. Une priorité haute avance plus vite, une basse n'est jamais oubliée. Qui se
+rattache à une capture en attente la fait avancer au rang que sa propre demande aurait eu.
+
+Tous les porteurs du jeton statique sont **une seule** identité, `token`. Pour distinguer les
+analystes, utiliser l'OIDC ou le forward-auth (voir le README).
+
+`GET /jobs/queue` donne l'occupation. Au-delà des limites, `429` avec `Retry-After` :
+
+| variable | défaut | |
+|---|---|---|
+| `OCULAR_MAX_PENDING_JOBS` | 1000 | places en tout, jobs en cours compris |
+| `OCULAR_MAX_PENDING_PER_ANALYST` | 500 | places par identité |
+
+Un job prend une place, plus une par 256 Kio de HTML déposé. Une identité peut envoyer quatre lots en
+même temps ; le suivant reçoit aussi `429`.
+
+## 3. Savoir quand c'est fini
+
+### En lisant le journal
+
+```sh
+curl "$API/jobs/events?after=0&wait=25" -H "$AUTH"
+# {"events": [{"id": "1766400000000-0", "job_id": "job-…", "profile": "capture", "target": "https://…",
+#              "scripted": false, "status": "done", "verdict": "malicious", "score": 82, "band": "high",
+#              "final_url": "https://…", "finished_at": "…"}],
+#  "next": "1766400000000-0", "gap": false}
+```
+
+Le verdict porte sur ce qui a été **vu**. `target` est vide pour du HTML déposé, et `scripted: true`
+signale une capture menée par un script, qui a pu quitter `target` : lire `final_url`
+(coupée à 2048 caractères).
+
+Rappeler avec `after=<next>`. `wait` (30 s au plus) garde la requête ouverte jusqu'au premier
+événement. Chacun voit les jobs qu'il a demandés ou rejoints, l'admin (`X-Admin-Token` ou groupe) les
+voit tous, avec `requested_by`. Le journal garde environ 10 000 événements ; `gap: true` signale que
+des événements ont pu être perdus avant d'être lus. Il vit dans Redis, donc en mémoire : un
+redémarrage de Redis l'efface, comme la file.
+
+### En recevant un webhook
+
+`OCULAR_WEBHOOK_URL` et `OCULAR_WEBHOOK_SECRET`, posés côté broker. Un `POST` par événement, même
+contenu que ci-dessus avec `requested_by`. Livraison **au moins une fois**, dans l'ordre : écarter
+un doublon par `id`. Un destinataire en panne est rappelé avec un délai croissant (5 min au plus).
+
+Un pare-feu applicatif peut refuser un événement à cause de l'URL hostile qu'il porte. Après chaque
+échec, Ocular envoie donc `{"id": "ping", "ping": true}`, signé de la même façon : répondre `2xx` et
+l'ignorer. Un événement refusé quatre fois alors que le `ping` passe, ou refusé par `400`, `403`,
+`413`…, est sauté ; il reste lisible dans le journal.
+
+Vérifier la signature avant de lire le corps, et refuser un horodatage trop ancien :
+
+```python
+import hashlib, hmac, time
+
+def authentic(headers, body: bytes, secret: str) -> bool:
+    at = headers["X-Ocular-Timestamp"]
+    expected = hmac.new(secret.encode(), at.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return (hmac.compare_digest(headers["X-Ocular-Signature"], "sha256=" + expected)
+            and abs(time.time() - int(at)) < 300)
+```
+
+HTTPS est exigé ; `OCULAR_WEBHOOK_ALLOW_INSECURE=1` accepte `http://` sur un réseau de confiance.
+
+## 4. Lire le résultat
+
+`GET /jobs/{id}/summary` : verdict, triage, URL finale, redirections, hôtes contactés, âge des
+domaines, formulaires, téléchargements (sha256) et détections, en quelques Kio le plus souvent. `cut`
+nomme ce qui a été raccourci (50 éléments par liste, 200 hôtes, 2048 caractères par valeur). `GET /jobs/{id}` rend le résultat complet, qui peut peser plusieurs Mio.
+
+**Les valeurs viennent d'une page hostile** : les traiter comme des données, jamais comme du HTML ni
+comme une requête.
+
+`status: "error"` n'est pas un verdict. `code: "unreachable"` veut dire qu'aucune adresse du site
+n'acceptait de connexion : aucun navigateur n'a été ouvert (`OCULAR_PREFLIGHT=0` pour l'ouvrir quand
+même). `code: "interrupted"` : le broker a redémarré pendant la capture, soumettre l'URL de nouveau.
+
+Un résultat est gardé 24 h (`OCULAR_RESULT_TTL`), moins si les budgets `OCULAR_MAX_RESULTS_MIB` et
+`OCULAR_MAX_ARTIFACTS_MIB` sont atteints. Pour le conserver, `POST /saved`.
+
+## 5. Dimensionner
+
+Compter ~15 captures **neuves** par minute pour 4 vCPU, estimées à partir du CPU mesuré sur de vraies
+pages. Le reste du débit vient de ce qui n'est pas recapturé : URL répétées, campagnes, sites fermés.
+Si la file s'allonge, `GET /jobs/queue` le montre avant que les refus commencent.

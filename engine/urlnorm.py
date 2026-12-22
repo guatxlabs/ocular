@@ -27,7 +27,7 @@ _KNOWN_NO_SLASH_SCHEME_RE = re.compile(
 )
 
 
-def normalize_url(url: str) -> str:
+def normalize_url(url: str, keep_fragment: bool = False) -> str:
     """Normaliseur URL CANONIQUE unique (utilisé pour le hash de dédup /jobs ET
     /saved/lookup) : scheme https par défaut si absent, scheme+host en minuscules,
     port par défaut retiré, path vide -> '/', fragment retiré. La dédup URL se fait
@@ -40,7 +40,11 @@ def normalize_url(url: str) -> str:
     (cf. web/app.py: submit_job/create_session -> HTTP 400). Une entrée à scheme
     non-réseau reconnu (data:, mailto:, javascript:, file:, ...) n'est PAS rejetée
     ici — elle est renvoyée telle quelle avec son scheme préservé ; c'est
-    `validate_capture_url` en aval qui la rejette (seuls http/https sont autorisés)."""
+    `validate_capture_url` en aval qui la rejette (seuls http/https sont autorisés).
+
+    `keep_fragment` : l'URL à OUVRIR garde son `#…`. Une page le lit en JavaScript,
+    et des kits de phishing n'affichent rien sans lui (l'adresse de la victime y
+    est). La clé de dédup, elle, reste sans fragment."""
     url = url.strip()
     try:
         if not _ABSOLUTE_SCHEME_RE.match(url) and not _KNOWN_NO_SLASH_SCHEME_RE.match(url):
@@ -54,7 +58,7 @@ def normalize_url(url: str) -> str:
         if p.port is not None and p.port != _DEFAULT_PORTS.get(scheme):
             netloc = f"{host}:{p.port}"
         path = p.path or "/"
-        return urlunsplit((scheme, netloc, path, p.query, ""))
+        return urlunsplit((scheme, netloc, path, p.query, p.fragment if keep_fragment else ""))
     except ValueError as e:
         raise ValueError("URL invalide") from e
 
