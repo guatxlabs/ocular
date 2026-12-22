@@ -237,7 +237,8 @@ def _clip_utf8(text: Any, cap: int) -> tuple[Any, bool]:
         return text, False
     raw = text.encode("utf-8", "replace")
     if len(raw) <= cap:
-        return text, False
+        # Une demi-paire gardée telle quelle ferait échouer la réponse JSON entière.
+        return raw.decode("utf-8"), False
     return raw[:cap].decode("utf-8", "ignore"), True
 
 
@@ -395,8 +396,9 @@ def _clip_field(entry: Any, field: str, cap: int) -> bool:
         kept, cut = _clip_mapping(value, cap)
     else:
         kept, cut = _clip_utf8(value, cap)
-    if cut:
+    if kept != value:
         _set(entry, field, kept)
+    if cut:
         _mark_truncated(entry, field)
     return cut
 

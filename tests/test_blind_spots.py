@@ -376,6 +376,97 @@ async def test_a_session_keeps_the_latest_files(monkeypatch, tmp_path):
     assert not any(f.cancelled for f in files)
 
 
+async def test_nothing_pushes_an_executable_out_of_a_session(monkeypatch, tmp_path):
+    """Il pèse sur le verdict : des exports fabriqués dans la page l'en feraient sortir."""
+    monkeypatch.setattr(observe, "MAX_DOWNLOADS", 2)
+    obs, page = _session()
+    _commit(page, page.url)
+    files = [_Download(tmp_path, url, name) for url, name in [
+        ("https://x.test/a.exe", "a.exe"), ("blob:1", "1.txt"), ("blob:2", "2.txt"),
+        ("https://x.test/b.exe", "b.exe"), ("https://x.test/c.exe", "c.exe"), ("blob:3", "3.txt")]]
+    for f in files:
+        page.fire("download", f)
+    await asyncio.sleep(0.05)
+    seen = await obs.finish(1, final=False)
+    assert [d.filename for d in seen.downloads] == ["b.exe", "c.exe"] and seen.dropped == 4
+    assert not any(f.cancelled for f in files)             # l'analyste les attend peut-être
+
+
+async def test_a_disguised_executable_takes_its_place_once_read(monkeypatch, tmp_path):
+    """Le nom n'est qu'un indice : des leurres en `.exe` ne cachent pas le vrai."""
+    monkeypatch.setattr(observe, "MAX_DOWNLOADS", 2)
+    obs, page = _session()
+    files = [_Download(tmp_path, f"https://x.test/{n}", n, body) for n, body in [
+        ("1.exe", b"x"), ("2.exe", b"x"), ("facture.pdf", b"MZ"), ("note.txt", b"x")]]
+    for f in files:
+        page.fire("download", f)
+    await asyncio.sleep(0.1)
+    seen = await obs.finish(1, final=False)
+    assert [(d.filename, d.kind) for d in seen.downloads][-1] == ("facture.pdf", "pe") and len(seen.downloads) == 2
+    assert not list(tmp_path.iterdir()) and not obs._reading       # refusé ou non, rien ne reste
+
+
+@pytest.mark.parametrize("room,first,then,kept", [
+    (1, "facture.pdf", "note.txt", ["facture.pdf"]),                 # révélé par sa lecture : il revient
+    (1, "vieux.exe", "neuf.exe", ["neuf.exe"]),                      # connu d'avance : le plus récent reste
+    (2, "facture.pdf", "note.txt", ["facture.pdf", "note.txt"]),     # jamais sorti : pas de doublon
+])
+async def test_what_reading_reveals_decides_who_stays(monkeypatch, tmp_path, room, first, then, kept):
+    monkeypatch.setattr(observe, "MAX_DOWNLOADS", room)
+
+    class Slow(_Download):
+        async def path(self):
+            await asyncio.sleep(0.05)
+            return self.file
+    obs, page = _session()
+    page.fire("download", Slow(tmp_path, "https://x.test/1", first, b"MZ"))
+    page.fire("download", _Download(tmp_path, "https://x.test/2", then, b"x"))
+    await asyncio.sleep(0.2)
+    assert [d.filename for d in obs.downloads] == kept
+
+
+async def test_files_read_at_once_are_bounded(monkeypatch, tmp_path):
+    monkeypatch.setattr(observe, "_MAX_READING", 2)
+    obs, page = _session()
+    files = [_Download(tmp_path, f"https://x.test/{n}", f"{n}.txt", hang=True) for n in range(4)]
+    for f in files:
+        page.fire("download", f)
+    await asyncio.sleep(0.05)
+    assert [f.cancelled for f in files] == [False, False, True, True]
+    assert [f.file.exists() for f in files] == [True, True, False, False]
+    assert [bool(d.error and "trop" in d.error) for d in obs.downloads] == [False, False, True, True]
+
+
+@pytest.mark.parametrize("prepare,url,popup,trigger", [
+    (None, "https://x.test/a.exe", False, "navigation"),        # l'adresse ouverte EST le fichier
+    ("note_document", "https://x.test/a.exe", False, "session"),
+    (None, "https://x.test/a.exe", True, "session"),
+    (None, "blob:https://x.test/1", False, "session"),
+])
+def test_only_the_opened_address_counts_as_a_navigation(prepare, url, popup, trigger):
+    obs, _ = _session()
+    if prepare:
+        getattr(obs, prepare)()
+    assert obs._trigger(url, popup) == trigger
+
+
+async def test_html_loaded_in_a_session_is_a_page(session_state):
+    class Page(_Page):
+        async def set_content(self, *_, **__):
+            pass
+    obs = PageObserver(NetworkCapture(keep="last"), interactive=True)
+    ss._state.update(page=Page("about:blank"), observer=obs)
+    assert await ss.load({"html": "<p>x"}) == {"ok": True}
+    assert obs._trigger("https://x.test/a.exe", False) == "session"
+
+
+def test_half_a_unicode_pair_does_not_reach_the_report():
+    capture = NetworkCapture()
+    capture.note("https://x.test/\ud800", "", "worker", post_data="a\ud800")
+    assert (capture.network[0]["url"], capture.network[0]["post_data"]) == ("https://x.test/?", "a?")
+    assert "truncated_fields" not in capture.network[0]
+
+
 async def test_the_address_of_a_forged_file_is_cut_at_once(tmp_path):
     obs, page = _session()
     page.fire("download", _Download(tmp_path, "data:," + "x" * 200_000, "a.txt"))
@@ -578,3 +669,14 @@ async def test_a_session_wires_its_page_and_closes_its_relays(session_state, mon
         assert ss._state["contacts"]._keep == "last"
     with pytest.raises(OSError):
         await asyncio.open_connection("127.0.0.1", port)
+
+
+async def test_an_automatic_capture_does_not_wait_for_files_in_excess(monkeypatch, tmp_path):
+    monkeypatch.setattr(observe, "MAX_DOWNLOADS", 1)
+    obs, page, _ = _observer()
+    files = [_Download(tmp_path, f"https://x.test/{n}", f"{n}.txt", hang=True) for n in range(2)]
+    for f in files:
+        page.fire("download", f)
+    await asyncio.sleep(0.05)
+    assert [f.cancelled for f in files] == [False, True]
+    assert (await obs.finish(0.05)).dropped == 2           # l'un en trop, l'autre inachevé

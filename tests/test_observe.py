@@ -62,6 +62,9 @@ class _Download:
     async def cancel(self):
         self.cancelled = True
 
+    async def delete(self):
+        self.file.unlink()
+
 
 class _Script:
     status = 200

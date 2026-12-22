@@ -32,6 +32,7 @@ from engine.verdict import _OBF, SHADOW_SOURCE
 from engine.wrapper import NetworkCapture
 
 MAX_DOWNLOADS = 20
+_MAX_READING = 2 * MAX_DOWNLOADS
 MAX_SCRIPTS = 150   # mesuré : ~140 sur la page d'accueil d'un grand site d'annonces
 MAX_POPUPS = 5
 MAX_FRAMES = 20
@@ -118,6 +119,7 @@ class PageObserver:
         # interrompue laisse une fiche PARTIELLE, jamais un trou.
         self._scripts: dict[str, tuple[ScriptInfo, asyncio.Future]] = {}
         self._downloads: list[tuple[Download, asyncio.Future]] = []
+        self._reading: set[asyncio.Future] = set()     # fichiers sur le disque, listés ou non
         self._bodies = asyncio.Semaphore(_PARALLEL_BODIES)
         self._script_bytes = 0
         self._analyzed = {False: 0, True: 0}       # scripts de la page, code de workers
@@ -145,6 +147,10 @@ class PageObserver:
     def note_action(self) -> None:
         """L'analyste vient d'agir (step scripté)."""
         self._last_action = self._clock()
+
+    def note_document(self) -> None:
+        """L'analyste charge du HTML : l'adresse reste `about:blank`, mais c'est une page."""
+        self._displayed = True
 
     @property
     def popups(self) -> list[Any]:
@@ -197,7 +203,8 @@ class PageObserver:
         if self._last_action is not None and self._clock() - self._last_action <= _ACTION_WINDOW_S:
             return "steps"
         if self._interactive:
-            return "session" if self._displayed else "navigation"
+            opened = not (self._displayed or popup or is_smuggled(url))
+            return "navigation" if opened else "session"
         if popup or self._displayed or is_smuggled(url):
             return "page"
         return "navigation"
@@ -214,12 +221,21 @@ class PageObserver:
                             executable=identify(b"", name).executable, error="lecture interrompue")
             # Tout de suite : l'adresse d'un fichier fabriqué dans la page EST le fichier.
             self._capture.clip(info, Download)
-            if len(self._downloads) >= MAX_DOWNLOADS:
+            listed = len(self._downloads) < MAX_DOWNLOADS
+            if not listed:
                 self.dropped += 1
-                if not self._make_room_for(info):
-                    asyncio.ensure_future(_quietly(download.cancel()))
-                    return
-            self._downloads.append((info, asyncio.ensure_future(self._read_download(info, download))))
+                listed = self._make_room_for(info)
+            if len(self._reading) >= _MAX_READING or not (listed or self._interactive):
+                info.error = "non lu : trop de téléchargements"
+                task = asyncio.ensure_future(_discard(download))
+            else:
+                # Lu même sans place : c'est ce qui supprime le fichier, et ce qui révèle
+                # un exécutable sous un autre nom.
+                task = asyncio.ensure_future(self._read_download(info, download))
+            self._reading.add(task)
+            task.add_done_callback(self._reading.discard)
+            if listed:
+                self._downloads.append((info, task))
         except Exception:  # noqa: BLE001 - un écouteur ne doit jamais lever
             pass
 
@@ -227,11 +243,15 @@ class PageObserver:
         """Liste pleine : un fichier à risque prend la place d'un anodin. Sans cela,
         vingt archives vides suffiraient à cacher l'exécutable qui les suit.
 
-        En session, le plus ancien cède la place, anodin d'abord ; sa lecture s'achève, on
-        n'interrompt pas un fichier demandé par l'analyste."""
+        En session, le moins risqué cède la place, puis le plus ancien ; sa lecture s'achève,
+        on n'interrompt pas un fichier demandé par l'analyste. Jamais un exécutable pour
+        moins que lui : c'est lui qui pèse sur le verdict."""
         if self._interactive:
-            harmless = (i for i, (d, _) in enumerate(self._downloads) if not (d.executable or d.smuggled))
-            del self._downloads[next(harmless, 0)]
+            risks = [(d.executable, d.smuggled) for d, _ in self._downloads]
+            least = min(risks)
+            if least[0] and not info.executable:
+                return False
+            del self._downloads[risks.index(least)]
             return True
         if not (info.executable or info.smuggled):
             return False
@@ -402,15 +422,19 @@ class PageObserver:
                              else _MAX_SCRIPT_BYTES)
 
     async def _read_download(self, info: Download, download: Any) -> None:
-        path = None
+        path, known = None, info.executable
         try:
             path = await asyncio.wait_for(download.path(), self._download_timeout)
             info.sha256, info.size, (info.kind, info.executable) = await asyncio.to_thread(
                 fingerprint, str(path), info.filename)
             info.error = None
+            # Écarté sur son nom, avant ou pendant sa lecture : son contenu lui rend sa place.
+            if info.executable and not known and all(d is not info for d, _ in self._downloads) \
+                    and self._make_room_for(info):
+                self._downloads.append((info, asyncio.ensure_future(asyncio.sleep(0))))
         except asyncio.TimeoutError:
             info.error = f"non terminé après {self._download_timeout} s"
-            await _quietly(download.cancel())
+            await _discard(download)
         except Exception as exc:  # noqa: BLE001 - téléchargement annulé, espace épuisé…
             info.error = type(exc).__name__
         finally:
@@ -570,6 +594,13 @@ def _items(value: Any) -> list:
 
 async def _sized(info: ScriptInfo, size: Any) -> None:
     info.size = size if isinstance(size, int) else None
+
+
+async def _discard(download: Any) -> None:
+    """Interrompt et supprime : annuler un téléchargement DÉJÀ fini laisse son fichier."""
+    for action in ("cancel", "delete"):
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(getattr(download, action)(), _BODY_TIMEOUT_S)
 
 
 async def _quietly(awaitable: Awaitable[Any]) -> None:

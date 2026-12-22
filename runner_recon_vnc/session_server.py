@@ -369,6 +369,8 @@ async def load(body: dict[str, Any]) -> dict[str, Any]:
     await _ensure_browser()
     _state["target"], _state["kind"] = "inline-html", "html"
     _state["html_input"] = html
+    if _state.get("observer"):
+        _state["observer"].note_document()
     try:
         await _state["page"].set_content(html, wait_until="domcontentloaded", timeout=45000)
     except Exception as exc:  # pragma: no cover - dépend du contenu réel
