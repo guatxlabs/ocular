@@ -651,7 +651,7 @@ class NetworkCapture:
                 "url": req.url,
                 "method": req.method,
                 "resource_type": getattr(req, "resource_type", None),
-                "post_data": getattr(req, "post_data", None),
+                "post_data": _body_sent(req),
             }
             self._count(_clip_declared(entry, NetworkEntry))
             if main and _is_main_frame_navigation(page, req):
@@ -722,6 +722,19 @@ class NetworkCapture:
         """Chaîne de redirection du cadre principal. Vide quand la page s'est
         chargée sans saut : une seule URL n'est pas une chaîne."""
         return list(self.navigations) if len(self.navigations) > 1 else []
+
+
+def _body_sent(req: Any) -> Optional[str]:
+    """Corps de la requête, en texte. `post_data` LÈVE sur un corps binaire : l'écouteur
+    tombait, la requête disparaissait du relevé, et la capture pouvait échouer avec elle —
+    trois octets suffisaient à une page pour cacher un envoi."""
+    try:
+        return getattr(req, "post_data", None)
+    except Exception:  # noqa: BLE001 - un écouteur ne doit jamais lever
+        try:
+            return bytes(req.post_data_buffer or b"").decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return None
 
 
 def _is_main_frame_navigation(page: Any, req: Any) -> bool:
