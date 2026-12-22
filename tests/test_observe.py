@@ -623,3 +623,13 @@ async def test_a_page_frozen_during_the_challenge_search_gains_nothing(monkeypat
     _shared_browser(monkeypatch, [Frozen()])
     await cap.capture_batch([{"job_id": "a", "url": "https://a.test/"}], lambda *a: None)
     assert seen["credit"] <= cap._CF_SEARCH_S + 0.5
+
+
+def test_runner_exits_without_waiting_for_stuck_threads():
+    import subprocess
+    import sys
+    code = ("import concurrent.futures as f, time, runner_recon.capture as c\n"
+            "f.ThreadPoolExecutor(1).submit(time.sleep, 60)\n"
+            "c.main = lambda: print('x' * 200_000)\nc.run()")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20)
+    assert done.returncode == 0 and len(done.stdout.strip()) == 200_000      # tout est sorti

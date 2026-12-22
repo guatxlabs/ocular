@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import re
+import os
 import sys
 import time
 from typing import Any, AsyncIterator, Optional
@@ -941,5 +942,15 @@ def main() -> None:
     emit_wrapper(result, blobs)
 
 
-if __name__ == "__main__":
+def run() -> None:
+    """`main`, puis sortie immédiate. Python attendrait sinon les threads encore
+    occupés, et une page peut en laisser derrière elle (noms que le DNS ne résout
+    jamais) : le conteneur dépasserait son échéance, résultat écrit mais perdu."""
     main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    run()

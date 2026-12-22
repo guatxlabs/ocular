@@ -219,7 +219,7 @@ async def test_absolute_http_relay_rewrites_to_origin_form_with_mocked_check(gua
         first_line = received[0].split(b"\r\n", 1)[0]
         assert first_line == b"GET /some/path HTTP/1.1"
 
-        body = await asyncio.wait_for(reader.read(4096), timeout=5)
+        body = await asyncio.wait_for(reader.readuntil(b"\r\n\r\nok"), timeout=5)
         assert b"200 OK" in body
         assert b"ok" in body
 
