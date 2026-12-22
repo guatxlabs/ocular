@@ -57,9 +57,10 @@ def test_shadow_dom_is_the_same_document():
     (b"", {"downloads": [_dl(smuggled=True, trigger="page")]}, "suspicious"),
 ])
 def test_nothing_read_is_unknown_never_benign(dom, observed, verdict):
-    from runner_recon.capture import _NOTHING_OBSERVED, build_result
+    from runner_recon.capture import build_result
+    from runner_recon.report import NOTHING_OBSERVED
     r, _ = build_result("https://x.test/", [], [], [], dom, "", "https://x.test/", None,
-                        observed=_NOTHING_OBSERVED._replace(**observed))
+                        observed=NOTHING_OBSERVED._replace(**observed))
     assert r.verdict == verdict
 
 
@@ -131,9 +132,9 @@ def test_form_targets_are_resolved_and_cannot_exhaust_the_quota():
 
 
 def test_same_relative_action_in_another_site_is_another_form():
-    from runner_recon.capture import _NOTHING_OBSERVED, _dom_info
+    from runner_recon.report import NOTHING_OBSERVED, dom_info
     form = '<form action="/p" method="post">'
-    dom = _dom_info(form.encode(), "", "https://page.test/", observed=_NOTHING_OBSERVED._replace(
+    dom = dom_info(form.encode(), "", "https://page.test/", observed=NOTHING_OBSERVED._replace(
         documents=[("shadow-dom", form), ("https://page.test/cadre", form), ("https://collecte.test/f", form)]))
     assert dom.forms == [{"action": "/p", "method": "POST"},
                          {"action": "/p", "method": "POST", "source": "https://collecte.test/f"}]

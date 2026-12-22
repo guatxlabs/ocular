@@ -65,6 +65,9 @@ class _FakePage:
     async def content(self) -> str:
         return self._dom
 
+    async def evaluate(self, *_):
+        return ["", False]                      # aucun shadow DOM
+
 
 class _MutatingPage:
     """DOM qui change d'UN OCTET à chaque lecture : ni le mémo ni le

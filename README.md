@@ -72,8 +72,11 @@ si elle reste active ou annonce une redirection (`OCULAR_CAPTURE_OBSERVE_S`,
 |---|---|
 | redirections | HTTP, `location`, `meta refresh`, y compris tardives, avec âge et titulaire des domaines |
 | téléchargements | nom, empreinte sha256, taille, type d'après la **signature**, déclenché avec ou sans clic, fabriqué dans la page (HTML smuggling) ou non. Le fichier n'est **jamais conservé** |
-| formulaires | document principal, iframes, popups et shadow DOM ouverts, avec leur origine |
+| formulaires | document principal, iframes, popups et shadow DOM, ouverts ou fermés, avec leur origine |
 | scripts externes | URL, empreinte, taille, motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
+| Web Workers | code (empreinte, taille, motifs) et URL demandées. C'est le worker qui les déclare : un worker hostile peut mentir ou se taire |
+| WebSocket | adresse et messages **envoyés** par la page |
+| hôtes demandés en coulisse | vus du proxy de sortie, par lequel tout passe : Web Worker, Service Worker, SharedWorker, icône du site. L'hôte seulement, et seulement s'il n'apparaît pas déjà dans la liste réseau |
 | écran | à l'arrivée, puis après observation si l'image a changé, et les deux premières popups |
 
 **Débit.** Le broker mène plusieurs captures de front, autant que la mémoire de l'hôte le permet

@@ -43,6 +43,7 @@ import time
 import pytest
 
 import engine.static as static
+import runner_recon.report as report
 import runner_recon_vnc.session_server as ss
 from engine.wrapper import NetworkCapture
 
@@ -54,16 +55,16 @@ OUVRIERS = ("_analyze_dom", "build_capture_result")
 
 
 def _scanners() -> list[str]:
-    """Fonctions de balayage d'`engine.static`, DÉRIVÉES du module : celles qui
+    """Fonctions de balayage d'`engine.static` et de `runner_recon.report`, DÉRIVÉES du module : celles qui
     prennent un DOCUMENT en premier argument. Écrite à la main, cette liste
     raterait la fonction ajoutée demain — exactement le défaut que ce fichier
     ferme."""
     out = []
-    for name, obj in vars(static).items():
+    for name, obj in {**vars(static), **vars(report)}.items():
         if name.startswith("_") or not inspect.isfunction(obj):
             continue
         params = list(inspect.signature(obj).parameters)
-        if params and params[0] == "html":
+        if params and params[0] in ("html", "dom_html"):
             out.append(name)
     return sorted(out)
 
@@ -160,6 +161,7 @@ def test_concurrent_captures_do_not_starve_the_live_panel():
     pic = {"cur": 0, "peak": 0}
     verrou = threading.Lock()
     vrai = ss.scan_html
+    assert report.scan_html is vrai
 
     def _spy(html):
         with verrou:
@@ -177,13 +179,13 @@ def test_concurrent_captures_do_not_starve_the_live_panel():
         ss._LIVE_INFLIGHT.clear()
         ss._state.update(page=_HostilePage(), cap=NetworkCapture(keep="last"),
                          target="https://hostile.test/", kind="url", html_input="")
-        ss.scan_html = _spy
+        ss.scan_html = report.scan_html = _spy
         try:
             captures = [ss.capture({}) for _ in range(6)]
             polls = [ss.live() for _ in range(4)]
             return await asyncio.gather(*captures, *polls)
         finally:
-            ss.scan_html = vrai
+            ss.scan_html = report.scan_html = vrai
 
     sorties = asyncio.run(_scenario())
     captures, polls = sorties[:6], sorties[6:]

@@ -149,7 +149,8 @@ export function networkRow(el, n) {
     el('td', {}, n.method || ''),
     el('td', {}, n.status != null ? String(n.status) : '—'),
     el('td', {}, n.resource_type || ''),
-    el('td', { title: n.url || '' }, [
+    // `initiator` : le Web Worker qui a fait la requête.
+    el('td', { title: (n.url || '') + (n.initiator ? ' ← ' + n.initiator : '') }, [
       el('span', {}, n.url || ''),
       marks.badge(el, 'url'),
       marks.badge(el, 'post_data'),
@@ -200,7 +201,7 @@ export function sizeLabel(n) {
 }
 
 const TRIGGER_LABEL = {
-  navigation: 'URL soumise', page: 'sans clic', steps: 'pendant le script',
+  navigation: 'URL soumise', page: 'sans clic', steps: 'pendant le script', session: 'pendant la session',
 };
 
 // Rangée d'un FICHIER remis par la page. Nom et URL viennent de la page : textNode.
@@ -220,6 +221,18 @@ export function downloadRow(el, d) {
   ]);
 }
 
+// Hôtes que la page a demandés sans que le navigateur en signale la requête. Le
+// texte dit pourquoi c'est possible : l'icône d'un site en fait partie, ce n'est
+// pas une accusation. `null` si la liste est vide.
+export function unseenHosts(el, hosts) {
+  const items = Array.isArray(hosts) ? hosts : [];
+  if (!items.length) return null;
+  return el('div', {}, [
+    ...items.map((h) => el('div', {}, String(h))),
+    el('p.muted', {}, 'vus du proxy de sortie seulement : worker, icône du site, ou requête sortie de la liste. Le filtre a pu les refuser.'),
+  ]);
+}
+
 // Rangée d'un script externe. Les motifs sont un FAIT, pas un signal de risque
 // (jQuery en porte) : jamais la couleur d'alerte.
 export function scriptRow(el, s) {
@@ -229,7 +242,7 @@ export function scriptRow(el, s) {
     el('td', { title: s.sha256 || '' }, (s.sha256 || '—').replace('sha256:', '').slice(0, 12)),
     el('td', {}, sizeLabel(s.size)),
     el('td', { title: s.url || '' }, [
-      el('span', {}, s.url || ''), marks.badge(el, 'url'), marks.rest(el),
+      el('span', {}, s.url || ''), s.worker ? el('span.exfil-tag', {}, 'worker') : null, marks.badge(el, 'url'), marks.rest(el),
     ]),
     el('td', {}, rules.join(', ')),
   ]);

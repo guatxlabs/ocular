@@ -61,7 +61,10 @@ const I18N_EN = {
   'Chaîne de redirection': 'Redirect chain', 'Domaines': 'Domains', 'Fenêtres ouvertes': 'Opened windows', 'Fenêtre ouverte': 'Opened window',
   'Téléchargements': 'Downloads', 'Scripts externes': 'External scripts', 'taille': 'size', 'motifs': 'patterns',
   'exécutable': 'executable', 'fabriqué dans la page': 'built in the page', 'sans clic': 'without a click',
-  'URL soumise': 'submitted URL', 'pendant le script': 'during the script', 'autre document': 'other document',
+  'URL soumise': 'submitted URL', 'pendant le script': 'during the script', 'pendant la session': 'during the session',
+  'Hôtes demandés hors de la liste réseau': 'Hosts requested outside the network list',
+  'vus du proxy de sortie seulement : worker, icône du site, ou requête sortie de la liste. Le filtre a pu les refuser.':
+    'seen by the egress proxy only: worker, site icon, or a request that left the list. The filter may have refused them.', 'autre document': 'other document',
   'détections': 'findings', 'requêtes': 'requests',
   'Job introuvable ou expiré.': 'Job not found or expired.',
   'Analyse en attente — actualisation automatique…': 'Analysis pending — auto-refreshing…',

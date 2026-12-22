@@ -17,9 +17,10 @@ def test_summary_keeps_the_indicators_and_drops_the_traffic():
                  ("https://c2.test/x", "https://c2.test/y", "data:text/html,x", "http://[mauvais")],
         dom={"final_url": "https://b.test/fin", "redirect_chain": ["https://a.test/"], "links": ["https://lien.test/"],
              "forms": [{"action": "https://vol.test/p", "method": "post", "source": "s"}]},
+        unseen_hosts=["cache.test", "c2.test"],
         downloads=[{"url": "https://b.test/f", "filename": "f.exe", "sha256": "0" * 64, "kind": "pe", "executable": True}],
         static_findings=[{"rule": "r", "severity": "high", "match": "m", "line": 1, "context": "c"}] * 3))
-    assert out["hosts"] == ["a.test", "b.test", "c2.test"]
+    assert out["hosts"] == ["a.test", "b.test", "c2.test", "cache.test"]
     assert out["forms"] == [{"action": "https://vol.test/p", "method": "post"}]
     assert out["downloads"][0]["sha256"] == "0" * 64 and out["downloads"][0]["executable"] is True
     assert out["findings"] == [{"rule": "r", "severity": "high", "count": 3}]

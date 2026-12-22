@@ -26,8 +26,9 @@ const RESULT = {
     { url: 'https://cible.test/lent.zip', filename: 'lent.zip', sha256: null, size: null, kind: 'unknown',
       executable: false, smuggled: false, trigger: 'steps', error: 'non terminé après 15 s', truncated_fields: [] },
   ],
+  unseen_hosts: ['cache.test'],
   scripts: [{ url: 'https://cdn.test/a.js', sha256: 'sha256:' + 'cd'.repeat(32), size: 10,
-    rules: ['Dynamic code evaluation'], truncated_fields: [] }],
+    rules: ['Dynamic code evaluation'], worker: true, truncated_fields: [] }],
   dom: {
     title: 't', final_url: 'https://cible.test/', redirect_chain: [], mailtos: [], links: [],
     popups: ['https://popup.test/'],
@@ -61,7 +62,10 @@ assert.match(shown, /pendant le script/);
 assert.match(shown, /https:\/\/popup\.test\//);
 assert.match(shown, /Scripts externes/);
 assert.match(shown, /cdcdcdcdcdcd/);
+assert.match(shown, /a\.jsworker/, 'un code déclaré par un worker doit le dire');
 assert.match(shown, /shadow DOM/);
+assert.match(shown, /Hôtes demandés hors de la liste réseau/);
+assert.match(shown, /cache\.test/);
 assert.match(shown, /↪ L3/, 'une détection hors du document principal doit le dire');
 
 console.log('detail_downloads_test OK');

@@ -16,7 +16,7 @@ import {
   buildFilterBar, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
   networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice,
-  truncationMarks, downloadRow, scriptRow,
+  truncationMarks, downloadRow, scriptRow, unseenHosts,
 } from '../filter.js';
 import { triageBadgeText, triageDiverges, triageSignalRows, TRIAGE_BAND_LABEL } from '../triage.js';
 
@@ -689,6 +689,8 @@ function mount(app, id, src) {
     if (Array.isArray(dom.popups) && dom.popups.length) {
       addRow('Fenêtres ouvertes', el('div', {}, dom.popups.map((u) => el('div', {}, String(u)))), 'popups');
     }
+    const unseen = unseenHosts(el, r.unseen_hosts);
+    if (unseen) addRow('Hôtes demandés hors de la liste réseau', unseen);
     const domains = Array.isArray(dom.domains) ? dom.domains : [];
     if (domains.length) {
       addRow('Domaines', el('div', {}, domains.map((d) => el('div', {}, domainLine(d)))), 'domains');

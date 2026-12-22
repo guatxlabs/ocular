@@ -23,6 +23,7 @@ import {
   buildFilterBar, filterEntries, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
   networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice,
+  downloadRow, unseenHosts,
 } from '../filter.js';
 import { createPoller } from '../poll.js';
 
@@ -106,6 +107,9 @@ function buildLivePanel(getLastNetwork, onRetry) {
   let lastConsole = [];  // dernière console reçue (réf mutable pour le filtre live)
   // Formulaires + mailto live (exfiltration) — mêmes classes que detail.js.
   const exfilWrap = el('div');
+  // Fichiers remis et hôtes sans requête visible : absents la plupart du temps, donc
+  // sans section vide.
+  const didWrap = el('div');
 
   // ---- tableau réseau + barre de filtre : construits UNE FOIS ----
   const table = el('table.qtable');
@@ -182,6 +186,16 @@ function buildLivePanel(getLastNetwork, onRetry) {
     exfilWrap.replaceChildren(el('div.exfil-list', {}, kids));
   }
 
+  function renderDid(downloads, hosts) {
+    const files = Array.isArray(downloads) ? downloads : [];
+    const unseen = unseenHosts(el, hosts);
+    didWrap.replaceChildren(
+      ...(files.length ? [el('div.detsec', {}, [el('h3', {}, 'Téléchargements'),
+        el('div.card', {}, [el('div.exfil-list', {}, files.map((d) => downloadRow(el, d)))])])] : []),
+      ...(unseen ? [el('div.detsec', {}, [el('h3', {}, 'Hôtes demandés hors de la liste réseau'),
+        el('div.card', {}, [unseen])])] : []));
+  }
+
   // Appelé à chaque poll. `getLastNetwork()` a déjà été mis à jour par
   // l'appelant (pollLive) : ici on rafraîchit les compteurs/findings/console/
   // verdict (pas d'état utilisateur) et on relance le filtre réseau (chips
@@ -209,6 +223,7 @@ function buildLivePanel(getLastNetwork, onRetry) {
     renderFindings(findings);
     refreshConsole(console_);
     renderExfil(data && data.forms, data && data.mailtos);
+    renderDid(data && data.downloads, data && data.unseen_hosts);
   }
 
   const node = el('div.livepanel', {}, [
@@ -216,6 +231,7 @@ function buildLivePanel(getLastNetwork, onRetry) {
     pollWrap,
     staleWrap,
     truncWrap,
+    didWrap,
     // Formulaires & mailto AVANT le réseau (signal d'exfiltration prioritaire).
     el('div.detsec', {}, [el('h3', {}, 'Formulaires & mailto'), el('div.card', {}, [exfilWrap])]),
     netSection,

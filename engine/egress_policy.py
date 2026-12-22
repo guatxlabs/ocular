@@ -14,7 +14,7 @@ from typing import Any, Optional, Protocol
 
 from engine.browser_prefs import HARDENED_FIREFOX_PREFS
 from engine.egress_guard import EgressGuard
-from engine.egress_relay import EgressRelay
+from engine.egress_relay import ContactedHosts, EgressRelay
 from ocular_logging import get_logger
 from ocular_settings import egress_guard_enabled, egress_socket, require_egress_guard
 
@@ -48,7 +48,36 @@ def hardened_launch_kwargs() -> dict[str, Any]:
         humanize=0.3,
         i_know_what_im_doing=True,
         firefox_user_prefs=dict(HARDENED_FIREFOX_PREFS),
+        # Donne à NOS scripts d'inspection, et à eux seuls, l'accès aux shadow roots
+        # fermés (`engine.browser_js.SHADOW_HTML_JS`). La page n'en voit rien.
+        config={"forceScopeAccess": True},
     )
+
+
+class RoutedBrowser:
+    """Navigateur dont chaque page sort par SON relais. Le proxy du navigateur reste en
+    place pour ses propres requêtes, qu'on n'attribue ainsi à aucune page."""
+
+    def __init__(self, browser: Any, proxy_kwargs: dict[str, Any]) -> None:
+        self._browser = browser
+        self._upstream: str | int | None = None
+        if proxy_kwargs:
+            self._upstream = egress_socket() or int(proxy_kwargs["proxy"]["server"].rsplit(":", 1)[1])
+        self._relays: list[EgressRelay] = []
+
+    async def new_page(self, contacts: ContactedHosts) -> Any:
+        """Page dans son propre contexte. Sans filtre de sortie, il n'y a pas de proxy
+        et `contacts` reste vide."""
+        if self._upstream is None:
+            return await self._browser.new_page()
+        relay = EgressRelay(self._upstream, contacts)
+        self._relays.append(relay)
+        port = await relay.start()
+        return await self._browser.new_page(proxy={"server": f"http://127.0.0.1:{port}"})
+
+    async def stop(self) -> None:
+        for relay in self._relays:
+            await relay.stop()
 
 
 async def maybe_start_egress_guard() -> tuple[Optional[LocalProxy], dict[str, Any]]:

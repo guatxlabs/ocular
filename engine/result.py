@@ -135,13 +135,15 @@ class Download(TruncatableEntry):
     # n'a donc jamais traversé le réseau sous sa forme finale.
     smuggled: bool = False
     # navigation = l'URL soumise EST le fichier ; page = la page l'a déclenché
-    # seule ; steps = pendant le script de l'analyste.
-    trigger: Literal["navigation", "page", "steps"] = "page"
+    # seule ; steps = pendant le script de l'analyste ; session = l'analyste pilotait
+    # la page, on ne sait pas lequel des deux l'a voulu.
+    trigger: Literal["navigation", "page", "steps", "session"] = "page"
     error: Optional[str] = None
 
 
 class ScriptInfo(TruncatableEntry):
-    """Script externe chargé par la page. `rules` : motifs d'obfuscation présents
+    """Script externe chargé par la page, ou code d'un de ses Web Workers (`worker` : c'est
+    alors le worker qui le déclare, et il peut mentir). `rules` : motifs d'obfuscation présents
     dans son code — un FAIT, pas une accusation. Mesuré sur des bibliothèques
     courantes : jQuery, Angular, pdf.js et le pixel Meta en portent deux ou plus.
     Ils n'entrent donc ni dans le verdict ni dans le triage."""
@@ -149,6 +151,7 @@ class ScriptInfo(TruncatableEntry):
     sha256: Optional[str] = None
     size: Optional[int] = None
     rules: list[str] = Field(default_factory=list)
+    worker: bool = False
 
 
 class DomInfo(TruncatableEntry):
@@ -252,6 +255,10 @@ class OcularResult(BaseModel):
     dynamic_steps: list[DynamicStep] = Field(default_factory=list)
     downloads: list[Download] = Field(default_factory=list)
     scripts: list[ScriptInfo] = Field(default_factory=list)
+    # Hôtes que la page a joints sans qu'aucune requête vers eux ne figure dans
+    # `network` : Service Worker, SharedWorker, icône du site, entrées écartées par un
+    # plafond. Vus du proxy de sortie (`engine.egress_relay.ContactedHosts`).
+    unseen_hosts: list[str] = Field(default_factory=list)
     stealth: Optional[StealthInfo] = None
     triage: Optional[Triage] = None
     artifacts: Artifacts = Field(default_factory=Artifacts)
@@ -365,6 +372,7 @@ FIELD_VOLUME: dict[str, Decl] = {
     "OcularResult.dynamic_steps":           Decl(_K),   # journal d'actions de l'analyste
     "OcularResult.downloads":               Decl(_S, "other_dropped"),   # ≤ MAX_DOWNLOADS (runner_recon.observe)
     "OcularResult.scripts":                 Decl(_S, "other_dropped"),   # ≤ MAX_SCRIPTS (idem)
+    "OcularResult.unseen_hosts":            Decl(_S, "other_dropped"),   # ≤ 500 (engine.egress_relay)
     # -- entrées
     "TruncatableEntry.truncated_fields":    Decl(_K),   # délester le marqueur effacerait la preuve de la coupe
     "Screenshot.phase":                     Decl(_F),

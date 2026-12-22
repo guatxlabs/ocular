@@ -392,7 +392,7 @@ async def test_whole_capture_holds_one_deadline(monkeypatch):
     page = Page()
 
     class Ctx:
-        async def new_page(self):
+        async def new_page(self, *_, **__):
             return page
 
     @cap.contextlib.asynccontextmanager
@@ -566,7 +566,7 @@ class _SharedPage(_Page):
 
 def _shared_browser(monkeypatch, pages):
     class Browser:
-        async def new_page(self):
+        async def new_page(self, *_, **__):
             page = pages.pop(0)
             if isinstance(page, Exception):
                 raise page

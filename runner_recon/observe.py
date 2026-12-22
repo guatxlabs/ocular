@@ -3,7 +3,7 @@
 """Ce que la page fait APRÈS son chargement, et hors de son document principal.
 
 `NetworkCapture` relève le trafic. Ici : téléchargements, popups, contenu des
-scripts externes, iframes et shadow DOM — et surtout le temps de les voir. Mesuré
+scripts externes, iframes, shadow DOM et Web Workers — et surtout le temps de les voir. Mesuré
 avant ce module : la capture s'arrêtait ~2 s après le chargement, une redirection
 JavaScript à 6 s vers un faux formulaire de connexion sortait « benign ».
 
@@ -20,10 +20,11 @@ import contextlib
 import hashlib
 import os
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple, Optional
 
-from engine.browser_js import SHADOW_HTML_JS
+from engine.browser_js import SHADOW_HTML_JS, WORKER_SOURCES_JS, WORKER_URLS_JS, shadow_html
 from engine.downloads import fingerprint, identify, is_smuggled
 from engine.result import Download, ScriptInfo
 from engine.static import analyze_html
@@ -34,6 +35,18 @@ MAX_DOWNLOADS = 20
 MAX_SCRIPTS = 150   # mesuré : ~140 sur la page d'accueil d'un grand site d'annonces
 MAX_POPUPS = 5
 MAX_FRAMES = 20
+MAX_WORKERS = 20        # vivants en même temps
+_MAX_WORKER_URLS = 500  # requêtes de workers retenues, toutes sources confondues
+_WORKER_POLL_S = 1.0
+_MAX_WORKER_SCRIPT_BYTES = 2 * 1024 * 1024
+# Un worker déclare son code lui-même : budgets à part, pour qu'il ne puisse ni remplacer
+# le script d'une page ni en épuiser la place.
+_MAX_WORKER_SCRIPTS = 40
+_MAX_WORKER_SCRIPTS_TOTAL_BYTES = 8 * 1024 * 1024
+_MAX_WORKER_ANALYZED_CHARS = 1024 * 1024
+# En session, les budgets d'une page repartent à la page suivante, mais pas plus souvent :
+# une page qui se recharge en boucle occuperait sinon l'analyse sans fin.
+_BUDGET_PERIOD_S = 30.0
 # Un script plus gros est quand même haché ; seule l'analyse de motifs s'arrête
 # là (~0,8 s de CPU par Mio).
 _MAX_ANALYZED_SCRIPT_CHARS = 512 * 1024
@@ -60,6 +73,7 @@ _PARALLEL_BODIES = 4
 # l'analyste. Au-delà, la page a agi d'elle-même.
 _ACTION_WINDOW_S = 5.0
 _DOWNLOAD_TIMEOUT_S = 15
+_SESSION_DOWNLOAD_TIMEOUT_S = 60
 _FRAME_TIMEOUT_S = 2
 _POLL_S = 0.25
 # Silence réseau au-delà duquel une page est tenue pour calme. Couvre l'écart
@@ -76,20 +90,38 @@ class Observed(NamedTuple):
 
 
 class PageObserver:
-    def __init__(self, capture: NetworkCapture, clock: Callable[[], float] = time.monotonic) -> None:
+    """`interactive` : la page est pilotée par un analyste, pendant des heures peut-être.
+    On ne ferme alors aucune de ses fenêtres, on oublie le plus ancien plutôt que d'ignorer
+    le plus récent, et `finish(final=False)` se rappelle à
+    volonté. `run` : où jouer le balayage d'un script, hors de la boucle."""
+
+    def __init__(self, capture: NetworkCapture, clock: Callable[[], float] = time.monotonic,
+                 interactive: bool = False, run: Callable[..., Awaitable[Any]] = asyncio.to_thread) -> None:
         self._capture = capture
+        self._interactive = interactive
+        self._run = run
+        self._download_timeout = _SESSION_DOWNLOAD_TIMEOUT_S if interactive else _DOWNLOAD_TIMEOUT_S
         self._clock = clock
         self._last_activity = clock()
         self._page: Any = None
         self._popups: list[Any] = []
-        self._popup_urls: list[str] = []
+        self._closed_popups: deque[str] = deque(maxlen=MAX_FRAMES)
+        self._workers: dict[Any, asyncio.Future] = {}
+        self._worker_reads = asyncio.Semaphore(_PARALLEL_BODIES)
+        self._unread_workers: set[Any] = set()     # dont le code n'a pas (encore) été lu
+        self._worker_scripts: dict[tuple[str, int], tuple[ScriptInfo, asyncio.Future]] = {}
+        self._worker_script_bytes = 0
+        # Empreintes, pas les adresses : une page les choisit, et elles peuvent être énormes.
+        self._worker_urls: set[int] = set()
+        self._worker_urls_full = False
         # La fiche existe dès l'événement, la tâche la complète : une lecture
         # interrompue laisse une fiche PARTIELLE, jamais un trou.
         self._scripts: dict[str, tuple[ScriptInfo, asyncio.Future]] = {}
         self._downloads: list[tuple[Download, asyncio.Future]] = []
         self._bodies = asyncio.Semaphore(_PARALLEL_BODIES)
         self._script_bytes = 0
-        self._analyzed_chars = 0
+        self._analyzed = {False: 0, True: 0}       # scripts de la page, code de workers
+        self._budget_start = clock()
         self._last_action: Optional[float] = None
         # Vrai dès que la page soumise a affiché un document. Jamais remis à faux :
         # une page peut repasser par `about:blank` pour se faire passer pour un
@@ -105,8 +137,10 @@ class PageObserver:
         page.on("response", self._on_response)
         page.on("download", lambda download: self._on_download(download, popup))
         page.on("popup", self._on_popup)
+        page.on("worker", self._on_worker)
         if not popup:
             page.on("framenavigated", self._on_navigated)
+            page.on("domcontentloaded", lambda _page: self._renew_budgets())
 
     def note_action(self) -> None:
         """L'analyste vient d'agir (step scripté)."""
@@ -126,26 +160,44 @@ class PageObserver:
                 and str(getattr(frame, "url", "")) not in ("", "about:blank"):
             self._displayed = True
 
+    def _renew_budgets(self) -> None:
+        """Nouveau DOCUMENT (`framenavigated` se déclenche aussi sur un simple `#ancre`)."""
+        now = self._clock()
+        if not self._interactive or now - self._budget_start < _BUDGET_PERIOD_S:
+            return
+        self._budget_start = now
+        self._script_bytes = self._worker_script_bytes = 0
+        self._analyzed = {False: 0, True: 0}
+        self._worker_urls.clear()
+        self._worker_urls_full = False
+
     def _on_response(self, resp: Any) -> None:
         try:
             if resp.request.resource_type != "script" or not 200 <= resp.status < 300:
                 return
-            url = str(resp.url)
-            if url in self._scripts:
-                return
-            if len(self._scripts) >= MAX_SCRIPTS:
-                self.dropped += 1
-                return
-            info = ScriptInfo(url=url)
-            self._scripts[url] = (info, asyncio.ensure_future(self._read_script(info, resp)))
+            self._keep_script(str(resp.url), lambda info: self._read_script(info, resp))
         except Exception:  # noqa: BLE001 - un écouteur ne doit jamais lever
             pass
+
+    def _keep_script(self, url: str, read: Callable[[ScriptInfo], Any]) -> None:
+        if url in self._scripts:
+            return
+        if len(self._scripts) >= MAX_SCRIPTS:
+            self.dropped += 1
+            if not self._interactive:
+                return
+            _, task = self._scripts.pop(next(iter(self._scripts)))
+            task.cancel()
+        info = ScriptInfo(url=url)
+        self._scripts[url] = (info, asyncio.ensure_future(read(info)))
 
     def _trigger(self, url: str, popup: bool) -> str:
         """Qui a voulu ce fichier. Dans le doute, LA PAGE : c'est la seule réponse
         qui pèse sur le verdict, et la seule qu'elle ait intérêt à éviter."""
         if self._last_action is not None and self._clock() - self._last_action <= _ACTION_WINDOW_S:
             return "steps"
+        if self._interactive:
+            return "session" if self._displayed else "navigation"
         if popup or self._displayed or is_smuggled(url):
             return "page"
         return "navigation"
@@ -160,6 +212,8 @@ class PageObserver:
             # L'extension suffit à classer un fichier qu'on n'arrivera pas à lire.
             info = Download(url=url, filename=name, trigger=trigger, smuggled=is_smuggled(url),
                             executable=identify(b"", name).executable, error="lecture interrompue")
+            # Tout de suite : l'adresse d'un fichier fabriqué dans la page EST le fichier.
+            self._capture.clip(info, Download)
             if len(self._downloads) >= MAX_DOWNLOADS:
                 self.dropped += 1
                 if not self._make_room_for(info):
@@ -171,7 +225,14 @@ class PageObserver:
 
     def _make_room_for(self, info: Download) -> bool:
         """Liste pleine : un fichier à risque prend la place d'un anodin. Sans cela,
-        vingt archives vides suffiraient à cacher l'exécutable qui les suit."""
+        vingt archives vides suffiraient à cacher l'exécutable qui les suit.
+
+        En session, le plus ancien cède la place, anodin d'abord ; sa lecture s'achève, on
+        n'interrompt pas un fichier demandé par l'analyste."""
+        if self._interactive:
+            harmless = (i for i, (d, _) in enumerate(self._downloads) if not (d.executable or d.smuggled))
+            del self._downloads[next(harmless, 0)]
+            return True
         if not (info.executable or info.smuggled):
             return False
         for i, (kept, task) in enumerate(self._downloads):
@@ -184,14 +245,121 @@ class PageObserver:
     def _on_popup(self, popup: Any) -> None:
         try:
             self._touch()
+            self._forget_closed_popups()
             if len(self._popups) >= MAX_POPUPS:
                 self.dropped += 1
-                asyncio.ensure_future(_quietly(popup.close()))
-                return
+                if not self._interactive:
+                    asyncio.ensure_future(_quietly(popup.close()))
+                    return
+                self._closed_popups.append(_address(self._popups.pop(0)))   # son contenu ne sera pas lu
             self._popups.append(popup)
             self.attach(popup, popup=True)
         except Exception:  # noqa: BLE001 - un écouteur ne doit jamais lever
             pass
+
+    def _forget_closed_popups(self) -> None:
+        """En session, une fenêtre refermée libère sa place ; son adresse reste."""
+        for popup in [p for p in self._popups if self._interactive and p.is_closed()]:
+            self._popups.remove(popup)
+            self._closed_popups.append(_address(popup))
+
+    def _on_worker(self, worker: Any) -> None:
+        try:
+            self._touch()
+            if len(self._workers) >= MAX_WORKERS:
+                self.dropped += 1
+                return
+            self._unread_workers.add(worker)
+            self._workers[worker] = asyncio.ensure_future(self._follow_worker(worker))
+        except Exception:  # noqa: BLE001 - un écouteur ne doit jamais lever
+            pass
+
+    # -- Web Workers -------------------------------------------------------
+
+    async def _follow_worker(self, worker: Any) -> None:
+        """Relit le worker tant qu'il vit : une fois terminé, il n'est plus lisible, et
+        rien d'autre ne dit ce qu'il a demandé. Son code se lit à côté, dès le départ :
+        l'attendre laisserait mourir un worker avant qu'on ait vu ses requêtes."""
+        code = asyncio.ensure_future(self._read_worker_code(worker))
+        counted = False
+        try:
+            while True:
+                pause = _WORKER_POLL_S
+                try:
+                    await self._read_worker_urls(worker)
+                except asyncio.TimeoutError:      # boucle synchrone : il finira par répondre
+                    # Un code jamais lu est compté à part, et une seule fois.
+                    self.dropped += not counted and worker not in self._unread_workers
+                    counted, pause = True, 10 * pause
+                await asyncio.sleep(pause)
+        except asyncio.CancelledError:
+            code.cancel()
+            raise
+        except Exception:  # noqa: BLE001 - terminé ; la lecture du code l'apprend aussi
+            await code
+        finally:
+            self._workers.pop(worker, None)
+
+    # Les réponses viennent du worker, donc de la page : rien n'y est tenu pour bien formé.
+
+    async def _read_worker_urls(self, worker: Any) -> None:
+        urls = await asyncio.wait_for(worker.evaluate(WORKER_URLS_JS, _MAX_WORKER_URLS + 1), _BODY_TIMEOUT_S)
+        initiator = str(worker.url)[:_SOURCE_CHARS]
+        for url in _items(urls)[:_MAX_WORKER_URLS + 1]:
+            if not isinstance(url, str) or not url.startswith(("http://", "https://")) \
+                    or hash((initiator, url)) in self._worker_urls:
+                continue
+            if len(self._worker_urls) >= _MAX_WORKER_URLS:
+                self.dropped += not self._worker_urls_full     # une fois, pas à chaque relecture
+                self._worker_urls_full = True
+                break
+            self._worker_urls.add(hash((initiator, url)))
+            self._touch()
+            # Ni la méthode ni le corps ne sont connus : on ne les invente pas.
+            self._capture.note(url, "", "worker", initiator=initiator)
+
+    async def _read_worker_code(self, worker: Any) -> None:
+        while worker in self._unread_workers:
+            try:
+                await self._read_worker_sources(worker)
+            except asyncio.TimeoutError:          # occupé : `finish` compte ce qui manque
+                continue
+            except Exception:  # noqa: BLE001 - terminé avant d'avoir répondu
+                self.dropped += 1
+            self._unread_workers.discard(worker)
+
+    async def _read_worker_sources(self, worker: Any) -> None:
+        async with self._worker_reads:
+            left = _MAX_WORKER_SCRIPTS_TOTAL_BYTES - self._worker_script_bytes
+            room = max(0, min(_MAX_WORKER_SCRIPT_BYTES, left))
+            answer = _items(await asyncio.wait_for(worker.evaluate(WORKER_SOURCES_JS, room), _BODY_TIMEOUT_S))
+            sources, missing = answer if len(answer) == 2 else ((), 1)
+            self.dropped += min(missing, MAX_WORKERS) if type(missing) is int and missing > 0 else 0
+            for source in _items(sources)[:MAX_WORKERS]:
+                if len(_items(source)) == 3 and isinstance(source[0], str):
+                    self._keep_worker_script(*source, room)
+
+    def _keep_worker_script(self, url: str, size: Any, text: Any, room: int) -> None:
+        if isinstance(text, str) and len(text) > room:       # il devait ne donner que la taille
+            size, text = len(text), None
+        key = (url[:_POPUP_URL_CHARS], hash(text))
+        if key in self._worker_scripts:
+            return
+        if len(self._worker_scripts) >= _MAX_WORKER_SCRIPTS:
+            self.dropped += 1
+            if not self._interactive:
+                return
+            _, task = self._worker_scripts.pop(next(iter(self._worker_scripts)))
+            task.cancel()
+        info = ScriptInfo(url=key[0], worker=True)
+        if text is None or not isinstance(text, str):
+            self.dropped += 1
+            read = _sized(info, size)
+        else:
+            body = text.encode("latin-1", "replace")
+            self._worker_script_bytes += len(body)
+            read = self._describe(info, body)
+        self._worker_scripts[key] = (info, asyncio.ensure_future(read))
 
     # -- lecture des contenus ----------------------------------------------
 
@@ -210,14 +378,17 @@ class PageObserver:
                     self.dropped += 1
                     return
                 self._script_bytes += len(body)
-                digest = await asyncio.to_thread(hashlib.sha256, body)
-                info.sha256, info.size = "sha256:" + digest.hexdigest(), len(body)
-                text = body[:_MAX_ANALYZED_SCRIPT_CHARS].decode("utf-8", "replace")
-                del body
-            if self._analyzed_chars + len(text) <= _MAX_ANALYZED_TOTAL_CHARS:
-                self._analyzed_chars += len(text)
-                found = await asyncio.to_thread(analyze_html, text)
-                info.rules = sorted({f.rule for f in found} & _OBF)
+                await self._describe(info, body)
+
+    async def _describe(self, info: ScriptInfo, body: bytes) -> None:
+        digest = await asyncio.to_thread(hashlib.sha256, body)
+        info.sha256, info.size = "sha256:" + digest.hexdigest(), len(body)
+        text = body[:_MAX_ANALYZED_SCRIPT_CHARS].decode("utf-8", "replace")
+        budget = _MAX_WORKER_ANALYZED_CHARS if info.worker else _MAX_ANALYZED_TOTAL_CHARS
+        if self._analyzed[info.worker] + len(text) <= budget:
+            self._analyzed[info.worker] += len(text)
+            found = await self._run(analyze_html, text)
+            info.rules = sorted({f.rule for f in found} & _OBF)
 
     @staticmethod
     def _affordable(headers: dict[str, str]) -> bool:
@@ -233,12 +404,12 @@ class PageObserver:
     async def _read_download(self, info: Download, download: Any) -> None:
         path = None
         try:
-            path = await asyncio.wait_for(download.path(), _DOWNLOAD_TIMEOUT_S)
+            path = await asyncio.wait_for(download.path(), self._download_timeout)
             info.sha256, info.size, (info.kind, info.executable) = await asyncio.to_thread(
                 fingerprint, str(path), info.filename)
             info.error = None
         except asyncio.TimeoutError:
-            info.error = f"non terminé après {_DOWNLOAD_TIMEOUT_S} s"
+            info.error = f"non terminé après {self._download_timeout} s"
             await _quietly(download.cancel())
         except Exception as exc:  # noqa: BLE001 - téléchargement annulé, espace épuisé…
             info.error = type(exc).__name__
@@ -286,10 +457,13 @@ class PageObserver:
 
     # -- bilan -------------------------------------------------------------
 
-    async def _documents(self) -> list[tuple[str, str]]:
+    async def _documents(self) -> tuple[list[tuple[str, str]], int]:
         """Documents hors du principal, lus EN PARALLÈLE. La borne porte sur les
         iframes ESSAYÉES : portée sur les lectures réussies, une page à cent
-        iframes muettes aurait consommé cent délais à la suite."""
+        iframes muettes aurait consommé cent délais à la suite.
+
+        Rend aussi le nombre de documents qui manquent."""
+        missing = 0
         reads: list[tuple[str, Awaitable[str]]] = []
         frames: list[tuple[str, Any]] = []
         for page in [self._page, *self._popups]:
@@ -311,15 +485,21 @@ class PageObserver:
         # (`srcdoc`, écrites par script) ensuite — contenant classique de faux
         # formulaire, on les lit aussi, mais elles ne coûtent rien à multiplier.
         frames.sort(key=lambda f: f[0] in ("", "about:blank"))
-        self.dropped += len(frames[MAX_FRAMES:])
-        reads += [(url or "iframe", frame.content()) for url, frame in frames[:MAX_FRAMES]]
+        missing += len(frames[MAX_FRAMES:])
+        for url, frame in frames[:MAX_FRAMES]:
+            reads.append((url or "iframe", frame.content()))
+            if hasattr(frame, "evaluate"):
+                reads.append((url or "iframe", frame.evaluate(SHADOW_HTML_JS)))
 
         async def read(source: str, content: Awaitable[str]) -> Optional[tuple[str, str]]:
+            nonlocal missing
             try:
-                html = await asyncio.wait_for(content, _FRAME_TIMEOUT_S)
+                answer = await asyncio.wait_for(content, _FRAME_TIMEOUT_S)
             except Exception:  # noqa: BLE001 - cadre détaché, muet ou inaccessible
-                self.dropped += 1
+                missing += 1
                 return None
+            html, cut = shadow_html(answer)     # `content()` rend une simple chaîne
+            missing += cut
             return (source[:_SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) if html and html.strip() else None
 
         kept, total = [], 0
@@ -328,39 +508,68 @@ class PageObserver:
                 continue
             total += len(doc[1])
             if total > _MAX_DOCUMENTS_TOTAL_CHARS:
-                self.dropped += 1
+                missing += 1
                 continue
             kept.append(doc)
-        return kept
+        return kept, missing
 
-    async def finish(self, timeout: float) -> Observed:
+    async def _last_look_at_workers(self) -> None:
+        """Ce que les workers ont demandé depuis la dernière relecture."""
+        await asyncio.gather(*(asyncio.wait_for(self._read_worker_urls(w), _FRAME_TIMEOUT_S)
+                               for w in list(self._workers)), return_exceptions=True)
+
+    async def finish(self, timeout: float, final: bool = True) -> Observed:
         """Rassemble tout en `timeout` secondes au plus. À appeler page OUVERTE
         (iframes et corps de script ne se lisent plus après), et sans jamais lever.
 
         Ce qui n'a pas abouti est rendu PARTIEL et compté dans `dropped`. Une page
         ne doit pas pouvoir échanger sa lenteur contre un résultat vide qui
-        s'annonce complet."""
+        s'annonce complet.
+
+        `final=False` : un simple état des lieux. Rien n'est interrompu."""
         deadline = time.monotonic() + timeout
         documents: list[tuple[str, str]] = []
+        self._forget_closed_popups()
         try:
-            documents = await self._documents()
+            (documents, missing), _ = await asyncio.gather(self._documents(), self._last_look_at_workers())
         except Exception:  # noqa: BLE001 - page morte : on garde le reste
-            self.dropped += 1
-        for popup in self._popups:
-            self._popup_urls.append(str(getattr(popup, "url", "") or "about:blank")[:_POPUP_URL_CHARS])
-        tasks = [task for _, task in [*self._downloads, *self._scripts.values()]]
+            missing = 1
+        if final:
+            for follower in self._workers.values():
+                follower.cancel()
+        missing += len(self._unread_workers)
+        scripts = [*self._scripts.values(), *self._worker_scripts.values()]
+        tasks = [task for _, task in [*self._downloads, *scripts]]
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
-            for task in pending:
-                self.dropped += 1
-                task.cancel()
+            missing += len(pending)
+            if final:
+                for task in pending:
+                    task.cancel()
+        # Des copies : en session, les fiches continuent de se remplir.
         return Observed(
-            downloads=[info for info, _ in self._downloads],
-            scripts=[info for info, _ in self._scripts.values()],
-            popups=self._popup_urls,
+            downloads=self.downloads,
+            scripts=[info.model_copy() for info, _ in scripts],
+            popups=[*self._closed_popups, *map(_address, self._popups)],
             documents=documents,
-            dropped=self.dropped,
+            dropped=self.dropped + missing,
         )
+
+    @property
+    def downloads(self) -> list[Download]:
+        return [info.model_copy() for info, _ in self._downloads]
+
+
+def _address(popup: Any) -> str:
+    return str(getattr(popup, "url", "") or "about:blank")[:_POPUP_URL_CHARS]
+
+
+def _items(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+async def _sized(info: ScriptInfo, size: Any) -> None:
+    info.size = size if isinstance(size, int) else None
 
 
 async def _quietly(awaitable: Awaitable[Any]) -> None:

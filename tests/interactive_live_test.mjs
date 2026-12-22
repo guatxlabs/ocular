@@ -37,6 +37,9 @@ const LIVE_OK = {
   }],
   console: [{ level: 'error', text: 'boum', truncated_fields: ['text'] }],
   findings: [], forms: [], mailtos: [],
+  downloads: [{ url: 'blob:x', filename: 'facture.exe', kind: 'pe', size: 5, sha256: 'sha256:ab',
+    executable: true, smuggled: true, trigger: 'session', truncated_fields: [] }],
+  unseen_hosts: ['cache.test'],
   counts: { network: 1, findings: 0, console: 1, forms: 0, mailtos: 0 },
   // `forms_dropped` n'est dans AUCUN modèle : compteur produit par le
   // délestage dérivé de `/live`. Il doit être annoncé quand même.
@@ -95,6 +98,9 @@ assert.match(shown, /✂ coupé : headers/,
   + 'résiduel, la coupe n\'atteint jamais l\'analyste');
 assert.match(shown, /3 formulaires non conservés/,
   'un compteur de troncature absent des modèles doit être annoncé quand même');
+assert.match(shown, /facture\.exe/, 'un fichier remis en session doit se voir en direct');
+assert.match(shown, /pendant la session/);
+assert.match(shown, /cache\.test/, 'hôte joint sans requête visible');
 assert.match(shown, /tour précédent/,
   '`analysis_stale` non rendu : une analyse périmée passe pour l\'analyse du tour');
 

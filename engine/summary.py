@@ -53,6 +53,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     triage = result.get("triage") or {}
     chain = [url for url in [*(dom.get("redirect_chain") or []), dom.get("final_url")] if url]
     hosts = _hosts([*chain, *(entry.get("url") or "" for entry in _dicts(result.get("network")))])
+    hosts = list(dict.fromkeys([*hosts, *(result.get("unseen_hosts") or [])]))
     lists: dict[str, list] = {
         "redirect_chain": dom.get("redirect_chain") or [],
         "domains": _dicts(dom.get("domains")),

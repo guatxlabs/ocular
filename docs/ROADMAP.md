@@ -36,7 +36,10 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   IdP sans proxy. Les groupes de l'IdP peuvent accorder l'admin, sans escalade possible.
 - **Capture dans la durée** — la page est observée au moins 8 s : redirections tardives, appels
   différés, téléchargements (empreinte seule, fichier jamais conservé), popups, iframes, shadow DOM
-  et scripts externes. Navigateur épinglé par version et sha256, sans bloqueur de publicité.
+  ouverts et fermés, scripts externes, Web Workers et WebSocket. Un hôte demandé sans requête visible
+  est nommé, 500 au plus, le surplus compté. La session interactive relève la même chose, sauf la
+  chaîne de redirection et les écrans des popups. Navigateur épinglé par version et sha256, sans
+  bloqueur de publicité.
 - **Captures parallèles** — nombre déduit de l'hôte, admission selon sa mémoire libre, limites de
   CPU et de mémoire par conteneur. Mode lot en option, plusieurs pages par navigateur, avec reprise
   individuelle de tout ce qui échoue.
@@ -55,9 +58,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 ## Ce qui reste ouvert
 
-- **Angles morts de la capture** — shadow DOM fermés, contenu des Web Workers, en-têtes de réponse et
-  adresses IP des serveurs ne sont pas relevés. Le mode interactif ne relève pas encore les
-  téléchargements. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
+- **Angles morts de la capture** — d'un Service Worker ou d'un SharedWorker, on ne connaît que les hôtes
+  joints. En-têtes de réponse, adresses IP des serveurs et messages WebSocket reçus ne sont pas
+  relevés. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
 - **Noyau partagé avec l'hôte** — `OCULAR_RUNNER_RUNTIME` accepte un moteur qui interpose son propre
   noyau (gVisor, Kata), mais aucun n'a encore été éprouvé avec Ocular.
 - **Reprise après un arrêt du broker** — les captures en cours sont marquées interrompues, pas relancées.

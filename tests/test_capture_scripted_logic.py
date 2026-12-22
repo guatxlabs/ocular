@@ -71,7 +71,7 @@ async def test_capture_scripted_passes_deadline_to_run_steps(monkeypatch):
             pass
 
     class FakeCtx:
-        async def new_page(self):
+        async def new_page(self, *_, **__):
             return FakePage()
 
         async def __aenter__(self):
@@ -135,7 +135,7 @@ async def test_capture_scripted_solves_turnstile_before_steps(monkeypatch):
             pass
 
     class FakeCtx:
-        async def new_page(self):
+        async def new_page(self, *_, **__):
             return FakePage()
         async def __aenter__(self):
             return self

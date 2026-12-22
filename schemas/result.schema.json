@@ -270,7 +270,8 @@
           "enum": [
             "navigation",
             "page",
-            "steps"
+            "steps",
+            "session"
           ],
           "title": "Trigger",
           "type": "string"
@@ -470,7 +471,7 @@
       "type": "object"
     },
     "ScriptInfo": {
-      "description": "Script externe chargé par la page. `rules` : motifs d'obfuscation présents\ndans son code — un FAIT, pas une accusation. Mesuré sur des bibliothèques\ncourantes : jQuery, Angular, pdf.js et le pixel Meta en portent deux ou plus.\nIls n'entrent donc ni dans le verdict ni dans le triage.",
+      "description": "Script externe chargé par la page, ou code d'un de ses Web Workers (`worker` : c'est\nalors le worker qui le déclare, et il peut mentir). `rules` : motifs d'obfuscation présents\ndans son code — un FAIT, pas une accusation. Mesuré sur des bibliothèques\ncourantes : jQuery, Angular, pdf.js et le pixel Meta en portent deux ou plus.\nIls n'entrent donc ni dans le verdict ni dans le triage.",
       "properties": {
         "truncated_fields": {
           "items": {
@@ -513,6 +514,11 @@
           },
           "title": "Rules",
           "type": "array"
+        },
+        "worker": {
+          "default": false,
+          "title": "Worker",
+          "type": "boolean"
         }
       },
       "required": [
@@ -848,6 +854,13 @@
         "$ref": "#/$defs/ScriptInfo"
       },
       "title": "Scripts",
+      "type": "array"
+    },
+    "unseen_hosts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Unseen Hosts",
       "type": "array"
     },
     "stealth": {

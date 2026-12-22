@@ -187,6 +187,7 @@ _SHED_MAX_ROUNDS = 8
 # la lecture : sans elle, le tampon des navigations grossirait sans fin, hors
 # de tout budget. 20 sauts couvrent largement une chaîne de cloaking réelle.
 _MAX_REDIRECT_HOPS = 20
+_MAX_ANNOUNCED_SOCKETS = 200
 
 
 def _max_artifact_bytes() -> int:
@@ -510,6 +511,7 @@ class NetworkCapture:
         self.console: list[dict[str, Any]] = []
         self._req_index: dict[Any, dict[str, Any]] = {}
         self._req_order: list[Any] = []
+        self._announced_sockets: set[str] = set()
         # Coût mémoire de chaque entrée RETENUE, par famille. Tenu à jour à
         # l'insertion et à l'éviction ; re-dérivé si la liste a été modifiée
         # ailleurs (les runners y ajoutent leurs propres messages console).
@@ -638,6 +640,10 @@ class NetworkCapture:
         for counter, n in cut.items():
             self._cut[counter] = self._cut.get(counter, 0) + n
 
+    def clip(self, entry: Any, cls: type) -> None:
+        """Coupe ce que le modèle déclare coupable, et le compte."""
+        self._count(_clip_declared(entry, cls))
+
     def attach(self, page: Any, main: bool = True) -> None:
         """Arme les écouteurs sur `page`. `main=False` pour une popup : son trafic
         est relevé comme le reste, mais ses navigations ne sont pas des sauts de
@@ -653,7 +659,10 @@ class NetworkCapture:
                 "resource_type": getattr(req, "resource_type", None),
                 "post_data": _body_sent(req),
             }
-            self._count(_clip_declared(entry, NetworkEntry))
+            self.clip(entry, NetworkEntry)
+            if entry["resource_type"] == "websocket" and _bare(entry["url"]) in self._announced_sockets:
+                self._announced_sockets.discard(_bare(entry["url"]))    # déjà listé par `websocket`
+                return
             if main and _is_main_frame_navigation(page, req):
                 if getattr(req, "redirected_from", None) is None:
                     self._nav_rank += 1
@@ -670,8 +679,19 @@ class NetworkCapture:
 
         def _on_console(msg: Any) -> None:
             entry = {"level": msg.type, "text": msg.text}
-            self._count(_clip_declared(entry, ConsoleEntry))
+            self.clip(entry, ConsoleEntry)
             self._admit("console", entry, _max_console_entries())
+
+        def _on_websocket(ws: Any) -> None:
+            url = ws.url
+            # La requête d'un WebSocket de la page arrive avant ou après cet événement ;
+            # celle d'un worker, jamais. L'une dit `http`, l'autre `ws`.
+            if not any(e.get("resource_type") == "websocket" and _bare(e["url"]) == _bare(url)
+                       for e in self.network[-50:]):
+                self.note(url, "GET", "websocket")
+                if len(self._announced_sockets) < _MAX_ANNOUNCED_SOCKETS and len(url) <= _max_url_bytes():
+                    self._announced_sockets.add(_bare(url))
+            ws.on("framesent", lambda payload: self._on_frame_sent(url, payload))
 
         def _on_navigated(frame: Any) -> None:
             if main and frame == getattr(page, "main_frame", None):
@@ -681,6 +701,25 @@ class NetworkCapture:
         page.on("response", _on_response)
         page.on("framenavigated", _on_navigated)
         page.on("console", _on_console)
+        page.on("websocket", _on_websocket)
+
+    def note(self, url: str, method: str, resource_type: str,
+             initiator: Optional[str] = None, post_data: Optional[str] = None) -> None:
+        """Entrée réseau que l'événement `request` ne donne pas."""
+        entry = {"url": url, "method": method, "resource_type": resource_type,
+                 "post_data": post_data, "initiator": initiator}
+        self.clip(entry, NetworkEntry)
+        if self._admit("network", entry, _max_network_entries()):
+            # Une clé par entrée, comme pour une requête : l'éviction dépile les deux.
+            key = object()
+            self._req_index[key] = entry
+            self._req_order.append(key)
+
+    def _on_frame_sent(self, url: str, payload: Any) -> None:
+        """Message envoyé sur un WebSocket : c'est un envoi de données comme un autre,
+        qu'aucune requête ne montre."""
+        text = payload if isinstance(payload, str) else bytes(payload).decode("utf-8", "replace")
+        self.note(url, "SEND", "websocket", post_data=text)
 
     def _record_navigation(self, url: str) -> None:
         if self.navigations and self.navigations[-1] == url:
@@ -722,6 +761,10 @@ class NetworkCapture:
         """Chaîne de redirection du cadre principal. Vide quand la page s'est
         chargée sans saut : une seule URL n'est pas une chaîne."""
         return list(self.navigations) if len(self.navigations) > 1 else []
+
+
+def _bare(url: str) -> str:
+    return url.partition("://")[2]
 
 
 def _body_sent(req: Any) -> Optional[str]:
@@ -920,6 +963,7 @@ class ResultBuilder:
         truncation: Optional[Truncation] = None,
         downloads: Optional[list[Download]] = None,
         scripts: Optional[list[ScriptInfo]] = None,
+        unseen_hosts: Optional[list[str]] = None,
     ) -> tuple[OcularResult, dict[str, bytes]]:
         # Les détections et LA PART DE DOCUMENT QU'ON N'A PAS REGARDÉE voyagent
         # dans le MÊME objet (`HtmlScan`) : un appelant ne peut pas transmettre
@@ -1021,6 +1065,7 @@ class ResultBuilder:
             ],
             downloads=downloads or [],
             scripts=scripts or [],
+            unseen_hosts=unseen_hosts or [],
             stealth=stealth,
             triage=triage,
             artifacts=self.artifacts,

@@ -36,14 +36,24 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS
-from engine.egress_policy import hardened_launch_kwargs, maybe_start_egress_guard
+from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS, SHADOW_HTML_JS, shadow_html
+from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard
+from engine.egress_relay import ContactedHosts
 from engine.limits import source_budget
-from engine.result import DomInfo, OcularResult, StealthInfo, Truncation
-from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
+from engine.result import Download, OcularResult, StealthInfo, Truncation
+from engine.static import extract_forms, extract_mailtos, max_analyzed_html_chars, scan_html
 from engine.urlnorm import url_input_hash
-from engine.verdict import compute_verdict
+from engine.verdict import compute_capture_verdict, compute_verdict, worst_verdict
 from engine.wrapper import NetworkCapture, ResultBuilder, _max_findings, wrapper_payload
+from runner_recon.observe import Observed, PageObserver
+from runner_recon.report import (
+    GOTO_LEFT_THE_PAGE,
+    NOTHING_OBSERVED,
+    dom_info,
+    page_verdict,
+    scan_page,
+    with_dropped,
+)
 
 
 log = logging.getLogger("ocular.session_server")
@@ -85,6 +95,10 @@ async def _lifespan(_app: FastAPI):
     if cm is not None:
         with contextlib.suppress(Exception):
             await cm.__aexit__(None, None, None)
+    routed = _state.get("routed")
+    if routed is not None:
+        with contextlib.suppress(Exception):
+            await routed.stop()
     guard = _state.get("guard")
     if guard is not None:
         with contextlib.suppress(Exception):
@@ -124,6 +138,8 @@ def require_session_secret(
 _state: dict[str, Any] = {
     "cm": None, "page": None, "cap": None, "target": None, "kind": None,
     "guard": None, "boot_error": None,
+    # Ce que la page fait hors de son document, les hôtes qu'elle joint, et ses relais.
+    "observer": None, "contacts": None, "routed": None,
 }
 
 # Sérialise `_ensure_browser` : depuis que le navigateur démarre à l'amorçage,
@@ -153,6 +169,8 @@ def build_capture_result(
     turnstile_solved: Optional[bool] = None,
     challenge: Optional[str] = None,
     truncation: Optional[Truncation] = None,
+    observed: Observed = NOTHING_OBSERVED,
+    unseen_hosts: Optional[list[str]] = None,
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance Camoufox) : compose l'`OcularResult`
     à partir de données déjà capturées par le pilotage du navigateur. Miroir
@@ -172,9 +190,7 @@ def build_capture_result(
         builder.add_screenshot(0, "interactive", png)
     builder.set_dom(dom)
 
-    dom_str = dom.decode("utf-8", "replace") if dom else ""
-    scan = scan_html(dom_str) if dom else HtmlScan([], 0)
-    findings = scan.findings
+    scan = scan_page(dom, observed.documents)
 
     if kind == "url":
         profile = "capture"
@@ -188,11 +204,8 @@ def build_capture_result(
         profile=profile,
         target=target,
         input_hash=input_hash,
-        verdict=compute_verdict(findings),
-        dom_info=DomInfo(
-            title=title, final_url=final,
-            forms=extract_forms(dom_str), mailtos=extract_mailtos(dom_str),
-        ),
+        verdict=page_verdict(dom, scan, observed),
+        dom_info=dom_info(dom, title, final, observed=observed),
         # Tri-état Turnstile (session interactive : résolution MANUELLE, non
         # introspectable de façon fiable — l'iframe CF subsiste dans le DOM
         # après résolution). turnstile_solved=None quand aucun challenge n'est
@@ -204,7 +217,10 @@ def build_capture_result(
         console=console,
         # Ce que les plafonds anti-OOM de `NetworkCapture` ont déjà rejeté :
         # reporté dans le résultat, jamais tu (cf. `engine.result.Truncation`).
-        truncation=truncation,
+        truncation=with_dropped(truncation, observed.dropped),
+        downloads=observed.downloads,
+        scripts=observed.scripts,
+        unseen_hosts=unseen_hosts,
     )
 
 
@@ -278,8 +294,9 @@ async def _launch_browser() -> None:
     # `_state["guard"]` -> l'ancien socket/serveur asyncio fuit à chaque retry.
     try:
         cm = AsyncCamoufox(**launch_kwargs)
-        ctx = await cm.__aenter__()
-        page = await ctx.new_page()
+        routed = RoutedBrowser(await cm.__aenter__(), proxy_kwargs)
+        contacts = ContactedHosts(keep="last")
+        page = await routed.new_page(contacts)
     except Exception:
         g = _state.get("guard")
         if g is not None:
@@ -294,8 +311,9 @@ async def _launch_browser() -> None:
     # l'exfiltration, qui arrive donc en fin de session. Garder les premières
     # entrées y jetait en silence exactement la preuve recherchée.
     cap = NetworkCapture(keep="last")
-    cap.attach(page)
-    _state.update(cm=cm, page=page, cap=cap)
+    observer = PageObserver(cap, interactive=True, run=_bounded_scan)
+    observer.attach(page)
+    _state.update(cm=cm, page=page, cap=cap, observer=observer, contacts=contacts, routed=routed)
     # Le plein écran de la fenêtre est assuré par matchbox-window-manager, démarré
     # dans entrypoint_vnc.sh (kiosk) : la fenêtre couvre exactement l'Xvfb (défaut
     # 1920x1080, OCULAR_SESSION_SCREEN), plus de crop bas/droite. Rien à faire ici.
@@ -336,6 +354,9 @@ async def goto(body: dict[str, Any]) -> dict[str, Any]:
     try:
         await _state["page"].goto(url, wait_until="domcontentloaded", timeout=45000)
     except Exception as exc:  # pragma: no cover - dépend du réseau/cible réelle
+        # L'URL a livré un fichier, ou la page est déjà repartie : rien n'a échoué.
+        if any(mark in str(exc) for mark in GOTO_LEFT_THE_PAGE):
+            return {"ok": True}
         return JSONResponse({"error": type(exc).__name__}, status_code=502)
     return {"ok": True}
 
@@ -541,6 +562,34 @@ async def _live_analysis(dom: str) -> tuple[dict[str, Any], bool]:
 
 
 _LIVE_WINDOW = 500
+_SHADOW_TIMEOUT_S = 1.0
+_OBSERVED_TIMEOUT_S = 4.0
+
+
+async def _live_dom(page: Any) -> tuple[str, int]:
+    """Document courant et ses shadow DOM : à l'écran, c'est la même page. Ceux-ci sont
+    glissés dans la première moitié de ce qui sera balayé, sinon un document assez long
+    les en ferait sortir. Rend aussi le nombre de morceaux qui manquent."""
+    try:
+        dom = await page.content()
+    except Exception:  # pragma: no cover - dépend de l'état réel de la page
+        return "", 0
+    try:
+        shadow, cut = shadow_html(await asyncio.wait_for(page.evaluate(SHADOW_HTML_JS), _SHADOW_TIMEOUT_S))
+    except Exception:  # noqa: BLE001 - page occupée
+        return dom, 1
+    half = max_analyzed_html_chars() // 2
+    return dom[:half] + shadow + dom[half:], int(cut)
+
+
+def _unseen_hosts() -> list[str]:
+    contacts, cap = _state.get("contacts"), _state["cap"]
+    return contacts.absent_from(cap.network) if contacts and cap else []
+
+
+def _forgotten_hosts() -> int:
+    contacts = _state.get("contacts")
+    return contacts.dropped if contacts else 0
 
 
 def _max_live_json_bytes() -> int:
@@ -749,10 +798,9 @@ async def live() -> dict[str, Any]:
             "verdict": "benign",
         }
 
-    try:
-        dom = await page.content()
-    except Exception:  # pragma: no cover - dépend de l'état réel de la page
-        dom = ""
+    dom, unread = await _live_dom(page)
+    observer = _state.get("observer")
+    downloads: list[Download] = observer.downloads if observer else []
 
     analysis, stale = await _live_analysis(dom)
     network = cap.network if cap else []
@@ -773,12 +821,15 @@ async def live() -> dict[str, Any]:
     findings = analysis["findings"]
     truncation["findings_dropped"] += analysis["findings_dropped"]
     truncation["html_chars_dropped"] += analysis["html_chars_dropped"]
+    truncation["other_dropped"] += (observer.dropped if observer else 0) + _forgotten_hosts() + unread
     payload = {
         "network": network[-_LIVE_WINDOW:],
         "console": console[-_LIVE_WINDOW:],
         "findings": findings,
         "forms": forms,
         "mailtos": mailtos,
+        "downloads": [d.model_dump(mode="json") for d in downloads],
+        "unseen_hosts": _unseen_hosts(),
         # Compte TOTAL émis depuis le début de la session : le tampon est borné,
         # pas le compteur.
         "counts": {"network": len(network) + truncation["network_dropped"],
@@ -789,7 +840,7 @@ async def live() -> dict[str, Any]:
         # L'analyse rendue n'est pas celle du DOM de CE poll : la place unique
         # d'analyse était prise (cf. `_live_analysis`). Dit, jamais absorbé.
         "analysis_stale": stale,
-        "verdict": analysis["verdict"],
+        "verdict": worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads)),
     }
     return _fit_live_payload(payload, _max_live_json_bytes())
 
@@ -823,6 +874,8 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
             challenge_present = bool(await page.evaluate(_CF_INDICATOR_JS))
         except Exception:  # pragma: no cover - page instable
             challenge_present = False
+        observer = _state.get("observer")
+        observed = await observer.finish(_OBSERVED_TIMEOUT_S, final=False) if observer else NOTHING_OBSERVED
     except Exception as exc:  # pragma: no cover - dépend de l'état réel de la page
         return JSONResponse({"error": type(exc).__name__}, status_code=502)
 
@@ -850,6 +903,8 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
         console=cap.console if cap else [],
         turnstile_solved=turnstile_solved,
         challenge=challenge,
-        truncation=cap.truncation() if cap else None,
+        truncation=with_dropped(cap.truncation(), _forgotten_hosts()) if cap else None,
+        observed=observed,
+        unseen_hosts=_unseen_hosts(),
     )
     return wrapper_payload(result, blobs)

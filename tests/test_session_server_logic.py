@@ -84,7 +84,7 @@ def test_build_capture_result_no_screenshot_no_dom():
     assert r.screenshots == []
     assert r.artifacts.dom_html_ref is None
     assert r.static_findings == []
-    assert r.verdict == "benign"
+    assert r.verdict == "unknown"       # rien n'a été lu : rien n'est jugé
 
 
 _LIVE_SECRET = "the-live-secret"

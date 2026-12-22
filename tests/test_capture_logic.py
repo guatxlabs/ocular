@@ -464,7 +464,7 @@ async def test_capture_scripted_finalization_timeout_still_returns_partial_resul
             pass
 
     class FakeCtx:
-        async def new_page(self):
+        async def new_page(self, *_, **__):
             return FakePage()
 
         async def __aenter__(self):
@@ -510,7 +510,7 @@ def _install_fake_camoufox(monkeypatch, page):
     import types
 
     class FakeCtx:
-        async def new_page(self):
+        async def new_page(self, *_, **__):
             return page
 
         async def __aenter__(self):
@@ -667,7 +667,7 @@ def _install_fake_camoufox_recording_kwargs(monkeypatch, page, calls: list[dict]
     import types
 
     class FakeCtx:
-        async def new_page(self):
+        async def new_page(self, *_, **__):
             return page
 
         async def __aenter__(self):

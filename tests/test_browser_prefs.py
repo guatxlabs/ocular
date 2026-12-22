@@ -45,5 +45,5 @@ def test_both_network_on_tiers_use_the_shared_prefs():
     # import direct pour éviter de charger camoufox/uvicorn ici).
     for path in ("runner_recon/capture.py", "runner_recon_vnc/session_server.py"):
         src = open(path).read()
-        assert "from engine.egress_policy import hardened_launch_kwargs" in src
+        assert "from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs" in src
         assert "hardened_launch_kwargs()" in src

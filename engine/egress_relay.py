@@ -4,13 +4,20 @@
 
 Le conteneur de capture n'a aucune interface réseau. Firefox ne sait joindre un proxy
 HTTP que par TCP : ce relais l'écoute sur la boucle locale et recopie les octets vers le
-socket Unix du filtre. Il ne décide de rien ; le contourner ne mène nulle part."""
+socket Unix du filtre. Il ne décide de rien ; le contourner ne mène nulle part.
+
+Il sert aussi de TÉMOIN. Chaque page a le sien (`engine.egress_policy.RoutedBrowser`) :
+il note vers quels hôtes elle est sortie, y compris depuis un Service Worker ou un
+SharedWorker, dont le navigateur ne signale aucune requête."""
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import socket
 import time
+from collections.abc import Iterable
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
 _CHUNK = 65536
 # Le filtre peut redémarrer pendant une capture.
@@ -20,11 +27,59 @@ _CONNECT_RETRY = 0.2
 _CONNECT_RETRY_BUSY = 0.01
 
 
-async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+_MAX_HOSTS = 500
+
+
+def _host_of(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+class ContactedHosts:
+    """Hôtes que UNE page a demandés, vus du proxy : aucune de ses sorties n'y échappe. Un
+    hôte noté a pu être refusé ensuite par le filtre. En HTTPS, on ne voit rien d'autre.
+
+    `keep` : ce qu'on garde une fois plein, les premiers ou les derniers (session)."""
+
+    def __init__(self, keep: Literal["first", "last"] = "first") -> None:
+        self._hosts: dict[str, None] = {}      # ordonné : ordre d'apparition
+        self._keep = keep
+        self.dropped = 0
+
+    def note(self, head: bytes) -> None:
+        """`head` : premiers octets d'une connexion. Le filtre ne sert qu'UNE requête par
+        connexion, donc la première ligne dit tout."""
+        method, _, rest = head.split(b"\r\n", 1)[0].decode("latin-1").partition(" ")
+        target = rest.split(" ", 1)[0]
+        host = _host_of("//" + target if method.upper() == "CONNECT" else target)
+        if not host or host in self._hosts:
+            return
+        if len(self._hosts) >= _MAX_HOSTS:
+            self.dropped += 1
+            if self._keep == "first":
+                return
+            del self._hosts[next(iter(self._hosts))]
+        self._hosts[host] = None
+
+    def absent_from(self, network: Iterable[dict[str, Any]]) -> list[str]:
+        """Hôtes demandés dont le NAVIGATEUR n'a signalé aucune requête. Ce qu'un worker
+        déclare lui-même ne compte pas : la page pourrait y écrire ce qu'elle veut."""
+        seen = {_host_of(str(entry.get("url") or "")) for entry in network
+                if entry.get("resource_type") != "worker"}
+        return [host for host in self._hosts if host not in seen]
+
+
+async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                contacts: ContactedHosts | None = None) -> None:
     """Recopie jusqu'à la fin du flux, puis l'annonce : fermer d'un coup couperait une
     réponse que l'autre côté n'a pas fini de lire."""
     try:
         while chunk := await reader.read(_CHUNK):
+            if contacts is not None:
+                contacts.note(chunk)
+                contacts = None
             writer.write(chunk)
             await writer.drain()
     except OSError:
@@ -35,8 +90,11 @@ async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
 
 
 class EgressRelay:
-    def __init__(self, path: str) -> None:
-        self._path = path
+    """`upstream` : socket Unix du filtre partagé, ou port local d'un filtre du conteneur."""
+
+    def __init__(self, upstream: str | int, contacts: ContactedHosts | None = None) -> None:
+        self._upstream = upstream
+        self._contacts = contacts
         self._server: asyncio.AbstractServer | None = None
 
     async def start(self) -> int:
@@ -49,13 +107,18 @@ class EgressRelay:
             self._server = None
 
     async def _connect(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
+        if isinstance(self._upstream, int):
+            try:
+                return await asyncio.open_connection("127.0.0.1", self._upstream)
+            except OSError:
+                return None
         deadline = time.monotonic() + _CONNECT_TIMEOUT
         while time.monotonic() < deadline:
             # Connexion directe : file d'attente pleine, asyncio se croirait connecté.
             conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             conn.setblocking(False)
             try:
-                conn.connect(self._path)
+                conn.connect(self._upstream)
                 return await asyncio.open_unix_connection(sock=conn)
             except OSError as exc:
                 conn.close()
@@ -69,7 +132,7 @@ class EgressRelay:
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 await writer.drain()
                 return
-            await asyncio.gather(_copy(reader, upstream[1]), _copy(upstream[0], writer))
+            await asyncio.gather(_copy(reader, upstream[1], self._contacts), _copy(upstream[0], writer))
         except OSError:
             pass
         finally:
