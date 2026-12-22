@@ -149,14 +149,14 @@ def _scan_page(dom_html: bytes, documents: list[tuple[str, str]]) -> HtmlScan:
     return HtmlScan(findings, dropped)
 
 
-def _verdict(dom_html: bytes, scan: HtmlScan, observed: Observed) -> Verdict:
+def _verdict(dom_html: bytes, scan: HtmlScan, observed: Observed, browser_error: bool = False) -> Verdict:
     """Jamais `benign` si le document PRINCIPAL n'a pas été lu : navigateur mort,
     connexion refusée, page qui retient sa propre lecture, URL qui livre un
     fichier. Sans cela, faire ÉCHOUER la capture suffisait à passer — ou ouvrir
     une popup anodine à côté. Ce qui a été vu ailleurs garde son poids."""
     verdict = compute_capture_verdict(scan.findings, observed.downloads)
     unread = not _EMPTY_DOCUMENT_RE.sub("", dom_html.decode("utf-8", "replace")).strip()
-    return "unknown" if unread and verdict == "benign" else verdict
+    return "unknown" if (unread or browser_error) and verdict == "benign" else verdict
 
 
 # Ce que `content()` rend d'un `about:blank`.
@@ -219,6 +219,7 @@ def build_result(
     truncation: Optional[Truncation] = None,
     redirect_chain: Optional[list[str]] = None,
     observed: Observed = _NOTHING_OBSERVED,
+    browser_error: bool = False,
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance navigateur) : compose l'`OcularResult`
     profil `capture` à partir de données déjà capturées. Testable directement
@@ -240,7 +241,7 @@ def build_result(
         profile="capture",
         target=url,
         input_hash=url_input_hash(url),
-        verdict=_verdict(dom_html, scan, observed),
+        verdict=_verdict(dom_html, scan, observed, browser_error),
         dom_info=_dom_info(dom_html, title, final_url, redirect_chain, observed),
         stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
         static_findings=scan,
@@ -423,6 +424,17 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
 # (15s) car résiduel : il mord sur la marge broker/launcher.py, pas sur le
 # budget `SCRIPTED_EXEC_TIMEOUT_S` (déjà épuisé à ce stade dans le cas visé).
 _DOM_FINALIZE_TIMEOUT_S = 15
+
+
+async def _is_browser_error_page(page: Any) -> bool:
+    """La page affichée est-elle celle du NAVIGATEUR (« Problem loading page ») ?
+    Elle garde l'URL demandée et a du contenu : sans ce contrôle, un site qui n'a
+    jamais répondu était jugé « benign ». Ne sert qu'à retirer un « benign » : un
+    site qui imiterait cet état n'efface aucun indice."""
+    with contextlib.suppress(Exception):
+        uri = await asyncio.wait_for(page.evaluate("document.documentURI"), 2)
+        return str(uri).startswith(("about:neterror", "about:certerror"))
+    return False
 
 
 async def _capture_dom(page: Any, url: str) -> tuple[bytes, str, str]:
@@ -609,6 +621,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
 
         dom_html, title, final_url = await _bounded_dom(
             page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
+        browser_error = await _is_browser_error_page(page)
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(_final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
@@ -622,7 +635,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
     return build_result(
         url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=capture.truncation(),
-        redirect_chain=capture.redirect_chain(), observed=observed,
+        redirect_chain=capture.redirect_chain(), observed=observed, browser_error=browser_error,
     )
 
 
@@ -795,6 +808,7 @@ async def capture_scripted(
         # console, mais on continue jusqu'à `emit_wrapper` (résultat partiel
         # garanti, jamais de stdout vide).
         dom_html, title, final_url = await _bounded_dom(page, url, capture.console)
+        browser_error = await _is_browser_error_page(page)
         observed = await observer.finish(_FINISH_TIMEOUT_S)
 
     builder.set_dom(dom_html)
@@ -805,7 +819,7 @@ async def capture_scripted(
         profile="capture",
         target=url,
         input_hash=url_input_hash(url),
-        verdict=_verdict(dom_html, scan, observed),
+        verdict=_verdict(dom_html, scan, observed, browser_error),
         dom_info=_dom_info(dom_html, title, final_url, redirect_chain, observed),
         stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
         static_findings=scan,

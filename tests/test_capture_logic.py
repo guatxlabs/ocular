@@ -377,6 +377,33 @@ async def test_capture_dom_returns_html_title_url_on_success():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("document_uri,expected", [
+    ("about:neterror?e=netReset", True), ("about:certerror?e=nssBadCert", True),
+    ("about:blank", False), ("https://example.com/x", False)])
+async def test_the_error_page_of_the_browser_is_recognized(document_uri, expected):
+    page = _FakeDomPage()
+
+    async def evaluate(script):
+        assert script == "document.documentURI"
+        return document_uri
+    page.evaluate = evaluate
+    assert await cap._is_browser_error_page(page) is expected
+
+
+@pytest.mark.parametrize("html,expected", [
+    (b"<p>Problem loading page</p>", "unknown"),
+    # Un site qui imiterait cette page n'efface pas ce qu'on a vu de lui.
+    (b"<script>eval(atob('x')); document.write(unescape('%3C'))</script>", "malicious"),
+])
+def test_an_error_page_only_removes_a_benign_verdict(html, expected):
+    def verdict(browser_error):
+        result, _ = cap.build_result("https://example.com/", [], [], [], html, "t", "https://example.com/",
+                                     None, browser_error=browser_error)
+        return result.verdict
+    assert verdict(True) == expected and verdict(False) != "unknown"
+
+
+@pytest.mark.asyncio
 async def test_capture_dom_content_raises_falls_back_to_url_no_crash():
     # dom/title vides sur exception, MAIS final_url retombe sur l'URL cible
     # (pas "") — cohérent avec _error_wrapper, comportement d'avant le refactor.
