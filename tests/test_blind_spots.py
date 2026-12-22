@@ -659,6 +659,8 @@ async def test_a_session_wires_its_page_and_closes_its_relays(session_state, mon
     monkeypatch.setenv("OCULAR_EGRESS_GUARD", "1")
     monkeypatch.delenv("OCULAR_EGRESS_SOCKET", raising=False)
     ss._state.update(page=None, cm=None, guard=None)
+    # Un verrou s'attache à la boucle du test qui l'a disputé : celui du module servirait aux suivants.
+    monkeypatch.setattr(ss, "_browser_lock", asyncio.Lock())
     async with ss._lifespan(ss.app):
         await ss._ensure_browser()
         port = ss._state["cm"].port
