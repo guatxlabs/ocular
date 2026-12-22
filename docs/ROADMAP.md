@@ -31,6 +31,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 - **Authentification** — bearer fail-closed à comparaison temps-constant ; **forward-auth** (opt-in
   strict) derrière n'importe quel reverse-proxy ; **validation OIDC JWT dans l'application** pour un
   IdP sans proxy. Les groupes de l'IdP peuvent accorder l'admin, sans escalade possible.
+- **Capture dans la durée** — la page est observée au moins 8 s : redirections tardives, appels
+  différés, téléchargements (empreinte seule, fichier jamais conservé), popups, iframes, shadow DOM
+  et scripts externes. Navigateur épinglé par version et sha256, sans bloqueur de publicité.
 - **Verdict** — calculé à partir des détecteurs, corroboré plutôt que déclenché par un signal isolé,
   et **jamais écrasé** par la révision d'un analyste, qui est enregistrée à côté avec son auteur.
 - **Sauvegardes** — SQLite auto-contenu, dédup par empreinte du contenu, provenance (qui, quand,
@@ -42,6 +45,12 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 ## Ce qui reste ouvert
 
+- **Débit** — le broker traite une capture à la fois, et chacune lance son navigateur (~25 s, ~1 Gio).
+  Plusieurs captures en parallèle, puis des conteneurs préchauffés à usage unique, sont l'étape
+  suivante.
+- **Angles morts de la capture** — shadow DOM fermés, contenu des Web Workers, en-têtes de réponse et
+  adresses IP des serveurs ne sont pas relevés. Le mode interactif ne relève pas encore les
+  téléchargements.
 - **Filet egress au niveau réseau** — la garde vit dans le runner. Un filet L3 au déploiement
   (iptables, réseau Docker restreint) couvrirait tout canal non proxifié. Responsabilité opérateur,
   au même titre que le strip de l'en-tête forward-auth.

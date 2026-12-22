@@ -31,7 +31,9 @@ Ce document distingue **ce qu'Ocular garantit dans son code** de **ce qui reste 
 
 **Mode strict egress** (`OCULAR_REQUIRE_EGRESS_GUARD=1`) : le runner **REFUSE de démarrer** (fail-closed) si le garde est désactivé, au lieu de lancer un navigateur à egress direct. Un garde désactivé émet toujours un **WARNING bruyant**.
 
-**Consultation RDAP des domaines** (`OCULAR_DOMAIN_INTEL`, ON par défaut) : après une capture, le **broker** (pas le runner) interroge le serveur RDAP officiel du TLD de chaque domaine de la chaîne de redirection (annuaire IANA, https seul, sans redirection, 5 domaines et 10 s au plus) pour en lire l'âge et le titulaire. Le registre apprend donc depuis l'IP du broker qu'on s'intéresse au domaine. `OCULAR_DOMAIN_INTEL=0` coupe ce flux sortant ; les signaux de triage de domaines restent alors muets.
+**Consultation RDAP des domaines** (`OCULAR_DOMAIN_INTEL`, ON par défaut) : après une capture, le **broker** (pas le runner) interroge le serveur RDAP officiel du TLD des domaines en cause — chaîne de redirection, page d'arrivée, cibles de formulaires, origine des fichiers — (annuaire IANA, https seul, sans redirection, 8 domaines et 10 s au plus, réponses gardées une heure en mémoire) pour en lire l'âge et le titulaire. Le registre apprend donc depuis l'IP du broker qu'on s'intéresse au domaine. `OCULAR_DOMAIN_INTEL=0` coupe ce flux sortant ; les signaux de triage de domaines restent alors muets.
+
+**Fichiers téléchargés par une page** : le runner laisse la page remettre ses fichiers, dans le tmpfs du conteneur jetable, en lit l'empreinte sha256, la taille et la signature, puis les **supprime aussitôt**. Aucun n'est ouvert, exécuté, ni transmis au broker : Ocular ne devient pas un dépôt de codes malveillants. Pour obtenir un échantillon, chercher l'empreinte dans une base de renseignement. Bornes : 20 fichiers, 15 s chacun, et la taille du tmpfs (512 Mo).
 
 ---
 
@@ -407,14 +409,13 @@ Depuis l'isolation réseau par session (2026-07-18), le résiduel se réduit au 
 **À faire :** pare-feu session→`web:8000` ; ne pas exposer d'API du plan de contrôle au réseau de session au-delà du strict proxy.
 
 ### 2.6 Chaîne d'approvisionnement (MEDIUM)
-Binaire Camoufox téléchargé au **build** sans vérification de checksum ; dépendances pip majoritairement non épinglées (bornes `>=`, plancher seulement). (Aucun téléchargement au **runtime** — vérifié.)
+Dépendances pip majoritairement non épinglées (bornes `>=`, plancher seulement). (Aucun téléchargement au **runtime** — vérifié.)
 
 **État actuel (partiellement adressé) :**
 
-- **Checksum Camoufox — hook opt-in fail-loud livré.** `runner_recon/Dockerfile` calcule après `camoufox fetch` un sha256 agrégé reproductible de l'arborescence fetchée et l'**affiche toujours**. Le build-arg `CAMOUFOX_EXPECTED_SHA256` (vide par défaut) l'active :
-  - **fourni** → vérification ; tout écart **fait échouer le build** (`exit 1`, jamais `|| true`) ;
-  - **vide** → build non bloqué mais **AVERTISSEMENT** explicite « binaire NON VÉRIFIÉ » (jamais silencieux).
-  - *Procédure d'épinglage :* faire un build de référence, relever la ligne `camoufox: sha256 arborescence fetchée = <hash>`, l'auditer, puis rebuild avec `--build-arg CAMOUFOX_EXPECTED_SHA256=<hash>` (idéalement en CI). `runner_recon_vnc` réutilise cette couche (image `FROM` recon) — un seul point à épingler.
+- **Navigateur Camoufox épinglé par version et sha256.** `runner_recon/install_camoufox.py` télécharge l'archive désignée par les `ARG` `CAMOUFOX_VERSION` / `CAMOUFOX_RELEASE` et la vérifie contre `CAMOUFOX_SHA256` ; tout écart **fait échouer le build**. `runner_recon_vnc` réutilise cette couche (image `FROM` recon) — un seul point à épingler.
+  - *Pourquoi pas `camoufox fetch` :* il installe la dernière version parue, quelle que soit la version de la bibliothèque. Un rebuild changeait donc de navigateur sans qu'aucune ligne du dépôt ne bouge.
+  - *Procédure de montée :* relever le `digest` publié par GitHub pour l'archive `lin.x86_64`, changer les trois `ARG` ensemble, reconstruire, puis `make test-int`. **Rien ne propose cette montée automatiquement** (Dependabot ne lit pas ces `ARG`) : c'est un navigateur qui ouvre des pages hostiles, sa version est à revoir à chaque publication de sécurité de Firefox.
 
 - **Base du runner d'analyse épinglée par digest.** `runner_analysis/Dockerfile` est `FROM
   mcr.microsoft.com/playwright/python:vX.Y.Z-jammy@sha256:…`. Le digest garantit l'immuabilité,

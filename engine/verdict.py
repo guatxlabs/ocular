@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from __future__ import annotations
 
-from engine.result import StaticFinding, Verdict
+from collections.abc import Sequence
+
+from engine.result import Download, StaticFinding, Verdict
 
 # clusters de règles (par `rule`)
 # _OBF inclut les exécutions de code par chaîne (setTimeout/setInterval string),
@@ -48,3 +50,50 @@ def compute_verdict(findings: list[StaticFinding]) -> Verdict:
 
     # 3. Sinon
     return "benign"
+
+
+_RANK: tuple[Verdict, ...] = ("benign", "suspicious", "malicious")
+# Hors du document principal (iframes, popups), seuls les indices de COLLECTE
+# comptent. Les motifs d'obfuscation y sont le bruit normal des régies et des
+# widgets tiers : les compter rendrait « malicious » toute page à publicité.
+_COLLECTION = _CRED | _URGENCY | {"External form action"}
+
+
+# Étiquette des détections trouvées dans les shadow roots de la page soumise.
+SHADOW_SOURCE = "shadow-dom"
+
+
+def _document(finding: StaticFinding) -> str | None:
+    """Document auquel rattacher une détection. Le shadow DOM n'en est pas un
+    autre : c'est la MÊME page à l'écran, simplement absente de sa sérialisation.
+    Le séparer permettrait d'échapper à la corroboration en y posant le formulaire."""
+    return None if finding.source == SHADOW_SOURCE else finding.source
+
+
+def rules_by_document(findings: Sequence[StaticFinding]) -> dict[str | None, set[str]]:
+    """Règles présentes dans CHAQUE document. Une corroboration n'a de sens qu'à
+    l'intérieur d'un document : un champ mot de passe ici et un formulaire
+    externe dans une iframe sans rapport ne font pas un kit de phishing."""
+    out: dict[str | None, set[str]] = {}
+    for f in findings:
+        out.setdefault(_document(f), set()).add(f.rule)
+    return out
+
+
+def compute_capture_verdict(findings: Sequence[StaticFinding],
+                            downloads: Sequence[Download] = ()) -> Verdict:
+    """Verdict d'une page OUVERTE : le pire des verdicts de ses documents, plus
+    ce qu'elle a fait. Un fichier fabriqué dans la page, ou un exécutable, que la
+    page télécharge SEULE (sans clic) est au moins `suspicious` ; un exécutable
+    FABRIQUÉ dans la page l'est même après un clic — le leurre consiste justement
+    à le faire cliquer, alors qu'un export légitime n'est pas un exécutable."""
+    by_source: dict[str | None, list[StaticFinding]] = {}
+    for f in findings:
+        document = _document(f)
+        if document is None or f.rule in _COLLECTION:
+            by_source.setdefault(document, []).append(f)
+    verdicts: list[Verdict] = [compute_verdict(group) for group in by_source.values()]
+    if any((d.trigger == "page" and (d.smuggled or d.executable)) or (d.smuggled and d.executable)
+           for d in downloads):
+        verdicts.append("suspicious")
+    return max(verdicts, key=_RANK.index, default="benign")

@@ -17,6 +17,24 @@ CF_INDICATOR_JS = (
     "iframe[src*=\"challenges.cloudflare.com\"]')"
 )
 
+# HTML des shadow roots OUVERTS, que `page.content()` ne sérialise pas : un
+# formulaire posé dedans est visible à l'écran et absent du DOM capturé. Borné en
+# nombre de nœuds et en longueur. Les roots fermés restent hors d'atteinte.
+SHADOW_HTML_JS = """() => {
+  const out = []; let size = 0, seen = 0;
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (++seen > 50000 || size > 1000000) return;
+      if (el.shadowRoot) {
+        const html = el.shadowRoot.innerHTML; out.push(html); size += html.length;
+        walk(el.shadowRoot);
+      }
+    }
+  };
+  walk(document);
+  return out.join('\\n').slice(0, 1000000);
+}"""
+
 # Parcourt la page PAS À PAS (attente à chaque palier -> déclenche le lazy-load),
 # pause en bas, retour en haut. Tout est `await` -> `page.evaluate` ne rend la
 # main qu'à la FIN du parcours. Borné (hauteur + nombre de pas).

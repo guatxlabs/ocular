@@ -28,10 +28,12 @@ from engine.result import (
     Artifacts,
     ConsoleEntry,
     DomInfo,
+    Download,
     DynamicStep,
     NetworkEntry,
     OcularResult,
     Screenshot,
+    ScriptInfo,
     StealthInfo,
     TruncatableEntry,
     Truncation,
@@ -539,6 +541,13 @@ class NetworkCapture:
         # Doublons consécutifs fusionnés et longueur bornée À L'INSERTION ; les
         # URLs sont déjà coupées au budget `url` (`_clip_declared`).
         self.navigations: list[str] = []
+        # Rang de la navigation dont chaque URL est un saut : une redirection HTTP
+        # reste dans la même, un `location.href` en ouvre une autre. Sert à
+        # retirer d'un bloc celle qui n'a livré qu'un téléchargement.
+        self._nav_ranks: list[int] = []
+        self._nav_rank = 0
+        # Navigations qui ont réellement AFFICHÉ un document (`framenavigated`).
+        self._committed: set[int] = set()
 
     def truncation(self) -> Truncation:
         """État de troncature de CETTE capture, à passer à `ResultBuilder.build`."""
@@ -629,7 +638,10 @@ class NetworkCapture:
         for counter, n in cut.items():
             self._cut[counter] = self._cut.get(counter, 0) + n
 
-    def attach(self, page: Any) -> None:
+    def attach(self, page: Any, main: bool = True) -> None:
+        """Arme les écouteurs sur `page`. `main=False` pour une popup : son trafic
+        est relevé comme le reste, mais ses navigations ne sont pas des sauts de
+        la page soumise."""
         def _on_request(req: Any) -> None:
             # Plafonds de TAILLE par champ : une page hostile n'a pas besoin
             # d'émettre beaucoup d'entrées, il lui suffit d'en émettre une seule,
@@ -642,7 +654,9 @@ class NetworkCapture:
                 "post_data": getattr(req, "post_data", None),
             }
             self._count(_clip_declared(entry, NetworkEntry))
-            if _is_main_frame_navigation(page, req):
+            if main and _is_main_frame_navigation(page, req):
+                if getattr(req, "redirected_from", None) is None:
+                    self._nav_rank += 1
                 self._record_navigation(entry["url"])
             if not self._admit("network", entry, _max_network_entries()):
                 return
@@ -659,8 +673,13 @@ class NetworkCapture:
             self._count(_clip_declared(entry, ConsoleEntry))
             self._admit("console", entry, _max_console_entries())
 
+        def _on_navigated(frame: Any) -> None:
+            if main and frame == getattr(page, "main_frame", None):
+                self._committed.add(self._rank_of(str(getattr(frame, "url", ""))))
+
         page.on("request", _on_request)
         page.on("response", _on_response)
+        page.on("framenavigated", _on_navigated)
         page.on("console", _on_console)
 
     def _record_navigation(self, url: str) -> None:
@@ -670,6 +689,34 @@ class NetworkCapture:
             self._count({"other_dropped": 1})        # dit, jamais silencieux
             return
         self.navigations.append(url)
+        self._nav_ranks.append(self._nav_rank)
+
+    def _rank_of(self, url: str) -> int:
+        """Rang de la navigation la plus RÉCENTE passée par `url` ; à défaut, la
+        navigation en cours — dans le doute on protège, on n'efface pas."""
+        bare = url.split("#", 1)[0]
+        for known, rank in zip(reversed(self.navigations), reversed(self._nav_ranks)):
+            if known.split("#", 1)[0] == bare:
+                return rank
+        return self._nav_rank
+
+    def forget_download_navigation(self, url: str) -> None:
+        """Retire de la chaîne la navigation qui n'a fait que LIVRER UN FICHIER :
+        le navigateur émet pour elle les mêmes requêtes que pour une redirection,
+        mais la page n'a pas bougé.
+
+        Ne retire JAMAIS une navigation qui a affiché un document : la page choisit
+        l'URL qu'elle télécharge, et pourrait sinon effacer un saut de la chaîne en
+        téléchargeant sa propre adresse. Ni la première : l'URL soumise reste en
+        tête, même si elle est un fichier."""
+        if url not in self.navigations:
+            return
+        rank = self._rank_of(url)
+        if rank == self._nav_ranks[0] or rank in self._committed:
+            return
+        kept = [(u, r) for u, r in zip(self.navigations, self._nav_ranks) if r != rank]
+        self.navigations = [u for u, _ in kept]
+        self._nav_ranks = [r for _, r in kept]
 
     def redirect_chain(self) -> list[str]:
         """Chaîne de redirection du cadre principal. Vide quand la page s'est
@@ -858,6 +905,8 @@ class ResultBuilder:
         console: Optional[list[dict[str, Any]]] = None,
         dynamic_steps: Optional[list] = None,
         truncation: Optional[Truncation] = None,
+        downloads: Optional[list[Download]] = None,
+        scripts: Optional[list[ScriptInfo]] = None,
     ) -> tuple[OcularResult, dict[str, bytes]]:
         # Les détections et LA PART DE DOCUMENT QU'ON N'A PAS REGARDÉE voyagent
         # dans le MÊME objet (`HtmlScan`) : un appelant ne peut pas transmettre
@@ -936,6 +985,7 @@ class ResultBuilder:
         triage = compute_triage(
             _findings, verdict=verdict,
             network=_kept_network, console=_kept_console, dom=_dom,
+            downloads=downloads or [],
         )
         result = OcularResult(
             job_id=job_id,
@@ -956,6 +1006,8 @@ class ResultBuilder:
                 d if isinstance(d, DynamicStep) else DynamicStep(**d)
                 for d in (dynamic_steps or [])
             ],
+            downloads=downloads or [],
+            scripts=scripts or [],
             stealth=stealth,
             triage=triage,
             artifacts=self.artifacts,

@@ -6,10 +6,11 @@ import argparse
 import asyncio
 import contextlib
 import json
+import re
 import sys
 import time
 from typing import Any, AsyncIterator, Optional
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from ocular_logging import get_logger
 
@@ -33,13 +34,25 @@ log = get_logger("runner-recon")
 
 from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS  # noqa: E402
 from engine.egress_policy import hardened_launch_kwargs, maybe_start_egress_guard  # noqa: E402
-from engine.result import DomInfo, DynamicStep, OcularResult, StealthInfo, Truncation  # noqa: E402
+from engine.result import DomInfo, DynamicStep, OcularResult, StealthInfo, Truncation, Verdict  # noqa: E402
 from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html  # noqa: E402
 from engine.steps import validate_steps  # noqa: E402
 from engine.urlnorm import url_input_hash  # noqa: E402
-from engine.verdict import compute_verdict  # noqa: E402
+from engine.verdict import compute_capture_verdict  # noqa: E402
 from engine.wrapper import NetworkCapture, ResultBuilder, emit_wrapper  # noqa: E402
+from ocular_settings import capture_observe_seconds  # noqa: E402
+from runner_recon.observe import Observed, PageObserver  # noqa: E402
 from runner_recon.steps_exec import run_steps  # noqa: E402
+
+# Durée totale visée d'une capture one-shot, lancement compris, sous le timeout du
+# broker (`broker/launcher.py:_CAPTURE_TIMEOUT`, 90 s), et la part que
+# l'observation doit laisser à la suite : DOM, écrans, bilan.
+_CAPTURE_BUDGET_S = 75.0
+_AFTER_OBSERVATION_S = 30.0
+_FINISH_TIMEOUT_S = 18.0         # un téléchargement en cours a 15 s
+_SCREENSHOT_TIMEOUT_S = 5.0
+
+_NOTHING_OBSERVED = Observed(downloads=[], scripts=[], popups=[], documents=[], dropped=0)
 
 # Budget wall-clock TOTAL de l'exécution des steps scriptés (3c Global
 # Constraint : « timeout d'exécution total 120s -> arrêt + résultat partiel »).
@@ -87,16 +100,71 @@ async def _scroll_to_load(page: Any) -> None:
 
 
 def _dom_info(
-    dom_html: bytes, title: str, final_url: str, redirect_chain: Optional[list[str]] = None
+    dom_html: bytes, title: str, final_url: str, redirect_chain: Optional[list[str]] = None,
+    observed: Observed = _NOTHING_OBSERVED,
 ) -> DomInfo:
     """DomInfo enrichi des formulaires (action+méthode) et cibles mailto extraits
     du DOM (indicateurs d'exfiltration ; cf. static.extract_forms/extract_mailtos).
-    Factorisé entre les deux chemins de capture (3a et scripté)."""
+    Factorisé entre les deux chemins de capture (3a et scripté).
+
+    Un formulaire trouvé dans une iframe, une popup ou un shadow DOM porte
+    `source` ; il n'est pas répété s'il figure déjà dans le document principal
+    (dont les scripts contiennent souvent le HTML qu'ils injectent)."""
     dom_str = dom_html.decode("utf-8", "replace") if dom_html else ""
+    forms, mailtos = extract_forms(dom_str), extract_mailtos(dom_str)
+
+    # Comparés par DESTINATION : `/p` dans la page et `/p` dans une iframe d'un
+    # autre site ne partent pas au même endroit.
+    def key_of(form: dict, base: str) -> tuple[str, str]:
+        try:
+            return urljoin(base, form["action"]), form["method"]
+        except ValueError:
+            return form["action"], form["method"]
+    seen = {key_of(f, final_url) for f in forms}
+    for source, html in observed.documents:
+        base = source if source.startswith(("http://", "https://")) else final_url
+        for form in extract_forms(html):
+            key = key_of(form, base)
+            if key not in seen:
+                seen.add(key)
+                forms.append({**form, "source": source})
+        mailtos += [m for m in extract_mailtos(html) if m not in mailtos]
     return DomInfo(
         title=title, final_url=final_url, redirect_chain=redirect_chain or [],
-        forms=extract_forms(dom_str), mailtos=extract_mailtos(dom_str),
+        forms=forms, mailtos=mailtos, popups=observed.popups,
     )
+
+
+def _scan_page(dom_html: bytes, documents: list[tuple[str, str]]) -> HtmlScan:
+    """Balayage du document principal ET de ceux qu'il embarque ou ouvre. Chaque
+    détection secondaire NOMME son document : le verdict ne corrobore qu'à
+    l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`)."""
+    main = _analyze(dom_html)
+    findings, dropped = list(main.findings), main.chars_dropped
+    for source, html in documents:
+        scan = scan_html(html)
+        findings += [f.model_copy(update={"source": source}) for f in scan.findings]
+        dropped += scan.chars_dropped
+    return HtmlScan(findings, dropped)
+
+
+def _verdict(dom_html: bytes, scan: HtmlScan, observed: Observed) -> Verdict:
+    """Jamais `benign` si le document PRINCIPAL n'a pas été lu : navigateur mort,
+    connexion refusée, page qui retient sa propre lecture, URL qui livre un
+    fichier. Sans cela, faire ÉCHOUER la capture suffisait à passer — ou ouvrir
+    une popup anodine à côté. Ce qui a été vu ailleurs garde son poids."""
+    verdict = compute_capture_verdict(scan.findings, observed.downloads)
+    unread = not _EMPTY_DOCUMENT_RE.sub("", dom_html.decode("utf-8", "replace")).strip()
+    return "unknown" if unread and verdict == "benign" else verdict
+
+
+# Ce que `content()` rend d'un `about:blank`.
+_EMPTY_DOCUMENT_RE = re.compile(r"</?(?:html|head|body)>|<!doctype html>", re.IGNORECASE)
+
+
+def _with_dropped(truncation: Optional[Truncation], dropped: int) -> Truncation:
+    base = truncation or Truncation()
+    return base.model_copy(update={"other_dropped": base.other_dropped + dropped})
 
 
 def journal_to_dynamic_steps(
@@ -149,6 +217,7 @@ def build_result(
     turnstile_solved: bool,
     truncation: Optional[Truncation] = None,
     redirect_chain: Optional[list[str]] = None,
+    observed: Observed = _NOTHING_OBSERVED,
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance navigateur) : compose l'`OcularResult`
     profil `capture` à partir de données déjà capturées. Testable directement
@@ -163,21 +232,22 @@ def build_result(
         builder.add_screenshot(step, phase, png)
     builder.set_dom(dom_html)
 
-    scan = _analyze(dom_html)
-    findings = scan.findings
+    scan = _scan_page(dom_html, observed.documents)
 
     return builder.build(
         job_id="",
         profile="capture",
         target=url,
         input_hash=url_input_hash(url),
-        verdict=compute_verdict(findings),
-        dom_info=_dom_info(dom_html, title, final_url, redirect_chain),
+        verdict=_verdict(dom_html, scan, observed),
+        dom_info=_dom_info(dom_html, title, final_url, redirect_chain, observed),
         stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
         static_findings=scan,
         network=network,
         console=console,
-        truncation=truncation,
+        truncation=_with_dropped(truncation, observed.dropped),
+        downloads=observed.downloads,
+        scripts=observed.scripts,
     )
 
 
@@ -296,6 +366,13 @@ async def solve_turnstile(
     return solved
 
 
+# Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
+# fichier, ou la page est partie ailleurs avant d'avoir fini de charger. Rejouer
+# en http redemanderait le fichier, ou ramènerait au point de départ une page qui
+# vient justement de rediriger.
+_GOTO_LEFT_THE_PAGE = ("ownload is starting", "interrupted by another navigation", "NS_BINDING_ABORTED")
+
+
 async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: list[dict]) -> None:
     """Navigue `page` vers `url` ; si CETTE PREMIÈRE tentative lève ET que le
     schéma est `https`, retente UNE SEULE fois avec le même hôte/chemin/query
@@ -315,6 +392,8 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         return
     except Exception as exc:
+        if any(mark in str(exc) for mark in _GOTO_LEFT_THE_PAGE):
+            return
         console.append({"level": "error", "text": f"goto: {type(exc).__name__}"})
 
     scheme = urlsplit(url).scheme.lower()
@@ -363,6 +442,20 @@ async def _capture_dom(page: Any, url: str) -> tuple[bytes, str, str]:
         return dom_html, title, final_url
     except Exception as exc:
         log.warning("url=%s dom capture failed err=%s", url, type(exc).__name__)
+        return b"", "", url
+
+
+async def _bounded_dom(page: Any, url: str, console: list[dict],
+                       timeout: Optional[float] = None) -> tuple[bytes, str, str]:
+    """`_capture_dom` en temps borné, pour les deux chemins : une page peut retenir
+    `content()` indéfiniment (boucle synchrone), et le broker tuerait le conteneur
+    avec tout ce qu'on a déjà vu d'elle."""
+    timeout = _DOM_FINALIZE_TIMEOUT_S if timeout is None else timeout
+    try:
+        return await asyncio.wait_for(_capture_dom(page, url), timeout=timeout)
+    except asyncio.TimeoutError:
+        log.warning("url=%s dom capture timed out after %.0fs", url, timeout)
+        console.append({"level": "warning", "text": f"dom capture: timeout après {timeout:.0f}s"})
         return b"", "", url
 
 
@@ -423,6 +516,10 @@ async def _camoufox_session() -> AsyncIterator[Any]:
     launch_kwargs = hardened_launch_kwargs()
     guard, proxy_kwargs = await maybe_start_egress_guard()
     launch_kwargs.update(proxy_kwargs)
+    # Sans clic, Firefox bloque `window.open` et la page ouvre dans le vide : on
+    # laisse faire pour VOIR la popup (bornées par `observe.MAX_POPUPS`). Tier
+    # batch seulement : en interactif, l'analyste subirait les fenêtres.
+    launch_kwargs["firefox_user_prefs"]["dom.disable_open_during_load"] = False
 
     try:
         # import DANS le try : s'il lève (camoufox absent/cassé), le `finally`
@@ -443,6 +540,7 @@ async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, 
     délègue l'assemblage du résultat à `build_result`."""
     import vision  # copié dans runner_recon/, sur le PYTHONPATH du conteneur
 
+    started = time.monotonic()
     capture = NetworkCapture()
     screenshots: list[tuple[int, str, bytes]] = []
     turnstile_solved = None   # tri-état : None = aucun challenge (défaut), True/False sinon
@@ -452,7 +550,8 @@ async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, 
 
     async with _camoufox_session() as ctx:
         page = await ctx.new_page()
-        capture.attach(page)
+        observer = PageObserver(capture)
+        observer.attach(page)
 
         await _goto_with_fallback(page, url, timeout_ms, capture.console)
 
@@ -469,13 +568,58 @@ async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, 
         except Exception as exc:
             capture.console.append({"level": "warning", "text": f"turnstile: {type(exc).__name__}"})
 
-        dom_html, title, final_url = await _capture_dom(page, url)
+        # UNE échéance pour tout ce qui suit : le broker tue le conteneur à 90 s,
+        # et le résultat avec. Une page lente est observée moins longtemps, pas
+        # perdue ; une page qui fait traîner une étape n'en paie pas une seconde.
+        def left(reserve: float = 0.0) -> float:
+            return max(1.0, started + _CAPTURE_BUDGET_S - reserve - time.monotonic())
+
+        low, high = capture_observe_seconds()
+        await observer.settle(min(low, left(_AFTER_OBSERVATION_S)), min(high, left(_AFTER_OBSERVATION_S)),
+                              expects_redirect=lambda: _announces_redirect(page))
+
+        dom_html, title, final_url = await _bounded_dom(
+            page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(_final_screenshots(page, observer, screenshots),
+                                   min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
+        observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
 
     return build_result(
         url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=capture.truncation(),
-        redirect_chain=capture.redirect_chain(),
+        redirect_chain=capture.redirect_chain(), observed=observed,
     )
+
+
+# Compte à rebours vers une autre page. `location` seul ne suffit pas (il est dans
+# la moitié des gestionnaires de clic) : il faut aussi une minuterie. Une
+# redirection cachée dans un script externe ou obfusqué échappe à ce test ; c'est
+# le minimum d'observation qui la rattrape.
+_META_REFRESH_RE = re.compile(r"http-equiv=[\"']?refresh", re.IGNORECASE)
+_TIMER_RE = re.compile(r"set(?:Timeout|Interval)\(")
+_LEAVES_RE = re.compile(r"location(?:\.href)?[ ]{0,8}=[^=]|location\.(?:replace|assign)\(")
+
+
+async def _announces_redirect(page: Any) -> bool:
+    """La page porte-t-elle une redirection qui n'a pas encore eu lieu ?"""
+    try:
+        html = await page.content()
+    except Exception:  # noqa: BLE001 - page en cours de navigation : elle bouge, justement
+        return True
+    return bool(_META_REFRESH_RE.search(html)
+                or (_TIMER_RE.search(html) and _LEAVES_RE.search(html)))
+
+
+async def _final_screenshots(page: Any, observer: PageObserver,
+                             screenshots: list[tuple[int, str, bytes]]) -> None:
+    """L'état APRÈS observation, s'il diffère de l'état initial (faux login affiché
+    par une redirection tardive), et les premières popups."""
+    for phase, target in [("final", page), *(("popup", p) for p in observer.popups[:2])]:
+        with contextlib.suppress(Exception):
+            png = await target.screenshot(full_page=False, timeout=_SCREENSHOT_TIMEOUT_S * 1000)
+            if all(png != known for _, _, known in screenshots):
+                screenshots.append((len(screenshots), phase, png))
 
 
 async def capture_scripted(
@@ -541,7 +685,8 @@ async def capture_scripted(
 
     async with _camoufox_session() as ctx:
         page = await ctx.new_page()
-        capture.attach(page)
+        observer = PageObserver(capture)
+        observer.attach(page)
 
         await _goto_with_fallback(page, url, timeout_ms, capture.console)
 
@@ -570,8 +715,14 @@ async def capture_scripted(
         # redirections de la cible.
         redirect_chain = capture.redirect_chain()
         journal = await run_steps(
-            page, validated_steps, screenshot_cb=screenshot_cb, deadline=deadline
+            page, validated_steps, screenshot_cb=screenshot_cb, deadline=deadline,
+            on_action=observer.note_action,
         )
+        # Ce que le DERNIER step a déclenché (envoi, téléchargement) arrive après
+        # lui. Court, et jamais au-delà du budget total des steps.
+        left = max(0.0, deadline - time.monotonic())
+        low, _high = capture_observe_seconds()
+        await observer.settle(min(left, low, 2.0), min(left, low, 5.0))
         if journal and journal[-1].get("error") == "timeout budget":
             # Note console (pas une exception) : le résultat partiel (journal +
             # screenshots déjà pris) est quand même émis ci-dessous — jamais de
@@ -590,35 +741,27 @@ async def capture_scripted(
         # (`_DOM_FINALIZE_TIMEOUT_S`) : sur dépassement, dom vide + warning
         # console, mais on continue jusqu'à `emit_wrapper` (résultat partiel
         # garanti, jamais de stdout vide).
-        try:
-            dom_html, title, final_url = await asyncio.wait_for(
-                _capture_dom(page, url), timeout=_DOM_FINALIZE_TIMEOUT_S
-            )
-        except asyncio.TimeoutError:
-            dom_html, title, final_url = b"", "", url
-            log.warning("url=%s scripted dom capture timed out after %ss", url, _DOM_FINALIZE_TIMEOUT_S)
-            capture.console.append({
-                "level": "warning",
-                "text": f"scripted dom capture: timeout après {_DOM_FINALIZE_TIMEOUT_S}s",
-            })
+        dom_html, title, final_url = await _bounded_dom(page, url, capture.console)
+        observed = await observer.finish(_FINISH_TIMEOUT_S)
 
     builder.set_dom(dom_html)
-    scan = _analyze(dom_html)
-    findings = scan.findings
+    scan = _scan_page(dom_html, observed.documents)
 
     return builder.build(
         job_id="",
         profile="capture",
         target=url,
         input_hash=url_input_hash(url),
-        verdict=compute_verdict(findings),
-        dom_info=_dom_info(dom_html, title, final_url, redirect_chain),
+        verdict=_verdict(dom_html, scan, observed),
+        dom_info=_dom_info(dom_html, title, final_url, redirect_chain, observed),
         stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
         static_findings=scan,
         network=capture.network,
         console=capture.console,
         dynamic_steps=journal_to_dynamic_steps(journal, capture_refs),
-        truncation=capture.truncation(),
+        truncation=_with_dropped(capture.truncation(), observed.dropped),
+        downloads=observed.downloads,
+        scripts=observed.scripts,
     )
 
 

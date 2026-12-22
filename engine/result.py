@@ -90,6 +90,10 @@ class StaticFinding(BaseModel):
     match: str
     line: int
     context: str
+    # Document d'où vient la détection : `None` = le document principal, sinon
+    # l'URL de l'iframe / de la popup, ou `shadow-dom`. Une détection ne se
+    # corrobore qu'avec celles du MÊME document (cf. engine.verdict).
+    source: Optional[str] = None
 
 
 class DynamicStep(BaseModel):
@@ -117,13 +121,44 @@ class DomainInfo(BaseModel):
     error: Optional[str] = None        # consultation ratée (timeout, TLD sans RDAP…)
 
 
+class Download(TruncatableEntry):
+    """Fichier que la page a remis au navigateur. JAMAIS conservé ni ouvert : le
+    runner en lit l'empreinte, la taille et la signature, puis le supprime. Pour
+    l'exploiter, chercher `sha256` dans une base de renseignement."""
+    url: str
+    filename: str = ""
+    sha256: Optional[str] = None
+    size: Optional[int] = None
+    kind: str = "unknown"          # d'après la SIGNATURE, pas l'extension (engine.downloads)
+    executable: bool = False       # s'exécute ou s'interprète si on l'ouvre
+    # `blob:`/`data:` : le fichier est FABRIQUÉ dans la page (HTML smuggling), il
+    # n'a donc jamais traversé le réseau sous sa forme finale.
+    smuggled: bool = False
+    # navigation = l'URL soumise EST le fichier ; page = la page l'a déclenché
+    # seule ; steps = pendant le script de l'analyste.
+    trigger: Literal["navigation", "page", "steps"] = "page"
+    error: Optional[str] = None
+
+
+class ScriptInfo(TruncatableEntry):
+    """Script externe chargé par la page. `rules` : motifs d'obfuscation présents
+    dans son code — un FAIT, pas une accusation. Mesuré sur des bibliothèques
+    courantes : jQuery, Angular, pdf.js et le pixel Meta en portent deux ou plus.
+    Ils n'entrent donc ni dans le verdict ni dans le triage."""
+    url: str
+    sha256: Optional[str] = None
+    size: Optional[int] = None
+    rules: list[str] = Field(default_factory=list)
+
+
 class DomInfo(TruncatableEntry):
     title: str = ""
     final_url: str = ""
     redirect_chain: list[str] = Field(default_factory=list)
-    forms: list[dict] = Field(default_factory=list)   # [{action, method}] — cf. static.extract_forms
+    forms: list[dict] = Field(default_factory=list)   # [{action, method[, source]}] — cf. static.extract_forms
     mailtos: list[str] = Field(default_factory=list)  # cibles mailto: — cf. static.extract_mailtos
     links: list[str] = Field(default_factory=list)
+    popups: list[str] = Field(default_factory=list)   # fenêtres ouvertes par la page
     domains: list[DomainInfo] = Field(default_factory=list)
 
 
@@ -215,6 +250,8 @@ class OcularResult(BaseModel):
     dom: DomInfo = Field(default_factory=DomInfo)
     static_findings: list[StaticFinding] = Field(default_factory=list)
     dynamic_steps: list[DynamicStep] = Field(default_factory=list)
+    downloads: list[Download] = Field(default_factory=list)
+    scripts: list[ScriptInfo] = Field(default_factory=list)
     stealth: Optional[StealthInfo] = None
     triage: Optional[Triage] = None
     artifacts: Artifacts = Field(default_factory=Artifacts)
@@ -326,6 +363,8 @@ FIELD_VOLUME: dict[str, Decl] = {
     "OcularResult.console":                 Decl(_S, "console_dropped"),
     "OcularResult.static_findings":         Decl(_S, "findings_dropped"),
     "OcularResult.dynamic_steps":           Decl(_K),   # journal d'actions de l'analyste
+    "OcularResult.downloads":               Decl(_S, "other_dropped"),   # ≤ MAX_DOWNLOADS (runner_recon.observe)
+    "OcularResult.scripts":                 Decl(_S, "other_dropped"),   # ≤ MAX_SCRIPTS (idem)
     # -- entrées
     "TruncatableEntry.truncated_fields":    Decl(_K),   # délester le marqueur effacerait la preuve de la coupe
     "Screenshot.phase":                     Decl(_F),
@@ -343,6 +382,15 @@ FIELD_VOLUME: dict[str, Decl] = {
     "StaticFinding.rule":                   Decl(_F),   # libellé du motif, table du dépôt
     "StaticFinding.match":                  Decl(_R),
     "StaticFinding.context":                Decl(_R),
+    "StaticFinding.source":                 Decl(_R),   # URL déjà réduite à 500 car. par l'appelant
+    "Download.url":                         Decl(_C, budget="url"),
+    "Download.filename":                    Decl(_C),
+    "Download.sha256":                      Decl(_F),
+    "Download.kind":                        Decl(_F),   # table de signatures du dépôt
+    "Download.error":                       Decl(_F),   # libellé du dépôt
+    "ScriptInfo.url":                       Decl(_C, budget="url"),
+    "ScriptInfo.sha256":                    Decl(_F),
+    "ScriptInfo.rules":                     Decl(_F),   # sous-ensemble de la table des motifs
     "DynamicStep.action":                   Decl(_F),   # nom de step du script de l'analyste
     "DynamicStep.screenshot_ref":           Decl(_F),
     "DynamicStep.triggered_requests":       Decl(_S, "other_dropped"),
@@ -354,6 +402,7 @@ FIELD_VOLUME: dict[str, Decl] = {
     "DomInfo.forms":                        Decl(_S, "other_dropped"),
     "DomInfo.mailtos":                      Decl(_S, "other_dropped"),
     "DomInfo.links":                        Decl(_S, "other_dropped"),
+    "DomInfo.popups":                       Decl(_S, "other_dropped"),
     "DomInfo.domains":                      Decl(_S, "other_dropped"),   # ≤ MAX_DOMAINS (engine.domain_intel)
     # Fiches RDAP : volume dicté par le REGISTRE, pas par la page — `domain` est
     # un nom validé (≤ 253 o.), les autres champs viennent de la réponse RDAP

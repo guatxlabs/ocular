@@ -1,0 +1,527 @@
+# SPDX-FileCopyrightText: 2026 GuatX
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Logique de runner_recon/observe.py sur un navigateur factice : bornes, durée
+d'observation, classement des fichiers. Le comportement réel est prouvé par
+tests/test_capture_exhaustive_integration.py."""
+import asyncio
+import hashlib
+
+import pytest
+
+import runner_recon.capture as cap
+import runner_recon.observe as observe
+from engine.downloads import identify, is_smuggled
+from engine.wrapper import NetworkCapture
+from ocular_settings import capture_observe_seconds
+from runner_recon.observe import PageObserver
+
+
+class _Page:
+    def __init__(self, url="https://page.test/"):
+        self.url = url
+        self.main_frame = object()
+        self.frames = []
+        self.closed = False
+        self._handlers = {}
+
+    def on(self, event, handler):
+        self._handlers.setdefault(event, []).append(handler)
+
+    def fire(self, event, arg):
+        for h in self._handlers.get(event, []):
+            h(arg)
+
+    async def close(self):
+        self.closed = True
+
+
+class _Request:
+    post_data = None
+    method = "GET"
+
+    def __init__(self, url, frame, resource_type="document", redirected_from=None):
+        self.url, self.frame, self.resource_type = url, frame, resource_type
+        self.redirected_from = redirected_from
+
+    def is_navigation_request(self):
+        return self.resource_type == "document"
+
+
+class _Download:
+    def __init__(self, tmp_path, url, name, data=b"PK\x03\x04", hang=False):
+        self.url, self.suggested_filename, self._hang = url, name, hang
+        self.file = tmp_path / hashlib.md5(url.encode()).hexdigest()
+        self.file.write_bytes(data)
+        self.cancelled = False
+
+    async def path(self):
+        if self._hang:
+            await asyncio.sleep(60)
+        return self.file
+
+    async def cancel(self):
+        self.cancelled = True
+
+
+class _Script:
+    status = 200
+
+    def __init__(self, url, body=b"eval(x)", fails=False):
+        self.url, self._body, self._fails = url, body, fails
+        self.request = _Request(url, None, "script")
+
+    async def body(self):
+        if self._fails:
+            raise RuntimeError("corps indisponible")
+        return self._body
+
+
+class _Frame:
+    reads = 0
+
+    def __init__(self, url, html):
+        self.url, self._html = url, html
+
+    async def content(self):
+        _Frame.reads += 1
+        if self._html is None:
+            await asyncio.sleep(60)
+        return self._html
+
+
+def _observer(displayed=True, clock=None):
+    """Observateur sur une page qui a (ou non) affiché un document."""
+    page = _Page("https://page.test/" if displayed else "about:blank")
+    page.main_frame = _Frame(page.url, "")
+    capture = NetworkCapture()
+    obs = PageObserver(capture, **({"clock": clock} if clock else {}))
+    obs.attach(page)
+    if displayed:
+        page.fire("framenavigated", page.main_frame)
+    return obs, page, capture
+
+
+def _commit(page, url):
+    page.main_frame.url = page.url = url
+    page.fire("framenavigated", page.main_frame)
+
+
+# --- téléchargements ----------------------------------------------------------
+
+@pytest.mark.parametrize("head,name,kind,executable", [
+    (b"MZ\x90", "facture.pdf", "pe", True),              # l'extension ment
+    (b"", "facture.pdf.js", "unknown", True),            # script sans signature
+    (b"", "facture.exe. ", "unknown", True),             # Windows ignore « . » et espace finaux
+    (b"PK\x03\x04", "archive.zip", "zip", False),
+    (b"PK\x03\x04", "macro.docm", "zip", True),
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "outil.msi", "ole", True),
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "ancien.doc", "ole", False),
+    (b"\0" * 0x8001 + b"CD001", "image.bin", "iso", True),
+    (b"  <!DOCTYPE HTML>", "page", "html", False),
+    (b"%PDF-1.7", "doc.pdf", "pdf", False),
+])
+def test_identify(head, name, kind, executable):
+    assert identify(head, name) == (kind, executable)
+
+
+def test_smuggled_urls():
+    assert is_smuggled("blob:https://x/1") and is_smuggled("DATA:application/x,a")
+    assert not is_smuggled("https://x/blob:") and not is_smuggled(None)
+
+
+@pytest.mark.asyncio
+async def test_download_is_hashed_then_deleted(tmp_path):
+    obs, page, _ = _observer()
+    dl = _Download(tmp_path, "https://page.test/a.zip", "a.zip", b"MZ" + b"x" * 100)
+    page.fire("download", dl)
+    (d,) = (await obs.finish(5)).downloads
+    assert d.sha256 == "sha256:" + hashlib.sha256(b"MZ" + b"x" * 100).hexdigest()
+    assert (d.size, d.kind, d.executable, d.trigger, d.error) == (102, "pe", True, "page", None)
+    assert not dl.file.exists()          # jamais conservé, même dans le conteneur
+
+
+@pytest.mark.asyncio
+async def test_unfinished_download_is_reported_and_cancelled(tmp_path, monkeypatch):
+    monkeypatch.setattr(observe, "_DOWNLOAD_TIMEOUT_S", 0.05)
+    obs, page, _ = _observer()
+    dl = _Download(tmp_path, "https://page.test/lent.exe", "lent.exe", hang=True)
+    page.fire("download", dl)
+    (d,) = (await obs.finish(5)).downloads
+    assert d.sha256 is None and "non terminé" in d.error and dl.cancelled
+    assert d.executable                   # l'extension suffit à alerter
+
+
+@pytest.mark.asyncio
+async def test_downloads_are_bounded_and_the_rest_is_counted(tmp_path):
+    obs, page, _ = _observer()
+    for i in range(observe.MAX_DOWNLOADS + 3):
+        page.fire("download", _Download(tmp_path, f"https://page.test/{i}", f"{i}.zip"))
+    seen = await obs.finish(5)
+    assert len(seen.downloads) == observe.MAX_DOWNLOADS and seen.dropped == 3
+
+
+@pytest.mark.asyncio
+async def test_harmless_files_cannot_hide_the_dangerous_one(tmp_path):
+    obs, page, _ = _observer()
+    page.fire("download", _Download(tmp_path, "https://page.test/w", "premier.exe", b"MZ"))
+    for i in range(observe.MAX_DOWNLOADS - 1):
+        page.fire("download", _Download(tmp_path, f"https://page.test/{i}", f"{i}.zip"))
+    page.fire("download", _Download(tmp_path, "https://page.test/x", "charge.exe", b"MZ"))
+    page.fire("download", _Download(tmp_path, "blob:https://page.test/y", "y.zip"))
+    seen = await obs.finish(5)
+    assert len(seen.downloads) == observe.MAX_DOWNLOADS and seen.dropped == 2
+    assert [d.filename for d in seen.downloads[-2:]] == ["charge.exe", "y.zip"]
+    assert seen.downloads[0].filename == "premier.exe"     # un fichier à risque ne cède pas sa place
+
+
+@pytest.mark.asyncio
+async def test_popup_address_is_bounded():
+    obs, page, _ = _observer()
+    page.fire("popup", _Page("https://popup.test/" + "a" * 100_000))
+    assert len((await obs.finish(5)).popups[0]) == observe._POPUP_URL_CHARS
+
+
+@pytest.mark.asyncio
+async def test_download_trigger(tmp_path):
+    now = [100.0]
+    obs, page, _ = _observer(displayed=False, clock=lambda: now[0])
+    popup = _Page("about:blank")
+
+    def fire(target, url):
+        target.fire("download", _Download(tmp_path, url, "a"))
+    _commit(page, "about:blank")                           # émis au lancement par le navigateur
+    fire(page, "https://page.test/1")                      # rien d'affiché : c'est l'URL soumise
+    fire(page, "blob:https://page.test/2")                 # un `blob:` ne peut venir que d'une page
+    page.fire("popup", popup)
+    fire(popup, "https://page.test/3")
+    _commit(page, "https://page.test/")
+    _commit(page, "about:blank")                           # la page tente de se faire oublier
+    fire(page, "https://page.test/4")
+    obs.note_action()
+    fire(page, "https://page.test/5")                      # réponse au clic de l'analyste
+    now[0] += observe._ACTION_WINDOW_S + 1
+    fire(page, "https://page.test/6")                      # minuterie de la page, pas un clic
+    seen = await obs.finish(5)
+    assert [d.trigger for d in seen.downloads] == ["navigation", "page", "page", "page", "steps", "page"]
+
+
+@pytest.mark.asyncio
+async def test_download_navigation_leaves_the_redirect_chain(tmp_path):
+    obs, page, capture = _observer(displayed=False)
+    first = _Request("https://court.test/", page.main_frame)
+    page.fire("request", first)
+    page.fire("request", _Request("https://page.test/", page.main_frame, redirected_from=first))
+    # la page déclenche un fichier servi derrière sa propre redirection, et son
+    # propre affichage n'est signalé qu'APRÈS (ordre des événements non garanti)
+    link = _Request("https://page.test/dl", page.main_frame)
+    page.fire("request", link)
+    _commit(page, "https://page.test/#ancre")
+    page.fire("request", _Request("https://cdn.test/f.zip", page.main_frame, redirected_from=link))
+    page.fire("download", _Download(tmp_path, "https://cdn.test/f.zip", "f.zip"))
+    assert capture.redirect_chain() == ["https://court.test/", "https://page.test/"]
+    await obs.finish(5)
+
+
+@pytest.mark.asyncio
+async def test_page_cannot_erase_a_hop_by_downloading_its_url(tmp_path):
+    obs, page, capture = _observer(displayed=False)
+    for url in ("https://depart.test/", "https://collecte.test/", "https://banque.test/"):
+        page.fire("request", _Request(url, page.main_frame))
+        _commit(page, url)
+    page.fire("download", _Download(tmp_path, "https://collecte.test/", "x"))
+    assert capture.redirect_chain() == ["https://depart.test/", "https://collecte.test/", "https://banque.test/"]
+    await obs.finish(5)
+
+
+@pytest.mark.asyncio
+async def test_submitted_url_redirecting_to_a_file_keeps_its_chain(tmp_path):
+    obs, page, capture = _observer(displayed=False)
+    first = _Request("https://court.test/", page.main_frame)
+    page.fire("request", first)
+    page.fire("request", _Request("https://cdn.test/f.exe", page.main_frame, redirected_from=first))
+    page.fire("download", _Download(tmp_path, "https://cdn.test/f.exe", "f.exe"))
+    assert capture.redirect_chain() == ["https://court.test/", "https://cdn.test/f.exe"]
+    await obs.finish(5)
+
+
+@pytest.mark.asyncio
+async def test_slowness_does_not_buy_an_empty_result(tmp_path):
+    """Un téléchargement et un script qui ne finissent jamais, et cent iframes
+    muettes : le délai est tenu, et ce qui a été VU est rendu."""
+    obs, page, _ = _observer()
+    page.frames = [page.main_frame, _Frame("https://ok.test/", "<form>"),
+                   *(_Frame(f"https://muet.test/{i}", None) for i in range(100))]
+    page.fire("download", _Download(tmp_path, "https://page.test/lent.exe", "lent.exe", hang=True))
+    hung = _Script("https://a.test/lent.js")
+
+    async def never():
+        await asyncio.sleep(60)
+    hung.body = never
+    page.fire("response", hung)
+    _Frame.reads = 0
+    observe_timeout, observe._FRAME_TIMEOUT_S = observe._FRAME_TIMEOUT_S, 0.05
+    try:
+        seen = await asyncio.wait_for(obs.finish(0.3), 2)
+    finally:
+        observe._FRAME_TIMEOUT_S = observe_timeout
+    (d,), (s,) = seen.downloads, seen.scripts
+    assert d.executable and d.trigger == "page" and d.error == "lecture interrompue"
+    assert s.url == "https://a.test/lent.js" and s.sha256 is None
+    assert seen.documents == [("https://ok.test/", "<form>")]
+    assert _Frame.reads == observe.MAX_FRAMES       # borne sur les ESSAIS, pas les succès
+    # 101 iframes : 1 lue, 19 muettes, 81 hors borne ; plus le fichier et le script.
+    assert seen.dropped == 19 + 81 + 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers,read", [
+    ({}, True), ({"content-length": "9000000"}, False), ({"content-length": "3000000"}, True),
+    ({"content-length": "3000000", "content-encoding": "br"}, False), ({"content-length": "x"}, True),
+])
+async def test_oversized_scripts_are_not_loaded(headers, read):
+    obs, page, _ = _observer()
+    script = _Script("https://a.test/gros.js")
+    script.headers = headers
+    page.fire("response", script)
+    seen = await obs.finish(5)
+    assert (seen.scripts[0].sha256 is not None) is read and seen.dropped == (0 if read else 1)
+
+
+@pytest.mark.asyncio
+async def test_script_bodies_share_a_total_budget(monkeypatch):
+    monkeypatch.setattr(observe, "_MAX_SCRIPTS_TOTAL_BYTES", 10)
+    monkeypatch.setattr(observe, "_PARALLEL_BODIES", 1)
+    obs, page, _ = _observer()
+    for i in range(4):
+        page.fire("response", _Script(f"https://a.test/{i}.js"))       # 7 octets chacun
+    seen = await obs.finish(5)
+    assert [s.size for s in seen.scripts] == [7, 7, None, None] and seen.dropped == 2
+
+
+def test_submitted_url_always_stays_first_in_the_chain():
+    # Une page qui se télécharge elle-même (même URL) ne doit pas effacer le départ.
+    _, page, capture = _observer()
+    page.fire("request", _Request("https://page.test/", page.main_frame))
+    page.fire("request", _Request("https://suite.test/", page.main_frame))
+    capture.forget_download_navigation("https://page.test/")
+    assert capture.redirect_chain() == ["https://page.test/", "https://suite.test/"]
+
+
+# --- popups, scripts, documents -------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_popups_are_bounded_watched_and_outside_the_chain():
+    obs, page, capture = _observer()
+    popups = [_Page(f"https://popup{i}.test/") for i in range(observe.MAX_POPUPS + 2)]
+    for p in popups:
+        page.fire("popup", p)
+    popups[0].fire("request", _Request("https://popup0.test/", popups[0].main_frame))
+    seen = await obs.finish(5)
+    await asyncio.sleep(0)               # laisse les fermetures s'exécuter
+    assert seen.popups == [p.url for p in popups[:observe.MAX_POPUPS]] and seen.dropped == 2
+    assert [p.closed for p in popups] == [False] * observe.MAX_POPUPS + [True] * 2
+    assert [n["url"] for n in capture.network] == ["https://popup0.test/"]
+    assert capture.navigations == []
+
+
+@pytest.mark.asyncio
+async def test_scripts_are_bounded_and_a_failed_read_is_kept(monkeypatch):
+    monkeypatch.setattr(observe, "MAX_SCRIPTS", 2)
+    obs, page, _ = _observer()
+    page.fire("response", _Script("https://a.test/1.js"))
+    page.fire("response", _Script("https://a.test/1.js"))      # déjà lu
+    page.fire("response", _Script("https://a.test/2.js", fails=True))
+    page.fire("response", _Script("https://a.test/3.js"))
+    seen = await obs.finish(5)
+    assert [(s.url[-4:], s.rules, s.size) for s in seen.scripts] == [
+        ("1.js", ["Dynamic code evaluation"], 7), ("2.js", [], None)]
+    assert seen.dropped == 2                               # le 2e non lu, le 3e hors borne
+
+
+@pytest.mark.asyncio
+async def test_empty_frames_cannot_hide_a_popup_or_a_real_frame():
+    obs, page, _ = _observer()
+    popup = _Page("https://popup.test/")
+    popup.main_frame = _Frame("https://popup.test/", "<form id=popup>")
+    popup.frames = [popup.main_frame]
+    page.fire("popup", popup)
+    page.frames = [page.main_frame, *(_Frame("about:blank", " ") for _ in range(50)),
+                   _Frame("https://cadre.test/", "<form id=cadre>")]
+    seen = await obs.finish(5)
+    assert seen.documents == [("https://popup.test/", "<form id=popup>"), ("https://cadre.test/", "<form id=cadre>")]
+    assert seen.dropped == 51 - observe.MAX_FRAMES
+
+
+@pytest.mark.asyncio
+async def test_documents_share_a_total_budget(monkeypatch):
+    monkeypatch.setattr(observe, "_MAX_DOCUMENTS_TOTAL_CHARS", 20)
+    obs, page, _ = _observer()
+    page.frames = [_Frame(f"https://c{i}.test/", "x" * 8) for i in range(4)]
+    seen = await obs.finish(5)
+    assert len(seen.documents) == 2 and seen.dropped == 2
+
+
+@pytest.mark.asyncio
+async def test_whole_capture_holds_one_deadline(monkeypatch):
+    """Page qui retient tout ce qu'elle peut : DOM, écrans, téléchargement. La
+    capture rend quand même son résultat, avant que le broker ne la tue."""
+    import sys
+    import time
+    import types
+    monkeypatch.setattr(cap, "_CAPTURE_BUDGET_S", 1.5)
+    monkeypatch.setattr(cap, "_AFTER_OBSERVATION_S", 1.0)
+    monkeypatch.setitem(sys.modules, "vision", types.ModuleType("vision"))
+
+    class Page(_Page):
+        shots = 0
+
+        async def goto(self, url, **k):
+            self.fire("framenavigated", self.main_frame)
+
+        async def screenshot(self, **k):
+            Page.shots += 1
+            if Page.shots > 1:
+                await asyncio.sleep(60)
+            return b"png"
+
+        async def evaluate(self, js):
+            return False
+
+        async def content(self):
+            await asyncio.sleep(60)
+    page = Page()
+
+    class Ctx:
+        async def new_page(self):
+            return page
+
+    @cap.contextlib.asynccontextmanager
+    async def session():
+        yield Ctx()
+    monkeypatch.setattr(cap, "_camoufox_session", session)
+    monkeypatch.setattr(cap, "_CF_INDICATOR_POLL_ATTEMPTS", 0)
+    t0 = time.monotonic()
+    result, _ = await asyncio.wait_for(cap.capture_url("https://x.test/"), 8)
+    assert time.monotonic() - t0 < 6 and result.verdict == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_withholds_its_answer_does_not_stop_the_clock():
+    obs, _, _ = _observer()
+
+    async def never():
+        await asyncio.sleep(60)
+    await asyncio.wait_for(obs.settle(0, 0.3, expects_redirect=never), 2)
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_withholds_its_dom_is_reported_not_awaited(monkeypatch):
+    monkeypatch.setattr(cap, "_DOM_FINALIZE_TIMEOUT_S", 0.05)
+
+    class Page:
+        async def content(self):
+            await asyncio.sleep(60)
+    console = []
+    dom = await asyncio.wait_for(cap._bounded_dom(Page(), "https://x.test/", console), 2)
+    assert dom == (b"", "", "https://x.test/") and "timeout" in console[0]["text"]
+
+
+# --- durée d'observation --------------------------------------------------------
+
+class _Clock:
+    """Horloge avancée par `asyncio.sleep` : la durée se teste sans l'attendre."""
+
+    def __init__(self, monkeypatch, events=()):
+        self.now, self.events = 0.0, list(events)
+
+        async def sleep(seconds):
+            self.now += seconds or 0.01
+            while self.events and self.events[0][0] <= self.now:
+                self.events.pop(0)[1]()
+        monkeypatch.setattr(observe.asyncio, "sleep", sleep)
+
+    def __call__(self):
+        return self.now
+
+
+async def _settle(monkeypatch, events=lambda page: [], expects=None):
+    page, clock = _Page(), _Clock(monkeypatch)
+    obs = PageObserver(NetworkCapture(), clock=clock)
+    obs.attach(page)
+    clock.events = events(page)
+
+    async def announced():
+        return bool(expects)
+    await obs.settle(8, 15, expects_redirect=announced)
+    return clock.now
+
+
+@pytest.mark.asyncio
+async def test_quiet_page_is_observed_for_the_minimum(monkeypatch):
+    assert 8 <= await _settle(monkeypatch) < 8.5
+
+
+@pytest.mark.asyncio
+async def test_active_page_is_observed_until_it_calms_down(monkeypatch):
+    def events(page):
+        return [(t, lambda: page.fire("request", _Request("https://x/", None, "fetch"))) for t in (7.5, 8.5, 9.5)]
+    assert 11 <= await _settle(monkeypatch, events) < 11.5
+
+
+@pytest.mark.asyncio
+async def test_page_that_never_calms_down_stops_at_the_maximum(monkeypatch):
+    def events(page):
+        return [(t, lambda: page.fire("request", _Request("https://x/", None, "fetch"))) for t in range(1, 60)]
+    assert 15 <= await _settle(monkeypatch, events) < 15.5
+
+
+@pytest.mark.asyncio
+async def test_announced_redirect_is_awaited_then_followed(monkeypatch):
+    assert 15 <= await _settle(monkeypatch, expects=True) < 15.5      # annoncée, jamais venue
+
+    def events(page):
+        return [(11, lambda: page.fire("request", _Request("https://faux.test/", page.main_frame)))]
+    assert 12.5 <= await _settle(monkeypatch, events, expects=True) < 13
+
+
+@pytest.mark.parametrize("html,expected", [
+    ('<meta http-equiv="refresh" content="9;url=/x">', True),
+    ("<script>setTimeout(() => { location.href = '/x' }, 9000)</script>", True),
+    ("<script>setInterval(function(){ window.location.replace(u) }, 1)</script>", True),
+    ("<script>b.onclick = () => { location.href = '/x' }</script>", False),
+    ("<script>setTimeout(track, 100); if (location == u) {}</script>", False),
+])
+@pytest.mark.asyncio
+async def test_announces_redirect(html, expected):
+    class Page:
+        async def content(self):
+            return html
+    assert await cap._announces_redirect(Page()) is expected
+
+
+def test_observation_settings_are_bounded(monkeypatch):
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "20")
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_MAX_S", "5")
+    assert capture_observe_seconds() == (20.0, 20.0)       # jamais max < min
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_MAX_S", "600")
+    assert capture_observe_seconds()[1] == 40.0            # le broker tue à 90 s
+    monkeypatch.delenv("OCULAR_CAPTURE_OBSERVE_S")
+    monkeypatch.delenv("OCULAR_CAPTURE_OBSERVE_MAX_S")
+    assert capture_observe_seconds() == (8.0, 15.0)
+
+
+# --- navigation ------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["Page.goto: Download is starting", "NS_BINDING_ABORTED",
+                                     "interrupted by another navigation"])
+async def test_leaving_the_page_is_neither_an_error_nor_retried_in_http(message):
+    calls = []
+
+    class Page:
+        async def goto(self, url, **k):
+            calls.append(url)
+            raise RuntimeError(message)
+    console = []
+    await cap._goto_with_fallback(Page(), "https://x.test/f.exe", 1000, console)
+    assert calls == ["https://x.test/f.exe"] and console == []

@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 GuatX
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// detail_downloads_test.mjs — la VRAIE vue détail affiche ce que la page a fait :
+// fichiers remis, popups, scripts externes, formulaires hors du document principal.
+import assert from 'node:assert';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { installDom, reply, until } from './dom_shim.mjs';
+
+const UI = pathToFileURL(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'ui') + path.sep,
+).href;
+
+const RESULT = {
+  schema_version: '1.0', job_id: 'j1', profile: 'capture', target: 'https://cible.test/',
+  timestamp: '2026-12-22T10:00:00Z', verdict: 'suspicious',
+  screenshots: [], network: [], console: [], dynamic_steps: [], artifacts: {}, truncation: {},
+  static_findings: [{
+    rule: 'Password input field', severity: 'medium', match: '<input>', line: 3, context: '',
+    source: 'https://cadre.test/',
+  }],
+  downloads: [
+    { url: 'blob:x', filename: 'facture<img src=x>.exe', sha256: 'sha256:' + 'ab'.repeat(32), size: 5000,
+      kind: 'pe', executable: true, smuggled: true, trigger: 'page', truncated_fields: [] },
+    { url: 'https://cible.test/lent.zip', filename: 'lent.zip', sha256: null, size: null, kind: 'unknown',
+      executable: false, smuggled: false, trigger: 'steps', error: 'non terminé après 15 s', truncated_fields: [] },
+  ],
+  scripts: [{ url: 'https://cdn.test/a.js', sha256: 'sha256:' + 'cd'.repeat(32), size: 10,
+    rules: ['Dynamic code evaluation'], truncated_fields: [] }],
+  dom: {
+    title: 't', final_url: 'https://cible.test/', redirect_chain: [], mailtos: [], links: [],
+    popups: ['https://popup.test/'],
+    forms: [{ action: 'https://collecte.test/p', method: 'POST', source: 'shadow-dom' }],
+    truncated_fields: [],
+  },
+};
+
+const { appNode, screen } = installDom({
+  hash: '#/job/j1',
+  routes: (url) => {
+    if (url === '/auth/whoami') return reply({ identity: 'a', method: 'token', groups: [] });
+    if (url === '/jobs/j1') return reply(RESULT);
+    return undefined;
+  },
+});
+
+await import(UI + 'core.js');
+await until('résultat affiché', () => /URL finale/.test(screen()));
+const shown = screen();
+
+assert.match(shown, /Téléchargements/);
+assert.ok(shown.includes('facture<img src=x>.exe'), 'nom de fichier hostile : affiché en TEXTE');
+assert.equal(appNode.querySelectorAll('img').length, 0, 'nom de fichier interprété comme du HTML');
+assert.match(shown, /pe · 4\.9 Kio · sha256:abab/);
+assert.match(shown, /exécutable/);
+assert.match(shown, /fabriqué dans la page/);
+assert.match(shown, /sans clic/);
+assert.match(shown, /taille inconnue · non terminé après 15 s/, 'un échec de lecture doit se voir');
+assert.match(shown, /pendant le script/);
+assert.match(shown, /https:\/\/popup\.test\//);
+assert.match(shown, /Scripts externes/);
+assert.match(shown, /cdcdcdcdcdcd/);
+assert.match(shown, /shadow DOM/);
+assert.match(shown, /↪ L3/, 'une détection hors du document principal doit le dire');
+
+console.log('detail_downloads_test OK');
+process.exit(0);

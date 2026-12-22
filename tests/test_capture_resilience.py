@@ -25,5 +25,6 @@ def test_main_emits_valid_wrapper_on_driver_failure(monkeypatch, capsys):
     d = json.loads(out)  # doit être un wrapper JSON valide malgré l'échec
     assert d["result"]["profile"] == "capture"
     assert d["result"]["target"] == "https://example.com"
-    assert d["result"]["verdict"] == "benign"
+    # rien n'a été analysé : « benign » serait un mensonge, et un moyen d'évasion
+    assert d["result"]["verdict"] == "unknown"
     assert any("capture failed" in c["text"] for c in d["result"]["console"])

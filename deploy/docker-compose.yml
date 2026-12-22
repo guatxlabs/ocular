@@ -172,6 +172,14 @@ services:
       # ajuste-le à la taille d'écran cible (défaut 1920x1080). Le broker le
       # transmet au conteneur de session (validé par regex).
       OCULAR_SESSION_SCREEN: "${OCULAR_SESSION_SCREEN:-1920x1080}"
+      # Durée d'observation d'une page après son chargement, en secondes : le
+      # minimum vaut pour toute page, le maximum pour celle qui reste active ou
+      # annonce une redirection. Le broker transmet ces deux valeurs au runner.
+      OCULAR_CAPTURE_OBSERVE_S: "${OCULAR_CAPTURE_OBSERVE_S:-8}"
+      OCULAR_CAPTURE_OBSERVE_MAX_S: "${OCULAR_CAPTURE_OBSERVE_MAX_S:-15}"
+      # Consultation RDAP (âge et titulaire des domaines). "0" coupe ce flux
+      # sortant du broker, cf. docs/DEPLOY-SECURITY.md §1.
+      OCULAR_DOMAIN_INTEL: "${OCULAR_DOMAIN_INTEL:-1}"
       # Conteneur web que le broker attache/détache aux réseaux per-session.
       OCULAR_WEB_CONTAINER: "${OCULAR_WEB_CONTAINER:-ocular-web}"
     # --- Durcissement du tier qui détient le socket Docker ---------------------

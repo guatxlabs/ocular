@@ -311,6 +311,20 @@ def egress_guard_enabled() -> bool:
     )
 
 
+def capture_observe_seconds() -> tuple[float, float]:
+    """`(minimum, maximum)` d'observation d'une page après son chargement.
+
+    Une page hostile n'agit pas au chargement : elle attend. Le minimum
+    (`OCULAR_CAPTURE_OBSERVE_S`, défaut 8) s'applique à TOUTE page, même
+    silencieuse ; le maximum (`OCULAR_CAPTURE_OBSERVE_MAX_S`, défaut 15) borne
+    celle qui reste active ou qui annonce une redirection. Le maximum est
+    plafonné à 40 s : au-delà, le broker tuerait le conteneur (90 s, chargement
+    compris) et tout le résultat serait perdu."""
+    low = _env_float("OCULAR_CAPTURE_OBSERVE_S", 8.0, minimum=0.0, maximum=40.0)
+    high = _env_float("OCULAR_CAPTURE_OBSERVE_MAX_S", 15.0, minimum=0.0, maximum=40.0)
+    return low, max(low, high)
+
+
 def domain_intel_enabled() -> bool:
     """Consultation RDAP (âge + titulaire) des domaines de la chaîne de
     redirection, faite par le BROKER après la capture. ON par défaut ; le

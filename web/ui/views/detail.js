@@ -16,7 +16,7 @@ import {
   buildFilterBar, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
   networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice,
-  truncationMarks,
+  truncationMarks, downloadRow, scriptRow,
 } from '../filter.js';
 import { triageBadgeText, triageDiverges, triageSignalRows, TRIAGE_BAND_LABEL } from '../triage.js';
 
@@ -191,6 +191,10 @@ function mount(app, id, src) {
     // ---- détections statiques groupées par sévérité ----
     frag.appendChild(buildFindings(findings));
 
+    // ---- fichiers remis par la page : ce qu'elle a FAIT, avant ce qu'elle contient ----
+    const downloads = buildDownloads(r.downloads);
+    if (downloads) frag.appendChild(downloads);
+
     // ---- formulaires + mailto (exfiltration) : AVANT le réseau, car c'est le
     // signal le plus direct (où atterrit la saisie) — priorité sur les URLs.
     const exfil = buildExfil(r.dom || {});
@@ -198,6 +202,10 @@ function mount(app, id, src) {
 
     // ---- réseau (URLs) ----
     frag.appendChild(buildNetwork(r.network || []));
+
+    // ---- scripts externes ----
+    const scripts = buildScripts(r.scripts);
+    if (scripts) frag.appendChild(scripts);
 
     // ---- console ----
     frag.appendChild(buildConsole(r.console || []));
@@ -373,6 +381,7 @@ function mount(app, id, src) {
   const PHASE_LABEL = {
     initial: 'Capture initiale',
     'post-turnstile': 'Après Turnstile',
+    popup: 'Fenêtre ouverte',
     post_turnstile: 'Après Turnstile',
     final: 'Capture finale',
   };
@@ -500,7 +509,9 @@ function mount(app, id, src) {
             el('div.frule', {}, f.rule || ''),
             el('div.fmatch', { title: f.match || '' }, f.match || ''),
           ]),
-          el('span.fline', {}, 'L' + (f.line != null ? f.line : '?')),
+          // `source` : détection dans une iframe, une popup ou un shadow DOM.
+          el('span.fline', { title: f.source || '' },
+            (f.source ? '↪ ' : '') + 'L' + (f.line != null ? f.line : '?')),
         ]));
       });
       wrap.appendChild(group);
@@ -553,6 +564,32 @@ function mount(app, id, src) {
 
     sec.appendChild(card);
     return sec;
+  }
+
+  // Fichiers téléchargés. Ocular n'en garde que l'empreinte : aucun lien de
+  // téléchargement ici, à dessein. `null` si la page n'en a remis aucun.
+  function buildDownloads(raw) {
+    const items = Array.isArray(raw) ? raw : [];
+    if (!items.length) return null;
+    return el('div.detsec', {}, [
+      el('h3', {}, ['Téléchargements ', el('span.cnt', {}, String(items.length))]),
+      el('div.card', {}, [el('div.exfil-list', {}, items.map((d) => downloadRow(el, d)))]),
+    ]);
+  }
+
+  function buildScripts(raw) {
+    const items = Array.isArray(raw) ? raw : [];
+    if (!items.length) return null;
+    const table = el('table.qtable', {}, [
+      el('thead', {}, [el('tr', {}, [
+        el('th', {}, 'sha256'), el('th', {}, 'taille'), el('th', {}, 'url'), el('th', {}, 'motifs'),
+      ])]),
+      el('tbody', {}, items.map((s) => scriptRow(el, s))),
+    ]);
+    return el('div.detsec', {}, [
+      el('h3', {}, ['Scripts externes ', el('span.cnt', {}, String(items.length))]),
+      el('div.card', {}, [el('div.plscroll', {}, [table])]),
+    ]);
   }
 
   function buildConsole(consRaw) {
@@ -649,9 +686,12 @@ function mount(app, id, src) {
     addRow('Chaîne de redirection',
       (dom.redirect_chain && dom.redirect_chain.length) ? dom.redirect_chain.join(' → ') : '—',
       'redirect_chain');
+    if (Array.isArray(dom.popups) && dom.popups.length) {
+      addRow('Fenêtres ouvertes', el('div', {}, dom.popups.map((u) => el('div', {}, String(u)))), 'popups');
+    }
     const domains = Array.isArray(dom.domains) ? dom.domains : [];
     if (domains.length) {
-      addRow('Domaines de la chaîne', el('div', {}, domains.map((d) => el('div', {}, domainLine(d)))), 'domains');
+      addRow('Domaines', el('div', {}, domains.map((d) => el('div', {}, domainLine(d)))), 'domains');
     }
     const restMark = marks.rest(el);
     if (restMark) addRow('Champs coupés', restMark);

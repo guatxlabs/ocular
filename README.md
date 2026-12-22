@@ -64,6 +64,21 @@ capture live (profil `capture` : Camoufox anti-detect + Xvfb, résolution auto d
 Cloudflare via vision) dans le conteneur durci — `--cap-drop ALL`, seccomp dédié, `--read-only`,
 utilisateur non-root — et affiche le résultat JSON (verdict statique calculé sur le DOM capturé).
 
+**Ce que la capture relève.** La page est observée au moins 8 s après son chargement, jusqu'à 15 s
+si elle reste active ou annonce une redirection (`OCULAR_CAPTURE_OBSERVE_S`,
+`OCULAR_CAPTURE_OBSERVE_MAX_S`) : une page hostile n'agit pas au chargement, elle attend.
+
+| relevé | détail |
+|---|---|
+| redirections | HTTP, `location`, `meta refresh`, y compris tardives, avec âge et titulaire des domaines |
+| téléchargements | nom, empreinte sha256, taille, type d'après la **signature**, déclenché avec ou sans clic, fabriqué dans la page (HTML smuggling) ou non. Le fichier n'est **jamais conservé** |
+| formulaires | document principal, iframes, popups et shadow DOM ouverts, avec leur origine |
+| scripts externes | URL, empreinte, taille, motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
+| écran | à l'arrivée, puis après observation si l'image a changé, et les deux premières popups |
+
+Si aucun document n'a pu être lu (navigateur mort, connexion refusée, URL qui livre directement un
+fichier), le verdict est `unknown`, jamais `benign` : rien n'a été jugé.
+
 **Auto-résolution Turnstile.** Repose sur un rendu headed réel dans le Xvfb du conteneur
 (`runner_recon/vision.py` + `xdotool`) : template matching sur le screenshot pour localiser la
 case, puis clic **OS** (X11 réel, pas `page.mouse`) pour franchir la vérification `isTrusted`

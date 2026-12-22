@@ -115,6 +115,13 @@
           "title": "Links",
           "type": "array"
         },
+        "popups": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Popups",
+          "type": "array"
+        },
         "domains": {
           "items": {
             "$ref": "#/$defs/DomainInfo"
@@ -198,6 +205,93 @@
         "domain"
       ],
       "title": "DomainInfo",
+      "type": "object"
+    },
+    "Download": {
+      "description": "Fichier que la page a remis au navigateur. JAMAIS conservé ni ouvert : le\nrunner en lit l'empreinte, la taille et la signature, puis le supprime. Pour\nl'exploiter, chercher `sha256` dans une base de renseignement.",
+      "properties": {
+        "truncated_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Truncated Fields",
+          "type": "array"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "filename": {
+          "default": "",
+          "title": "Filename",
+          "type": "string"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "kind": {
+          "default": "unknown",
+          "title": "Kind",
+          "type": "string"
+        },
+        "executable": {
+          "default": false,
+          "title": "Executable",
+          "type": "boolean"
+        },
+        "smuggled": {
+          "default": false,
+          "title": "Smuggled",
+          "type": "boolean"
+        },
+        "trigger": {
+          "default": "page",
+          "enum": [
+            "navigation",
+            "page",
+            "steps"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "Download",
       "type": "object"
     },
     "DynamicStep": {
@@ -375,6 +469,58 @@
       "title": "Screenshot",
       "type": "object"
     },
+    "ScriptInfo": {
+      "description": "Script externe chargé par la page. `rules` : motifs d'obfuscation présents\ndans son code — un FAIT, pas une accusation. Mesuré sur des bibliothèques\ncourantes : jQuery, Angular, pdf.js et le pixel Meta en portent deux ou plus.\nIls n'entrent donc ni dans le verdict ni dans le triage.",
+      "properties": {
+        "truncated_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Truncated Fields",
+          "type": "array"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "rules": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "ScriptInfo",
+      "type": "object"
+    },
     "StaticFinding": {
       "properties": {
         "rule": {
@@ -402,6 +548,18 @@
         "context": {
           "title": "Context",
           "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
         }
       },
       "required": [
@@ -676,6 +834,20 @@
         "$ref": "#/$defs/DynamicStep"
       },
       "title": "Dynamic Steps",
+      "type": "array"
+    },
+    "downloads": {
+      "items": {
+        "$ref": "#/$defs/Download"
+      },
+      "title": "Downloads",
+      "type": "array"
+    },
+    "scripts": {
+      "items": {
+        "$ref": "#/$defs/ScriptInfo"
+      },
+      "title": "Scripts",
       "type": "array"
     },
     "stealth": {

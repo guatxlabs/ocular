@@ -359,3 +359,16 @@ async def test_capture_fullpage_passes_flag_to_cb():
 
 async def _noop():
     return None
+
+
+@pytest.mark.asyncio
+async def test_on_action_fires_only_for_steps_that_act_on_the_page(monkeypatch):
+    import runner_recon.steps_exec as steps_exec
+
+    async def nothing(*a, **k):
+        pass
+    monkeypatch.setattr(steps_exec, "_apply", nothing)
+    fired = []
+    steps = [{"wait": 1}, {"click": "#a"}, {"capture": "x"}, {"press": "Enter"}, {"scroll": "bottom"}]
+    await steps_exec.run_steps(None, steps, screenshot_cb=None, on_action=lambda: fired.append(1))
+    assert len(fired) == 2

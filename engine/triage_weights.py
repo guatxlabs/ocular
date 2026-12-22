@@ -6,7 +6,7 @@ réglage des poids/seuils : éditable à la main, versionné en Git. Un jeu cali
 OCULAR_TRIAGE_WEIGHTS. Poids calés sur la logique de engine/verdict.py."""
 
 BUILTIN = {
-    "version": "builtin-2",  # builtin-2 : + signaux de domaines (RDAP)
+    "version": "builtin-3",  # builtin-2 : + domaines (RDAP) ; builtin-3 : + téléchargements
     "base": 5,
     "bands": {"medium": 40, "high": 70},  # score < medium -> low ; >= high -> high
     "signals": {
@@ -35,6 +35,13 @@ BUILTIN = {
         "young_domain":          (30.0, "Domaine récent"),
         "registrant_mismatch":   (10.0, "Titulaires différents dans la chaîne"),
         "cross_domain_redirect": (4.0,  "Redirection inter-domaines"),
+        # Téléchargements (runner_recon/observe.py). 35 et 40 : un exécutable
+        # livré par l'URL soumise (5+35 = 40), ou un fichier fabriqué dans la
+        # page, suffit à lui seul à atteindre `medium` — à regarder, sans
+        # conclure : un éditeur légitime sert aussi des installateurs.
+        "executable_download":   (35.0, "Exécutable téléchargé"),
+        "html_smuggling":        (40.0, "Fichier fabriqué dans la page (HTML smuggling)"),
+        "auto_download":         (15.0, "Téléchargement déclenché sans clic"),
     },
 }
 

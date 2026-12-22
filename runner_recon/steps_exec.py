@@ -65,7 +65,12 @@ async def _apply(page, step, screenshot_cb):
         raise ValueError(f"verbe non exécutable: {verb}")
 
 
-async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None):
+# Gestes auxquels un téléchargement peut RÉPONDRE. Ni `goto` ni `fill` : une page
+# qui livre un fichier dès son ouverture, ou pendant une saisie, agit seule.
+ACTION_VERBS = frozenset({"click", "press"})
+
+
+async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None, on_action=None):
     """Exécute `steps` (déjà validés par engine.steps) sur `page`.
 
     Retourne le journal `[{index, verb, ok, ms, step, error?}]` — `step` est
@@ -83,6 +88,8 @@ async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None
     temps restant, pour qu'un step qui pend (ex. `click` sur un sélecteur
     absent, actionabilité Playwright ~30s) soit coupé net sans jamais dépasser
     le budget — journalisé de la même façon.
+
+    `on_action` (optionnel) : appelé avant chaque step de `ACTION_VERBS`.
     """
     journal = []
     for i, step in enumerate(steps):
@@ -98,6 +105,8 @@ async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None
             })
             break
         t0 = time.monotonic()
+        if on_action is not None and verb in ACTION_VERBS:
+            on_action()
         try:
             if deadline is not None:
                 remaining = max(deadline - t0, 0.0)

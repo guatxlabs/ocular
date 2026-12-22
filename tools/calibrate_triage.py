@@ -17,7 +17,7 @@ from typing import Optional
 import numpy as np
 
 import saved_store
-from engine.result import DomInfo, StaticFinding
+from engine.result import DomInfo, Download, StaticFinding
 from engine.triage import extract_signals
 from engine.triage_weights import BUILTIN
 
@@ -29,7 +29,8 @@ _FEATURE_KEYS = [k for k in BUILTIN["signals"]]  # ordre stable
 def _signal_vector(result: dict) -> list[int]:
     findings = [StaticFinding(**f) for f in result.get("static_findings", [])]
     dom = DomInfo(**(result.get("dom") or {}))
-    sig = extract_signals(findings, result.get("network", []), result.get("console", []), dom)
+    downloads = [Download(**d) for d in result.get("downloads", [])]
+    sig = extract_signals(findings, result.get("network", []), result.get("console", []), dom, downloads)
     return [1 if sig[k][0] else 0 for k in _FEATURE_KEYS]
 
 

@@ -50,7 +50,7 @@ _MAX_BODY_BYTES = 1024 * 1024
 # Une chaîne bornée à 20 sauts (engine.wrapper) peut toucher autant de
 # domaines ; au-delà de quelques-uns, la page est déjà bruyante et chaque
 # consultation coûte une requête à un registre tiers.
-MAX_DOMAINS = 5
+MAX_DOMAINS = 8
 
 # Suffixes publics à DEUX niveaux les plus courants. Heuristique assumée (pas
 # la Public Suffix List complète, ~10k entrées) : un suffixe absent d'ici fait
@@ -70,8 +70,12 @@ _REDACTED_RE = re.compile(r"redact|privacy|not disclosed|withheld|non publi|masq
 
 def registrable_domain(url_or_host: str) -> Optional[str]:
     """`https://a.b.exemple.co.uk/x` -> `exemple.co.uk`. `None` pour une IP,
-    un hôte sans point ou un nom invalide (rien à demander à un registre)."""
-    host = urlsplit(url_or_host).hostname if "://" in url_or_host else url_or_host
+    un hôte sans point ou un nom invalide (rien à demander à un registre). Ne lève
+    jamais : l'entrée peut être l'`action` d'un formulaire, écrite par la page."""
+    try:
+        host = urlsplit(url_or_host).hostname if "://" in url_or_host else url_or_host
+    except ValueError:
+        return None
     host = (host or "").strip(".").lower()
     if not host:
         return None
@@ -141,7 +145,12 @@ def _fetch_json(url: str) -> Any:
         raise ValueError("hôte RDAP non public ou non résolu")
     opener = urllib.request.build_opener(
         _PinnedHTTPSHandler(pinned_ip), _NoRedirect(), urllib.request.ProxyHandler({}))
-    req = urllib.request.Request(url, headers={"Accept": "application/rdap+json, application/json"})
+    # Le registre .org répond 403 à l'agent par défaut d'urllib : sans nom, aucun
+    # domaine .org n'était identifié.
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/rdap+json, application/json",
+        "User-Agent": "ocular (+https://github.com/guatxlabs/ocular)",
+    })
     with opener.open(req, timeout=_HTTP_TIMEOUT_S) as resp:
         body = resp.read(_MAX_BODY_BYTES + 1)
     if len(body) > _MAX_BODY_BYTES:
@@ -249,6 +258,30 @@ def lookup(domain: str, *, fetch: Callable[[str], Any] = _fetch_json,
         return DomainInfo(domain=domain, error=type(exc).__name__)
 
 
+_CACHE_TTL_S = 3600
+_CACHE_MAX = 2000
+_cache_lock = threading.Lock()
+_cache: dict[str, tuple[float, DomainInfo]] = {}
+
+
+def cached_lookup(domain: str, *, fetch: Callable[[str], Any] = _fetch_json,
+                  now: Optional[datetime] = None) -> DomainInfo:
+    """`lookup`, mémorisé une heure. Une campagne soumet des dizaines d'URL du même
+    domaine : sans cache, autant de requêtes au même registre, qui finit par
+    refuser. Un échec n'est pas retenu — il se retente au job suivant."""
+    with _cache_lock:
+        hit = _cache.get(domain)
+    if hit and time.monotonic() - hit[0] < _CACHE_TTL_S:
+        return hit[1]
+    info = lookup(domain, fetch=fetch, now=now)
+    if info.error is None:
+        with _cache_lock:
+            if len(_cache) >= _CACHE_MAX:
+                _cache.pop(next(iter(_cache)))   # la plus ancienne (ordre d'insertion)
+            _cache[domain] = (time.monotonic(), info)
+    return info
+
+
 def lookup_chain(chain: list[str], *, fetch: Callable[[str], Any] = _fetch_json,
                  now: Optional[datetime] = None) -> list[DomainInfo]:
     """Fiches des domaines de `chain`, en parallèle, sous un budget total de
@@ -258,7 +291,7 @@ def lookup_chain(chain: list[str], *, fetch: Callable[[str], Any] = _fetch_json,
     if not domains:
         return []
     pool = ThreadPoolExecutor(max_workers=len(domains))
-    futures = [pool.submit(lookup, d, fetch=fetch, now=now) for d in domains]
+    futures = [pool.submit(cached_lookup, d, fetch=fetch, now=now) for d in domains]
     wait(futures, timeout=_TOTAL_BUDGET_S)
     pool.shutdown(wait=False, cancel_futures=True)
     return [f.result() if f.done() else DomainInfo(domain=d, error="timeout")

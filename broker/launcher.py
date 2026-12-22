@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import time
+from itertools import zip_longest
+from urllib.parse import urljoin
 
 from bus.queue import Job
 from engine import domain_intel
@@ -65,6 +67,17 @@ def egress_policy_env() -> list[str]:
     return out
 
 
+def observe_env() -> list[str]:
+    """Propage au runner la durée d'observation d'une page (cf.
+    `ocular_settings.capture_observe_seconds`), qui n'est lue que là-bas."""
+    out: list[str] = []
+    for k in ("OCULAR_CAPTURE_OBSERVE_S", "OCULAR_CAPTURE_OBSERVE_MAX_S"):
+        v = os.environ.get(k)
+        if v is not None:
+            out += ["-e", f"{k}={v}"]
+    return out
+
+
 def read_cap_env() -> list[str]:
     """Propage les PLAFONDS DE LECTURE au conteneur qui PRODUIT la réponse.
 
@@ -111,26 +124,54 @@ def _parse_and_store(stdout: str, artifacts_dir: str) -> str:
     return json.dumps(result)                     # résultat léger, sans blobs
 
 
+def _urls_to_identify(result: OcularResult) -> list[str]:
+    """URLs dont le domaine mérite une fiche. Le module n'en consulte que les
+    premiers domaines : les trois familles sont donc ENTRELACÉES, pour qu'une page
+    ne puisse pas épuiser le quota avec des leurres d'une seule (vingt formulaires
+    factices avant le vrai téléchargement).
+
+    La page d'arrivée passe en tête : une page de phishing SANS redirection a
+    aussi un domaine né la veille."""
+    def absolute(form: dict) -> str:
+        # `login.php` est un chemin, `//hôte/p` un autre site : seule la
+        # résolution contre la page qui porte le formulaire les départage.
+        base = str(form.get("source") or "")
+        if not base.startswith(("http://", "https://")):
+            base = result.dom.final_url
+        try:
+            return urljoin(base, str(form.get("action") or ""))
+        except ValueError:
+            return ""
+    families = (
+        [result.dom.final_url, *result.dom.redirect_chain],
+        [absolute(f) for f in result.dom.forms],
+        [d.url for d in result.downloads],
+    )
+    mixed = (url for row in zip_longest(*families, fillvalue="") for url in row)
+    return [url for url in mixed if url.lower().startswith(("http://", "https://"))]
+
+
 def enrich_domains(result_json: str, lookup_chain=domain_intel.lookup_chain) -> str:
-    """Ajoute à un résultat `capture` les fiches RDAP des domaines de sa
-    chaîne de redirection (`dom.domains`), puis RECALCULE le triage pour que
+    """Ajoute à un résultat `capture` les fiches RDAP des domaines qui comptent
+    (`dom.domains`, cf. `_urls_to_identify`), puis RECALCULE le triage pour que
     les signaux de domaines y figurent. Fait ici, côté broker, et pas dans le
     runner : le bac à sable de capture n'a pas à joindre les registres.
 
-    Ne fait jamais échouer le job : un résultat illisible, une chaîne vide ou
+    Ne fait jamais échouer le job : un résultat illisible, une page sans domaine ou
     une panne RDAP rendent le résultat tel quel (le triage du runner reste)."""
     try:
         result = OcularResult.model_validate_json(result_json)
     except Exception:  # noqa: BLE001 - le résultat brut reste la référence
         return result_json
-    if not result.dom.redirect_chain:
+    urls = _urls_to_identify(result)
+    if not domain_intel.chain_domains(urls):
         return result_json
-    result.dom.domains = lookup_chain(result.dom.redirect_chain)
+    result.dom.domains = lookup_chain(urls)
     result.triage = compute_triage(
         result.static_findings, verdict=result.verdict,
         network=[n.model_dump() for n in result.network],
         console=[c.model_dump() for c in result.console],
-        dom=result.dom,
+        dom=result.dom, downloads=result.downloads,
     )
     return result.model_dump_json()
 
@@ -188,6 +229,7 @@ def build_docker_args(job: Job) -> list[str]:
             "--pids-limit", CAPTURE_PIDS_LIMIT,
             *_proxy_env(),
             *egress_policy_env(),   # OCULAR_EGRESS_GUARD / _REQUIRE_EGRESS_GUARD
+            *observe_env(),
             _RECON_IMAGE,
             "--url", job.url or "",
         ]

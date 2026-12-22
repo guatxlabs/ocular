@@ -100,7 +100,7 @@ async def test_capture_scripted_passes_deadline_to_run_steps(monkeypatch):
     captured = {}
     real_run_steps = run_steps
 
-    async def spy_run_steps(page, steps, *, screenshot_cb, deadline=None):
+    async def spy_run_steps(page, steps, *, screenshot_cb, deadline=None, on_action=None):
         captured["deadline"] = deadline
         return await real_run_steps(page, steps, screenshot_cb=screenshot_cb, deadline=deadline)
 
@@ -164,7 +164,7 @@ async def test_capture_scripted_solves_turnstile_before_steps(monkeypatch):
         order.append("turnstile")
         return True
 
-    async def spy_run_steps(page, steps, *, screenshot_cb, deadline=None):
+    async def spy_run_steps(page, steps, *, screenshot_cb, deadline=None, on_action=None):
         order.append("steps")
         return []
 

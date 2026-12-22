@@ -71,3 +71,13 @@ def test_every_cut_field_reaches_the_analyst_in_the_detail_view():
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
     assert "detail_truncation_test OK" in result.stdout
+
+
+@pytest.mark.skipif(NODE is None, reason="node introuvable — test JS ignoré")
+def test_downloads_scripts_and_other_documents_are_displayed():
+    result = _run("detail_downloads_test.mjs")
+    assert result.returncode == 0, (
+        f"detail_downloads_test.mjs a échoué (rc={result.returncode})\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    assert "detail_downloads_test OK" in result.stdout

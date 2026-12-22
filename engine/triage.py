@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from typing import Any, Optional
 from urllib.parse import urlparse
 
 from engine.domain_intel import chain_domains
-from engine.result import DomInfo, StaticFinding, Triage, TriageSignal, Verdict
+from engine.result import DomInfo, Download, StaticFinding, Triage, TriageSignal, Verdict
 from engine.triage_weights import BUILTIN, MANY_THIRD_PARTIES_THRESHOLD, YOUNG_DOMAIN_DAYS
-from engine.verdict import _CRED, _OBF, _URGENCY
+from engine.verdict import _CRED, _OBF, _URGENCY, rules_by_document
 
 
 def _network_hosts(network: list[dict[str, Any]]) -> set[str]:
@@ -31,12 +32,32 @@ def _domain_signals(dom: Optional[DomInfo]) -> dict[str, tuple[bool, str]]:
     inconnu ou masqué ne compte jamais comme « différent »."""
     domains = list(dom.domains) if dom else []
     young = [d for d in domains if d.age_days is not None and d.age_days < YOUNG_DOMAIN_DAYS]
-    owners = {d.registrant.casefold().strip(): d.registrant for d in domains if d.registrant}
     hops = chain_domains(dom.redirect_chain) if dom else []
+    # Titulaires des domaines DE LA CHAÎNE seulement : `domains` porte aussi les
+    # cibles de formulaires et de téléchargements, où un tiers est ordinaire.
+    owners = {d.registrant.casefold().strip(): d.registrant
+              for d in domains if d.registrant and d.domain in hops}
     return {
         "young_domain": (bool(young), ", ".join(f"{d.domain} : {d.age_days} j" for d in young)),
         "registrant_mismatch": (len(owners) > 1, " / ".join(sorted(owners.values())) if len(owners) > 1 else ""),
         "cross_domain_redirect": (len(hops) > 1, " → ".join(hops) if len(hops) > 1 else ""),
+    }
+
+
+def _download_signals(downloads: Sequence[Download]) -> dict[str, tuple[bool, str]]:
+    executables = [d for d in downloads if d.executable]
+    smuggled = [d for d in downloads if d.smuggled]
+    alone = [d for d in downloads if d.trigger == "page"]
+
+    def summary(items: list[Download]) -> str:
+        # Un COMPTE et des types de notre table, jamais le nom du fichier : la page
+        # le choisit, et ce détail est aussi transmis au résumé LLM (web/llm.py).
+        kinds = ", ".join(sorted({d.kind for d in items}))
+        return f"{len(items)} fichier(s) : {kinds}" if items else ""
+    return {
+        "executable_download": (bool(executables), summary(executables)),
+        "html_smuggling":      (bool(smuggled), summary(smuggled)),
+        "auto_download":       (bool(alone), summary(alone)),
     }
 
 
@@ -45,15 +66,19 @@ def extract_signals(
     network: list[dict[str, Any]],
     console: list[dict[str, Any]],
     dom: DomInfo,
+    downloads: Sequence[Download] = (),
 ) -> dict[str, tuple[bool, str]]:
     """Un signal par clé -> (présent, detail). Source unique des features,
     rejouée à l'identique par la calibration (pas de dérive train/serve)."""
-    rules = {f.rule for f in findings}
-    severities = {f.severity for f in findings}
-    obf = _OBF & rules
-    cred = bool(_CRED & rules)
-    urgency = bool(_URGENCY & rules)
-    ext_form = "External form action" in rules
+    documents = rules_by_document(findings)
+    # Obfuscation et sévérité haute : document principal seul, même raison que
+    # `engine.verdict._COLLECTION`. Collecte : n'importe quel document, mais les
+    # indices doivent être réunis dans LE MÊME.
+    severities = {f.severity for f in findings if f.source is None}
+    obf = _OBF & documents.get(None, set())
+    cred_urgency = any(_CRED & r and _URGENCY & r for r in documents.values())
+    cred_ext = any(_CRED & r and "External form action" in r for r in documents.values())
+    ext_form = any("External form action" in r for r in documents.values())
     hosts = _network_hosts(network)
     n_err = sum(1 for c in (console or []) if str(c.get("level")) == "error")
     n_redir = len(dom.redirect_chain) if dom else 0
@@ -61,8 +86,8 @@ def extract_signals(
     return {
         "obfuscation_cluster":   (len(obf) >= 2, f"{len(obf)} patterns d'obfuscation" if obf else ""),
         "obfuscation_single":    (len(obf) == 1, "1 pattern d'obfuscation" if len(obf) == 1 else ""),
-        "cred_and_urgency":      (cred and urgency, "identifiants + urgence" if cred and urgency else ""),
-        "cred_external_form":    (cred and ext_form, "identifiants + form externe" if cred and ext_form else ""),
+        "cred_and_urgency":      (cred_urgency, "identifiants + urgence" if cred_urgency else ""),
+        "cred_external_form":    (cred_ext, "identifiants + form externe" if cred_ext else ""),
         "external_form":         (ext_form, "action de formulaire externe" if ext_form else ""),
         "mailto_exfil":          (bool(dom and dom.mailtos), f"{len(dom.mailtos)} mailto:" if dom and dom.mailtos else ""),
         "high_severity_finding": ("high" in severities, "finding sévérité haute" if "high" in severities else ""),
@@ -70,6 +95,7 @@ def extract_signals(
         "console_errors":        (n_err > 0, f"{n_err} erreurs console" if n_err else ""),
         "redirect_chain":        (n_redir > 1, f"{n_redir} sauts" if n_redir > 1 else ""),
         **_domain_signals(dom),
+        **_download_signals(downloads),
     }
 
 
@@ -140,13 +166,14 @@ def compute_triage(
     network: Optional[list[dict[str, Any]]] = None,
     console: Optional[list[dict[str, Any]]] = None,
     dom: Optional[DomInfo] = None,
+    downloads: Sequence[Download] = (),
     weights: Optional[dict] = None,
 ) -> Triage:
     load_err = None
     if weights is None:
         weights, load_err = load_weights()
     dom = dom or DomInfo()
-    signals_present = extract_signals(findings, network or [], console or [], dom)
+    signals_present = extract_signals(findings, network or [], console or [], dom, downloads)
 
     sig_weights = weights["signals"]
     base = float(weights["base"])

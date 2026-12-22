@@ -184,6 +184,54 @@ export function exfilFormRow(el, form) {
     el('span.exfil-method', {}, method),
     el('span.exfil-dest', { title: action }, action || '(page courante)'),
     isMailto ? el('span.exfil-tag', {}, 'mailto') : (isExternal ? el('span.exfil-tag', {}, 'externe') : null),
+    // Formulaire hors du document principal (iframe, popup, shadow DOM) : il est
+    // invisible dans le DOM téléchargeable, l'analyste doit savoir où le chercher.
+    form && form.source ? el('span.exfil-tag', { title: String(form.source) },
+      form.source === 'shadow-dom' ? 'shadow DOM' : 'autre document') : null,
+  ]);
+}
+
+// Taille lisible. `null` (fichier jamais lu) ne doit pas s'afficher « 0 o ».
+export function sizeLabel(n) {
+  if (n == null) return 'taille inconnue';
+  if (n < 1024) return n + ' o';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' Kio';
+  return (n / 1048576).toFixed(1) + ' Mio';
+}
+
+const TRIGGER_LABEL = {
+  navigation: 'URL soumise', page: 'sans clic', steps: 'pendant le script',
+};
+
+// Rangée d'un FICHIER remis par la page. Nom et URL viennent de la page : textNode.
+export function downloadRow(el, d) {
+  const marks = truncationMarks(d);
+  const risky = d.executable || d.smuggled;
+  const detail = [d.kind || 'unknown', sizeLabel(d.size), d.sha256 || d.error || ''];
+  return el('div', { class: 'exfil-row' + (risky ? ' exfil-risk' : '') }, [
+    el('span.exfil-method', { title: d.url || '' }, d.filename || '(sans nom)'),
+    marks.badge(el, 'filename'),
+    el('span.exfil-dest', { title: detail.join(' · ') }, detail.filter(Boolean).join(' · ')),
+    d.executable ? el('span.exfil-tag', {}, 'exécutable') : null,
+    d.smuggled ? el('span.exfil-tag', {}, 'fabriqué dans la page') : null,
+    el('span.exfil-tag', {}, TRIGGER_LABEL[d.trigger] || String(d.trigger || '')),
+    marks.badge(el, 'url'),
+    marks.rest(el),
+  ]);
+}
+
+// Rangée d'un script externe. Les motifs sont un FAIT, pas un signal de risque
+// (jQuery en porte) : jamais la couleur d'alerte.
+export function scriptRow(el, s) {
+  const marks = truncationMarks(s);
+  const rules = Array.isArray(s.rules) ? s.rules : [];
+  return el('tr', {}, [
+    el('td', { title: s.sha256 || '' }, (s.sha256 || '—').replace('sha256:', '').slice(0, 12)),
+    el('td', {}, sizeLabel(s.size)),
+    el('td', { title: s.url || '' }, [
+      el('span', {}, s.url || ''), marks.badge(el, 'url'), marks.rest(el),
+    ]),
+    el('td', {}, rules.join(', ')),
   ]);
 }
 

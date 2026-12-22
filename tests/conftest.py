@@ -27,3 +27,11 @@ def _reset_limit_warnings():
     reset_warnings()
     yield
     reset_warnings()
+
+
+@pytest.fixture(autouse=True)
+def _no_observation_wait(monkeypatch):
+    """La capture observe chaque page 8 s par défaut : sans objet avec un
+    navigateur factice. Les tests de la durée elle-même posent leurs valeurs."""
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "0")
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_MAX_S", "0")
