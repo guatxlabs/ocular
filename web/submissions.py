@@ -4,6 +4,7 @@
 prendre une place et mettre en file. Commun à `POST /jobs` et `POST /jobs/batch`."""
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 import uuid
@@ -86,6 +87,11 @@ def reuse(queue: RedisJobQueue, url: str, owner: str, priority: Priority,
 
 
 def enqueue(queue: RedisJobQueue, job: Job) -> JobResponse:
+    try:
+        job.model_dump_json()
+    except ValueError:
+        # Moitié de caractère Unicode : refusée AVANT de prendre une place.
+        raise Refused(422, "contenu impossible à encoder") from None
     intake, ttl = Intake(queue), result_ttl()
     refusal = intake.reserve(job, ttl, max_pending_jobs(), max_pending_per_analyst())
     if refusal:
@@ -94,10 +100,18 @@ def enqueue(queue: RedisJobQueue, job: Job) -> JobResponse:
     # Le marqueur tient aussi longtemps que la file : un job qui attend n'est pas un
     # job perdu. Le broker le ramène à `job_ttl` au démarrage. Tout est posé AVANT la
     # mise en file, le broker peut conclure dans la milliseconde.
-    queue.mark_accepted(job.job_id, ttl)
-    if job.profile == "capture" and not job.steps:
-        intake.remember(job, ttl)
-    queue.enqueue(job)
+    try:
+        queue.mark_accepted(job.job_id, ttl)
+        if job.profile == "capture" and not job.steps:
+            intake.remember(job, ttl)
+        queue.enqueue(job)
+    except Exception:
+        # Sans cela, un job jamais entré en file garderait sa place `ttl` secondes, et
+        # d'autres demandes s'y rattacheraient.
+        for undo in (lambda: intake.release(job), lambda: intake.forget(job), lambda: queue.unmark(job.job_id)):
+            with contextlib.suppress(Exception):
+                undo()
+        raise
     log.info("job submitted job_id=%s profile=%s priority=%s html_bytes=%d",
              job.job_id, job.profile, job.priority, len(job.html or ""))
     return JobResponse(job_id=job.job_id, status="queued")

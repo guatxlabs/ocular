@@ -31,7 +31,11 @@ RESULT_PREFIX = "ocular:result:"
 # Empreintes d'artefacts citées par un résultat : le ramasse-miettes les lit sans
 # décompresser ni parcourir le résultat lui-même.
 REFS_PREFIX = "ocular:refs:"
-_REF_RE = re.compile(r"sha256:[0-9a-f]{64}")
+# Seulement les champs qui citent un artefact : une page peut écrire `sha256:…` des
+# millions de fois dans ses URL. Dans une chaîne JSON ses guillemets sont échappés, elle
+# ne peut donc pas imiter un champ.
+REF_FIELDS = ("image_ref", "screenshot_ref", "har_ref", "dom_html_ref")
+_REF_RE = re.compile(r'"(?:%s)"\s*:\s*"(sha256:[0-9a-f]{64})"' % "|".join(REF_FIELDS))
 # Marqueur « job accepté », posé à la soumission avec un TTL. Sert à distinguer,
 # pour GET /jobs/{id} SANS résultat, un job RÉELLEMENT en cours (marqueur présent
 # -> "pending") d'un job perdu/expiré (marqueur absent -> "unknown", terminal) :
@@ -135,6 +139,10 @@ class RedisJobQueue:
         """Marque un job comme accepté (borné par `ttl`). Au-delà du TTL sans
         résultat, le job est considéré perdu/expiré (cf. `is_accepted`)."""
         self._r.set(ACCEPTED_PREFIX + job_id, "1", ex=ttl)
+
+    def unmark(self, job_id: str) -> None:
+        """Le job n'est finalement pas entré en file."""
+        self._r.delete(ACCEPTED_PREFIX + job_id)
 
     def is_accepted(self, job_id: str) -> bool:
         """Le job est-il encore dans sa fenêtre d'acceptation (en file/traitement) ?"""

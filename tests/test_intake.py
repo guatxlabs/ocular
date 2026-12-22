@@ -7,13 +7,15 @@ import time
 
 import fakeredis
 import pytest
+from pydantic import BaseModel
 
 import broker.main as main
+import engine.result as result_schema
 from broker import gc
 from broker.completion import finish
 from bus.events import EventLog, is_before
 from bus.intake import Intake, page_of
-from bus.queue import REFS_PREFIX, RESULT_PREFIX, Job, RedisJobQueue
+from bus.queue import REF_FIELDS, REFS_PREFIX, RESULT_PREFIX, Job, RedisJobQueue
 
 KIT = "https://kit.test/login?id=1"
 
@@ -320,6 +322,10 @@ def test_a_page_cannot_inflate_the_journal(queue):
     finish(queue, _job("j"), _result("j", dom={"final_url": "https://a.test/" + "x" * 30_000}))
     [event] = EventLog(queue.client).after("0", 1)
     assert len(event.data["final_url"]) == 2048 and event.data["requested_by"] == [""]
+    big = ["x" * 30_000]
+    finish(queue, _job("k"), json.dumps({"verdict": big, "triage": {"score": big, "band": big}, "dom": {"final_url": big}}))
+    finish(queue, _job("l"), json.dumps({"status": "error", "error": big, "code": big}))
+    assert all(len(json.dumps(e.data)) < 500 for e in EventLog(queue.client).after(event.id, 9))
 
 
 def test_cursor_order_is_numeric():
@@ -347,12 +353,35 @@ def _artifact(tmp_path, char, size):
 def test_the_first_to_expire_leave_when_the_disk_budget_is_spent(queue, tmp_path, monkeypatch):
     monkeypatch.setattr(gc, "max_artifacts_mib", lambda: 2)
     shared, a, b, c = (_artifact(tmp_path, char, 900 * 1024) for char in "0abc")
-    queue.set_result("sans-fin", json.dumps([shared]))
+    queue.set_result("sans-fin", json.dumps({"screenshots": [{"image_ref": shared}]}))
     for name, ref, ttl in (("tard", c, 900), ("tôt", a, 100), ("milieu", b, 500)):
-        queue.set_result(name, json.dumps([shared, ref]), ttl=ttl)
+        queue.set_result(name, json.dumps({"screenshots": [{"image_ref": shared}], "artifacts": {"dom_html_ref": ref}}), ttl=ttl)
     assert gc.collect(str(tmp_path), queue.client) == 2
     assert [name for name in ("tôt", "milieu", "tard", "sans-fin") if queue.get_result(name)] == ["tard", "sans-fin"]
     assert len(list(tmp_path.iterdir())) == 2                            # l'image partagée reste
+
+
+def test_every_field_that_cites_an_artifact_is_known():
+    """Un champ oublié ici, et le ramasse-miettes effacerait ses artefacts."""
+    fields = {name for model in vars(result_schema).values() if isinstance(model, type) and issubclass(model, BaseModel)
+              for name in model.model_fields if name.endswith("_ref")}
+    assert fields == set(REF_FIELDS)
+
+
+def test_a_page_cannot_cite_artifacts(queue):
+    real, fake = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    queue.set_result("j", json.dumps({"screenshots": [{"image_ref": real}], "network": [
+        {"url": f"https://a.test/{fake}"}, {"url": f'","image_ref":"{fake}"'}]}))
+    assert queue.client.get(REFS_PREFIX + "j") == real.encode()
+
+
+def test_the_citations_count_in_the_memory_budget(queue, tmp_path, monkeypatch):
+    monkeypatch.setattr(gc, "max_results_mib", lambda: 1)
+    for name, ttl in (("tôt", 100), ("tard", 200)):
+        queue.set_result(name, "{}", ttl=ttl)
+        queue.client.set(REFS_PREFIX + name, "x" * 700_000, ex=ttl)
+    gc.collect(str(tmp_path), queue.client)
+    assert [n for n in ("tôt", "tard") if queue.get_result(n)] == ["tard"]
 
 
 def test_the_memory_budget_counts_too(queue, tmp_path, monkeypatch):

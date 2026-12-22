@@ -34,6 +34,8 @@ def enforce_budgets(artifacts_dir: str, client) -> int:
             pipe.strlen(key)
             pipe.get(REFS_PREFIX + key[len(RESULT_PREFIX):])
         rows = pipe.execute()
+    # Les empreintes sont en mémoire aussi, et ne se compressent pas.
+    rows[1::3] = [length + len(refs or b"") for length, refs in zip(rows[1::3], rows[2::3])]
     sizes = _artifact_sizes(artifacts_dir)
     # Un résultat sans expiration (-1) est rangé en dernier : personne n'a prévu
     # qu'il disparaisse.

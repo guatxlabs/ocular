@@ -272,7 +272,7 @@ def _checked_url(url: str) -> str:
 
 @app.post("/jobs", response_model=JobResponse)
 def submit_job(req: JobRequest, request: Request, queue: RedisJobQueue = Depends(get_queue)) -> JobResponse:
-    if req.html and len(req.html.encode("utf-8")) > max_html_bytes():
+    if req.html and len(req.html.encode("utf-8", "replace")) > max_html_bytes():
         raise HTTPException(status_code=422, detail="html trop volumineux")
     if req.steps is not None and req.profile != "capture":
         raise HTTPException(status_code=422, detail="steps réservé au profil capture")

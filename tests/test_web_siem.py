@@ -232,6 +232,26 @@ def test_a_batch_is_bounded(api, body):
     assert api("POST", "/jobs/batch", json=body).status_code == 422
 
 
+@pytest.mark.parametrize("body", [
+    b'{"profile": "capture", "url": "https://a.test/", "steps": [{"fill": {"sel": "#a", "value": "\\ud800"}}]}',
+    b'{"html": "\\ud800"}'])
+def test_what_cannot_be_queued_takes_no_place(api, body):
+    refused = api("POST", "/jobs", content=body, headers={"Content-Type": "application/json"})
+    assert refused.status_code == 422 and refused.json()["detail"] == "contenu impossible à encoder"
+    assert api("GET", "/jobs/queue").json()["pending"] == 0
+
+
+def test_a_failure_while_queueing_leaves_nothing_behind(api, monkeypatch):
+    def down(_job):
+        raise ConnectionError("redis")
+    monkeypatch.setattr(api.queue, "enqueue", down)
+    with pytest.raises(ConnectionError):
+        _capture(api)
+    monkeypatch.undo()
+    assert not [key for key in api.queue.client.scan_iter() if b"accepted" in key or b"recent" in key]
+    assert submissions.Intake(api.queue).usage("alice") == (0, 0)
+
+
 def test_half_a_character_is_refused_not_a_server_error(api):
     send = {"headers": {"Content-Type": "application/json"}}
     refused = api("POST", "/jobs", content=b'{"profile": "capture", "url": "\\ud800"}', **send)

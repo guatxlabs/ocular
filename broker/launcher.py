@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import IO, Any
+from typing import IO, Any, Optional
 from itertools import zip_longest
 from urllib.parse import urljoin
 
@@ -159,16 +159,23 @@ def _store_wrapper(wrapper: dict[str, Any], artifacts_dir: str) -> str:
     return result_json
 
 
+def _text(value: Any) -> Optional[str]:
+    """Un événement ne porte que des valeurs simples : une liste ou un objet, sorti d'un
+    runner compromis, échapperait à la borne de taille du journal."""
+    return value if isinstance(value, str) else None
+
+
 def read_outcome(result_json: str) -> dict[str, Any]:
     """Conclusion d'un résultat, en quelques champs : ce qu'un événement en dit."""
     with _PARSE_LOCK:
         result = json.loads(result_json)
         if result.get("status") == "error":
-            return {"status": "error", "error": result.get("error"), "code": result.get("code")}
+            return {"status": "error", "error": _text(result.get("error")), "code": _text(result.get("code"))}
         triage = result.get("triage") or {}
-        return {"status": "done", "verdict": result.get("verdict"),
-                "score": triage.get("score"), "band": triage.get("band"),
-                "final_url": (result.get("dom") or {}).get("final_url")}
+        score = triage.get("score")
+        return {"status": "done", "verdict": _text(result.get("verdict")),
+                "score": score if isinstance(score, (int, float)) else None, "band": _text(triage.get("band")),
+                "final_url": _text((result.get("dom") or {}).get("final_url"))}
 
 
 def _urls_to_identify(result: OcularResult) -> list[str]:
