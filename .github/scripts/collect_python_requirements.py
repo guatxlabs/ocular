@@ -11,7 +11,7 @@ vulnérabilité de dépendances — vérifié sous tous les noms (`pip-audit`, `
 POURQUOI CE N'EST PAS `pip-audit pyproject.toml` ET RIEN D'AUTRE. Mesuré : `pyproject.toml`
 n'est PAS la seule surface. Les images des runners installent, en plus et hors manifeste,
 `camoufox[geoip]`, `opencv-python-headless`, `numpy`, et ÉPINGLENT playwright à des versions
-différentes de celle qu'un `pip install` du projet résoudrait (`==1.41.0` dans
+différentes de celle qu'un `pip install` du projet résoudrait (`==1.66.1` dans
 `runner_analysis`, `==1.49.1` dans `runner_recon`, contre `>=1.41` au manifeste). Un audit qui
 ne lirait que le manifeste rendrait « 0 vulnérabilité » en ignorant les paquets réellement
 livrés dans les conteneurs qui, eux, ouvrent du contenu hostile. C'est exactement le défaut
@@ -26,7 +26,7 @@ LA COLLECTE EST DÉRIVÉE, PAS ÉNUMÉRÉE. On ne nomme aucun Dockerfile ni aucu
      arguments de chaque `pip install`. Un Dockerfile ajouté demain est couvert de même.
 
 Chaque surface donne UN fichier de requirements distinct, et non un seul fichier commun : les
-images épinglent des versions CONTRADICTOIRES (playwright 1.41.0 et 1.49.1), qu'aucun résolveur
+images épinglent des versions CONTRADICTOIRES (playwright 1.66.1 et 1.49.1), qu'aucun résolveur
 ne peut satisfaire ensemble. Fusionner les surfaces ferait échouer la résolution — ou pire, la
 ferait réussir sur un compromis que personne ne déploie.
 

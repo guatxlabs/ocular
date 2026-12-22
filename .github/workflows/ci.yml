@@ -388,7 +388,7 @@ jobs:
     # `pyproject.toml` aurait rendu « 0 vulnérabilité » en ignorant ce que les images livrent
     # vraiment : mesuré, les Dockerfiles des runners installent `camoufox[geoip]`,
     # `opencv-python-headless` et `numpy`, absents du manifeste, et épinglent playwright à
-    # `==1.41.0` / `==1.49.1` là où le manifeste dit `>=1.41`. Ce sont précisément les
+    # `==1.66.1` / `==1.49.1` là où le manifeste dit `>=1.41`. Ce sont précisément les
     # conteneurs qui ouvrent du contenu hostile. Le script de collecte part donc des fichiers
     # SUIVIS (manifeste + tout Dockerfile) et échoue s'il ne comprend pas une ligne
     # d'installation, au lieu de la sauter en silence.
@@ -444,7 +444,7 @@ jobs:
           "$RUNNER_TEMP/pa-venv/bin/python" -m pip install --quiet "$RUNNER_TEMP/pa/${PA_WHL}"
 
       # Une surface par invocation, JAMAIS toutes ensemble : les images épinglent des versions
-      # contradictoires (playwright 1.41.0 contre 1.49.1) qu'aucun résolveur ne satisfait à la
+      # contradictoires (playwright 1.66.1 contre 1.49.1) qu'aucun résolveur ne satisfait à la
       # fois. Les fusionner ferait échouer la résolution, ou la ferait réussir sur un compromis
       # que personne ne déploie.
       #
