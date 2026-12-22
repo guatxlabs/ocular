@@ -452,9 +452,16 @@ jobs:
       # simplement SAUTÉE, et le job rend « aucune vulnérabilité » sur un arbre partiellement
       # lu. C'est le drapeau qui transforme « je n'ai pas pu regarder » en échec.
       #
-      # SUPPRESSIONS : aucune aujourd'hui, et ce n'est pas une omission — l'audit a été lancé
-      # AVANT d'être installé ici, le 2026-08-03, sur les 6 surfaces : 139 résolutions de
-      # paquets, ZÉRO avis, confirmé sur les deux bases (PyPI et OSV). Le jour où un avis ne
+      # SUPPRESSIONS : `orjson`, sur la SEULE image runner-recon (2026-12-22).
+      #   PYSEC-2026-4403 à -4406 touchent toutes les versions récentes, 3.13.0 comprise : aucune
+      #   montée ne les corrige. Le paquet vient de `camoufox`, qui n'y passe que ses PROPRES
+      #   fichiers (installés au build, vérifiés par sha256) et la configuration de lancement
+      #   qu'il compose, avant qu'aucune page ne soit ouverte ; Ocular lit le contenu des pages
+      #   avec `json`. Aucune donnée hostile n'atteint donc `orjson`.
+      #   À LEVER dès qu'une version corrigée paraît, ou si `camoufox` cesse d'en dépendre.
+      # Toute autre surface reste sans suppression : si `orjson` y entrait, elle échouerait.
+      #
+      # Quand un avis ne
       # peut pas être corrigé tout de suite, il se supprime par `--ignore-vuln <ID>` — UN
       # identifiant précis, avec sa raison écrite et sa date, comme les ignores de
       # `console/.cargo/audit.toml` dans `forge` et les allowlists gitleaks ci-dessus. Jamais
@@ -469,7 +476,13 @@ jobs:
             nb=$((nb + 1))
             echo "::group::$(basename "$f" .txt)"
             cat "$f"
-            if ! "$RUNNER_TEMP/pa-venv/bin/pip-audit" --progress-spinner off --strict -r "$f"; then
+            ignores=()
+            if [ "$(basename "$f")" = "image-runner-recon-Dockerfile.txt" ]; then
+              for id in PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406; do
+                ignores+=(--ignore-vuln "$id")
+              done
+            fi
+            if ! "$RUNNER_TEMP/pa-venv/bin/pip-audit" --progress-spinner off --strict "${ignores[@]}" -r "$f"; then
               echo "::error file=$f::avis de vulnérabilité, ou collecte de dépendances incomplète, sur cette surface"
               statut=1
             fi
