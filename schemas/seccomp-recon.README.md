@@ -1,8 +1,8 @@
 # `seccomp-recon.json` — traçabilité du profil seccomp du runner de capture (recon)
 
-Copie **verbatim** de `schemas/seccomp-analysis.json` (voir son README pour la justification
-détaillée de chaque syscall inclus/exclu) — les 325 syscalls whitelistés pour le rendu headless
-Chromium/Playwright se sont avérés **suffisants tels quels** pour Camoufox (Firefox patché) +
+Contenu identique à `schemas/seccomp-analysis.json` (voir son README pour la justification
+détaillée de chaque syscall inclus, exclu ou permis sous condition) — la liste établie pour
+Chromium/Playwright s'est avérée **suffisante telle quelle** pour Camoufox (Firefox patché) +
 Xvfb, sans aucun ajout. Voir `schemas/seccomp-analysis.README.md` pour la posture générale
 (deny-par-défaut `SCMP_ACT_ERRNO`, combinaison avec `--cap-drop ALL` / `--read-only` /
 `--user 10001:10001`, familles exclues, survivants cap-gated).

@@ -7,7 +7,7 @@ les décisions prises pour `schemas/seccomp-analysis.json` afin que toute évolu
 ## Posture générale
 
 - **Deny-par-défaut** : `defaultAction: SCMP_ACT_ERRNO`. Tout syscall non explicitement
-  whitelisté échoue avec `ENOSYS`/`EPERM` plutôt que de tuer le process — ce choix (au lieu
+  whitelisté échoue avec `EPERM` plutôt que de tuer le process — ce choix (au lieu
   de `SCMP_ACT_KILL`) permet un échec géré côté application plutôt qu'un crash brutal, sans
   affaiblir la garantie de sécurité (le syscall n'est de toute façon jamais exécuté).
 - Le profil ne dépend pas uniquement de seccomp : il est **combiné** au runtime avec
@@ -56,6 +56,22 @@ runner, indépendamment du cap-gating :
   `--cap-drop ALL`, mais retirées explicitement de la whitelist par cohérence : pas de raison
   de laisser un syscall accessible en surface seccomp si son seul garde-fou est une capability
   qu'on retire par ailleurs.
+
+## Syscalls permis sous condition
+
+Un nom de syscall ne dit pas tout : ceux-ci sont filtrés sur leurs **arguments**.
+
+- **`clone`** — refusé dès qu'un drapeau de nouvel espace de noms est posé (masque `0x7E020000`,
+  le même que Docker). Sans ce filtre, `clone(CLONE_NEWUSER)` réussissait dans le conteneur alors
+  que `unshare` était bloqué : le processus obtenait toutes les capacités dans son espace de noms,
+  donc l'accès à du code noyau réservé d'ordinaire à root. Firefox et Chromium s'en passent ici.
+- **`clone3`** — répond `ENOSYS`. Ses drapeaux sont en mémoire, hors de portée de seccomp ; avec
+  cette erreur précise, la libc retombe sur `clone`, qui est filtré.
+- **`socket`** — seulement `AF_UNIX`, `AF_INET`, `AF_INET6`, et `AF_NETLINK` de protocole 0
+  (lecture des interfaces). `AF_ALG`, `AF_VSOCK`, `AF_RDS`, `AF_PACKET` et les autres ouvrent des
+  modules noyau, ou l'hyperviseur, sans usage pour un navigateur. `socketpair` : `AF_UNIX` seul.
+- **`socketcall`** et les **architectures 32 bits** (i386, x32) — retirés : ils offraient les mêmes
+  appels par une voie que ces filtres ne voient pas.
 
 ## Survivants cap-gated volontairement conservés
 
