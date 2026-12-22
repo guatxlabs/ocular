@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 import web.app as web_app
 import web.submissions as submissions
 from broker.completion import finish
+from bus.events import EventLog
 from bus.queue import RedisJobQueue
 from engine.ssrf import DnsResolutionError
 
@@ -274,6 +275,18 @@ def test_everyone_sees_their_own_events_and_the_admin_sees_all(api):
     assert [e["requested_by"] for e in everything["events"]] == [["alice"], ["bob"]]
     assert mine["next"] == everything["next"]                            # ceux des autres sont dépassés aussi
     assert api("GET", "/jobs/events?after=" + mine["next"]).json()["events"] == []
+
+
+def test_one_unreadable_event_does_not_close_the_journal(api):
+    _capture(api, "https://a.test/")
+    job = api.queue.dequeue(timeout=1)
+    finish(api.queue, job, '{"verdict": "benign", "triage": {"score": Infinity}, "dom": {"final_url": "https://a.test/\\ud800"}}')
+    _capture(api, "https://b.test/")
+    _finish_next(api)
+    first, second = api("GET", "/jobs/events").json()["events"]
+    assert (first["final_url"], first["score"]) == ("https://a.test/?", None) and second["target"] == "https://b.test/"
+    # Le webhook envoie l'événement tel quel : `Infinity` n'est pas du JSON.
+    assert EventLog(api.queue.client).after("0", 1)[0].data["score"] is None
 
 
 def test_the_cursor_pages_through(api):

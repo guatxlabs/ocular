@@ -8,6 +8,7 @@ résultat, qu'on va chercher par son identifiant."""
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any, NamedTuple, Optional
 
@@ -23,6 +24,17 @@ class Event(NamedTuple):
     data: dict[str, Any]
 
 
+def _readable(value: Any) -> Any:
+    """Valeur que tout lecteur du journal saura recevoir : une moitié de caractère Unicode
+    ou un nombre infini feraient échouer la réponse entière, et donc la lecture de tous
+    les événements suivants."""
+    if isinstance(value, str):
+        return value[:_MAX_CHARS].encode("utf-8", "replace").decode()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
 class EventLog:
     def __init__(self, client) -> None:
         self._r = client
@@ -30,7 +42,7 @@ class EventLog:
     def append(self, data: dict[str, Any]) -> None:
         # Le journal est borné en NOMBRE : une valeur dictée par la page (URL finale)
         # doit l'être en taille, ou elle remplirait la mémoire de Redis.
-        short = {key: value[:_MAX_CHARS] if isinstance(value, str) else value for key, value in data.items()}
+        short = {key: _readable(value) for key, value in data.items()}
         self._r.xadd(_STREAM, {"data": json.dumps(short)}, maxlen=MAX_EVENTS, approximate=True)
 
     def after(self, cursor: str, limit: int) -> list[Event]:
