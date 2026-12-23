@@ -61,19 +61,20 @@ WORKER_URLS_JS = """(max) => {
 }"""
 
 # Son code, et celui qu'il importe. `only-if-cached` relit le cache sans rien redemander au
-# site ; il exige la même origine. Rend `[sources, nombre de sources illisibles]`.
+# site ; il exige la même origine. Rend `[sources, adresses des sources illisibles]`.
 WORKER_SOURCES_JS = """async (maxBytes) => {
   const own = String(self.location.href);
   const imported = performance.getEntriesByType('resource')
     .filter((e) => e.initiatorType === 'other').map((e) => e.name);
   const wanted = [...new Set([own, ...imported])];
   const out = [];
-  let missing = Math.max(0, wanted.length - 20);
+  const missing = wanted.slice(20, 40);
+  if (wanted.length > 40) missing.push('');
   for (const url of wanted.slice(0, 20)) {
     try {
       const inline = /^(blob|data):/i.test(url);
       const resp = await fetch(url, inline ? {} : { cache: 'only-if-cached', mode: 'same-origin' });
-      if (!resp.ok) { missing += 1; continue; }
+      if (!resp.ok) { missing.push(url); continue; }
       const bytes = new Uint8Array(await resp.arrayBuffer());
       let text = null;
       if (bytes.length <= maxBytes) {
@@ -83,7 +84,7 @@ WORKER_SOURCES_JS = """async (maxBytes) => {
         }
       }
       out.push([url, bytes.length, text]);
-    } catch (e) { missing += 1; /* hors cache, autre origine, ou `blob:` déjà révoqué */ }
+    } catch (e) { missing.push(url); /* hors cache, autre origine, ou `blob:` déjà révoqué */ }
   }
   return [out, missing];
 }"""

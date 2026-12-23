@@ -12,7 +12,7 @@ import engine.yara_scan as ys
 from broker.launcher import enrich_domains, read_outcome
 from broker.light import judge
 from bus.events import _readable
-from engine.result import DomainInfo, DomInfo, NetworkEntry, OcularResult, YaraMatch, YaraReport
+from engine.result import DomainInfo, DomInfo, Download, NetworkEntry, OcularResult, ScriptInfo, YaraMatch, YaraReport
 from engine.summary import summarize
 from engine.triage import compute_triage
 from engine.verdict import compute_capture_verdict
@@ -362,6 +362,10 @@ class _LivePage:
     ("<p>une page", b"", None, "benign", []),
     ("<p>une page", b"", "document", "unknown", []),
     ("<p>une page", b"", "script", "unknown", []),
+    ("<p>une page", b"", "download", "unknown", []),
+    ("<p>une page", b"", "reading", "unknown", []),
+    ("<p>une page", b"", "meanwhile", "unknown", []),
+    ("<p>PORTAIL-PIEGE", b"", "download", "malicious", ["Marque_piegee"]),
 ])
 def test_the_live_panel_judges_with_the_rules(local, monkeypatch, html, download, exhausted, verdict, rules):
     import asyncio
@@ -378,6 +382,17 @@ def test_the_live_panel_judges_with_the_rules(local, monkeypatch, html, download
             observer.yara.read(download, content="download", source="f")
         if exhausted == "script":
             observer.yara._exhausted = True
+        if exhausted == "download":      # encore en cours de lecture
+            observer._downloads.append((Download(url="https://a.example/f", error="lecture interrompue"), None))
+        if exhausted == "reading":
+            observer._scripts["https://a.example/s.js"] = (ScriptInfo(url="s"), asyncio.get_running_loop().create_future())
+        if exhausted == "meanwhile":     # abandonné pendant l'analyse du document
+            analyse = ss._live_analysis
+
+            async def analysis(dom):
+                observer.yara.skip()
+                return await analyse(dom)
+            monkeypatch.setattr(ss, "_live_analysis", analysis)
         if exhausted == "document":
             monkeypatch.setattr(ys, "BUDGET_S", 0.0)
         ss._state.update(page=_LivePage(html), cap=NetworkCapture(keep="last"), observer=observer, contacts=None)

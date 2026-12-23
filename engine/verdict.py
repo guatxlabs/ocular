@@ -53,7 +53,7 @@ def compute_verdict(findings: list[StaticFinding]) -> Verdict:
     return "benign"
 
 
-_RANK: tuple[Verdict, ...] = ("benign", "suspicious", "malicious")
+_RANK: tuple[Verdict, ...] = ("benign", "unknown", "suspicious", "malicious")
 # Hors du document principal (iframes, popups), seuls les indices de COLLECTE
 # comptent. Les motifs d'obfuscation y sont le bruit normal des régies et des
 # widgets tiers : les compter rendrait « malicious » toute page à publicité.
@@ -111,4 +111,6 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
            for d in downloads):
         verdicts.append("suspicious")
     verdict = worst_verdict(*verdicts)
-    return "unknown" if verdict == "benign" and yara and yara.exhausted else verdict
+    # Un fichier encore en lecture, ou perdu, ne dit rien de bon de la page.
+    unread = any(d.error for d in downloads) or bool(yara and yara.exhausted)
+    return "unknown" if verdict == "benign" and unread else verdict

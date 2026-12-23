@@ -5,12 +5,14 @@ d'observation, classement des fichiers. Le comportement réel est prouvé par
 tests/test_capture_exhaustive_integration.py."""
 import asyncio
 import hashlib
+import time
 
 import pytest
 
 import runner_recon.capture as cap
 import runner_recon.observe as observe
 from engine.downloads import identify, is_smuggled
+from engine.verdict import compute_capture_verdict
 from engine.wrapper import NetworkCapture
 from ocular_settings import capture_observe_seconds
 from runner_recon.observe import PageObserver
@@ -79,6 +81,20 @@ class _Script:
     async def body(self):
         if self._fails:
             raise RuntimeError("corps indisponible")
+        return self._body
+
+
+class _SlowScript(_Script):
+    """Comme dans un vrai navigateur, le corps n'est rendu qu'une fois arrivé."""
+    def __init__(self, url, delay):
+        super().__init__(url, b"1")
+        self._arrives = time.monotonic() + delay
+
+    async def finished(self):
+        await asyncio.sleep(max(0.0, self._arrives - time.monotonic()))
+
+    async def body(self):
+        await self.finished()
         return self._body
 
 
@@ -639,3 +655,101 @@ def test_runner_exits_without_waiting_for_stuck_threads():
             "c.main = lambda: print('x' * 200_000) or 0\nc.leave(c.main())")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20)
     assert done.returncode == 0 and len(done.stdout.strip()) == 200_000      # tout est sorti
+
+
+# --- ce qui n'a pas été lu n'innocente pas la page ----------------------------
+
+def _judged(seen):
+    return compute_capture_verdict([], seen.downloads, seen.yara.report())
+
+
+async def test_a_page_whose_contents_were_all_read_can_be_benign(tmp_path):
+    obs, page, _ = _observer()
+    page.fire("download", _Download(tmp_path, "https://a.test/f", "f.zip"))
+    page.fire("response", _Script("https://a.test/s.js", b"1"))
+    assert _judged(await obs.finish(2)) == "benign"
+
+
+@pytest.mark.parametrize("final", [True, False])
+async def test_a_file_that_never_ends_does_not_clear_the_page(tmp_path, final):
+    obs, page, _ = _observer()
+    page.fire("download", _Download(tmp_path, "https://a.test/f", "f.zip", hang=True))
+    assert _judged(await obs.finish(0.1, final=final)) == "unknown"
+
+
+async def test_files_dropped_unread_do_not_clear_the_page(tmp_path):
+    obs, page, _ = _observer()
+    for i in range(observe.MAX_DOWNLOADS + 1):
+        page.fire("download", _Download(tmp_path, f"https://a.test/{i}", f"{i}.zip"))
+    seen = await obs.finish(2)
+    assert not any(d.error for d in seen.downloads) and _judged(seen) == "unknown"
+
+
+async def test_a_file_that_lost_its_place_unread_is_counted(tmp_path):
+    obs, page, _ = _observer()
+    for i in range(observe.MAX_DOWNLOADS):
+        page.fire("download", _Download(tmp_path, f"https://a.test/{i}", f"{i}.zip", hang=not i))
+    await asyncio.sleep(0.05)
+    page.fire("download", _Download(tmp_path, "https://a.test/x", "x.exe"))
+    assert (await obs.finish(2)).yara.report().unscanned == 1
+
+
+async def test_a_script_that_never_arrives_never_takes_a_place(monkeypatch):
+    monkeypatch.setattr(observe, "_SCRIPT_TIMEOUT_S", 0.2)
+    obs, page, _ = _observer()
+    for i in range(observe._PARALLEL_BODIES):
+        page.fire("response", _SlowScript(f"https://a.test/lent{i}.js", 60))
+    await asyncio.sleep(0.25)
+    assert not obs._bodies.locked()
+    assert (await obs.finish(1)).dropped == observe._PARALLEL_BODIES
+
+
+async def test_scripts_held_back_do_not_cost_the_others_their_place():
+    """Quatre scripts dont la fin n'arrive pas : les suivants sont lus quand même."""
+    obs, page, _ = _observer()
+    for i in range(observe._PARALLEL_BODIES):
+        page.fire("response", _SlowScript(f"https://a.test/lent{i}.js", 60))
+    page.fire("response", _SlowScript("https://a.test/kit.js", 0))
+    seen = await obs.finish(0.3)
+    assert [s.url for s in seen.scripts if s.size] == ["https://a.test/kit.js"] and _judged(seen) == "unknown"
+
+
+@pytest.mark.parametrize("final", [True, False])
+async def test_what_is_still_being_read_does_not_clear_the_page(tmp_path, final):
+    obs, page, _ = _observer()
+    page.fire("response", _SlowScript("https://a.test/s.js", 60))
+    seen = await obs.finish(0.1, final=final)
+    assert obs.unread == 1 and _judged(seen) == "unknown"
+    assert final or not obs.yara.report().exhausted       # en session, il finira peut-être d'arriver
+
+
+async def test_a_file_evicted_while_it_is_read_does_not_clear_a_session(tmp_path):
+    obs, page, _ = _observer()
+    obs._interactive = True
+    for i in range(observe.MAX_DOWNLOADS + 1):
+        page.fire("download", _Download(tmp_path, f"https://a.test/{i}", f"{i}.zip", hang=not i))
+    seen = await obs.finish(0.3, final=False)
+    assert not any(d.error for d in seen.downloads) and _judged(seen) == "unknown"
+
+
+async def test_scripts_beyond_the_limit_do_not_clear_the_page(monkeypatch):
+    monkeypatch.setattr(observe, "MAX_SCRIPTS", 1)
+    obs, page, _ = _observer()
+    for i in range(2):
+        page.fire("response", _Script(f"https://a.test/{i}.js", b"1"))
+    assert _judged(await obs.finish(2)) == "unknown"
+
+
+@pytest.mark.parametrize("limit", ["announced", "total", "slow", "pending", "unavailable"])
+async def test_an_unread_script_does_not_clear_the_page(monkeypatch, limit):
+    obs, page, _ = _observer()
+    script = _Script("https://a.test/s.js", b"1", fails=limit == "unavailable")
+    if limit == "announced":
+        script.headers = {"content-length": "9000000"}
+    if limit == "total":
+        monkeypatch.setattr(observe, "_MAX_SCRIPTS_TOTAL_BYTES", 0)
+    if limit in ("slow", "pending"):
+        monkeypatch.setattr(observe, "_SCRIPT_TIMEOUT_S", 0.05 if limit == "slow" else 5)
+        monkeypatch.setattr(script, "body", lambda: asyncio.sleep(60))
+    page.fire("response", script)
+    assert _judged(await obs.finish(0.3)) == "unknown"

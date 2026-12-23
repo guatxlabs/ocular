@@ -32,14 +32,23 @@ class _Worker:
     async def evaluate(self, js, arg):
         self.asked.append(js)
         if js == observe.WORKER_SOURCES_JS:
-            answer = [[list(s) for s in self.code], 0] if isinstance(self.code, (list, tuple)) else self.code
+            answer = [[list(s) for s in self.code], []] if isinstance(self.code, (list, tuple)) else self.code
         else:
             answer = self.urls.pop(0) if self.urls else RuntimeError("Target closed")
+        if isinstance(answer, _Raw):
+            return answer.answer
         if isinstance(answer, Exception):
             raise answer
         if answer == "muet":
             await asyncio.sleep(60)
         return answer
+
+
+class _Raw(dict):
+    """Réponse rendue telle quelle."""
+    def __init__(self, answer):
+        super().__init__()
+        self.answer = answer
 
 
 async def _run_worker(monkeypatch, *workers, **limits):
@@ -70,13 +79,13 @@ async def test_worker_requests_and_code_are_reported(monkeypatch):
 
 async def test_a_worker_that_never_shows_its_code_is_counted(monkeypatch):
     seen, _, obs = await _run_worker(monkeypatch, _Worker(RuntimeError("Target closed")))
-    assert seen.dropped == 1 and not obs._workers
+    assert seen.dropped == 1 and not obs._workers and seen.yara.report().exhausted
 
 
 async def test_a_mute_worker_is_counted_once_and_does_not_hold_the_capture(monkeypatch):
     seen, _, _ = await asyncio.wait_for(
         _run_worker(monkeypatch, _Worker("muet"), _BODY_TIMEOUT_S=0.01, _FRAME_TIMEOUT_S=0.05), 2)
-    assert seen.dropped == 1
+    assert seen.dropped == 1 and seen.yara.report().exhausted
 
 
 @pytest.mark.parametrize("code,urls,dropped", [
@@ -102,21 +111,37 @@ async def test_a_worker_cannot_stand_in_for_a_script_of_the_page(monkeypatch):
 async def test_a_worker_sending_more_than_asked_is_not_kept(monkeypatch):
     seen, _, obs = await _run_worker(monkeypatch, _Worker([("blob:x", 1, "x" * 50)]), _MAX_WORKER_SCRIPT_BYTES=10)
     assert (seen.scripts[0].size, seen.scripts[0].sha256, seen.dropped) == (50, None, 1)
-    assert obs._worker_script_bytes == 0
+    assert obs._worker_script_bytes == 0 and seen.yara.report().exhausted
 
 
 async def test_the_code_of_workers_is_bounded(monkeypatch):
     workers = [_Worker([(f"blob:{i}", 1, str(i))]) for i in range(5)]
     seen, _, _ = await _run_worker(monkeypatch, *workers, _MAX_WORKER_SCRIPTS=3)
-    assert len(seen.scripts) == 3 and seen.dropped == 2
+    assert len(seen.scripts) == 3 and seen.dropped == 2 and seen.yara.report().exhausted
 
 
 async def test_sources_a_worker_could_not_read_are_counted(monkeypatch):
     class Partial(_Worker):
         async def evaluate(self, js, arg):
-            return [[], 4] if js == observe.WORKER_SOURCES_JS else await super().evaluate(js, arg)
-    seen, _, _ = await _run_worker(monkeypatch, Partial())
-    assert seen.dropped == 4
+            return [[], [f"https://a.test/{i}.js" for i in range(4)]] if js == observe.WORKER_SOURCES_JS else await super().evaluate(js, arg)
+    seen, _, obs = await _run_worker(monkeypatch, Partial())
+    assert seen.dropped == obs.unread_imports == 4 and seen.yara.report().exhausted
+
+
+@pytest.mark.parametrize("answer", [[[], [None, 3]], [[], 4], [[], {}], [[], "x"]])
+async def test_a_worker_lying_about_what_is_missing_is_not_cleared(monkeypatch, answer):
+    seen, _, _ = await _run_worker(monkeypatch, _Worker(_Raw(answer)))
+    assert seen.dropped >= 1 and seen.yara.report().exhausted
+
+
+@pytest.mark.parametrize("fails,missing", [(False, 0), (True, 2)])
+async def test_what_a_worker_imports_is_known_if_the_page_loaded_it_too(monkeypatch, fails, missing):
+    """reCAPTCHA : son worker importe d'un autre domaine un script que la page charge aussi."""
+    obs, page, _ = _observer()
+    page.fire("worker", _Worker(_Raw([[], ["https://a.test/kit.js"]])))
+    page.fire("response", _Script("https://a.test/kit.js", b"1", fails=fails))
+    seen = await obs.finish(1)
+    assert seen.dropped == missing and seen.yara.report().exhausted == bool(missing)
 
 
 async def test_a_worker_that_stops_answering_is_counted_once(monkeypatch):

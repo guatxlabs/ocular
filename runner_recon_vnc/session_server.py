@@ -821,10 +821,8 @@ async def live() -> dict[str, Any]:
             "verdict": "unknown",
         }
 
-    dom, unread = await _live_dom(page)
+    dom, shadow_missing = await _live_dom(page)
     observer = _state.get("observer")
-    downloads: list[Download] = observer.downloads if observer else []
-    seen = observer.yara.report() if observer else YaraReport()      # scripts et fichiers
 
     analysis, stale = await _live_analysis(dom)
     network = cap.network if cap else []
@@ -845,11 +843,15 @@ async def live() -> dict[str, Any]:
     findings = analysis["findings"]
     truncation["findings_dropped"] += analysis["findings_dropped"]
     truncation["html_chars_dropped"] += analysis["html_chars_dropped"]
-    truncation["other_dropped"] += (observer.dropped if observer else 0) + _forgotten_hosts() + unread
+    truncation["other_dropped"] += (observer.dropped + observer.unread_imports if observer else 0) + _forgotten_hosts() + shadow_missing
     incomplete = _what_is_missing(page)
+    # Après la dernière attente : ce qui s'est achevé pendant l'analyse y est.
+    downloads: list[Download] = observer.downloads if observer else []
+    seen = observer.yara.report() if observer else YaraReport()      # scripts et fichiers
     verdict = worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads), yara_verdict(seen.matches))
     # Même règle que `page_verdict` : ce qui n'a pas été lu n'est jamais « benign ».
-    if verdict == "benign" and (incomplete or seen.exhausted or analysis["exhausted"] or is_empty_document(dom)
+    unread = seen.exhausted or analysis["exhausted"] or (observer is not None and observer.unread)
+    if verdict == "benign" and (incomplete or unread or is_empty_document(dom)
                                 or await is_browser_error_page(page, _ANSWER_TIMEOUT_S)):
         verdict = "unknown"
     payload = {

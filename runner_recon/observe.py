@@ -62,6 +62,9 @@ _SOURCE_CHARS = 500
 # jusqu'à en faire délester le reste.
 _POPUP_URL_CHARS = 2000
 _BODY_TIMEOUT_S = 5
+# Huit pages par navigateur saturent le processeur : relire un script déjà arrivé y prend
+# souvent 3 à 5 s. Trop court, ce délai perdait des scripts ordinaires.
+_SCRIPT_TIMEOUT_S = 20
 # Corps de scripts en mémoire. Le navigateur ne donne un corps qu'ENTIER et
 # décompressé : on borne donc avant la lecture (taille annoncée, resserrée quand
 # elle est compressée), le nombre de lectures simultanées, et le cumul. Une bombe
@@ -112,6 +115,7 @@ class PageObserver:
         self._workers: dict[Any, asyncio.Future] = {}
         self._worker_reads = asyncio.Semaphore(_PARALLEL_BODIES)
         self._unread_workers: set[Any] = set()     # dont le code n'a pas (encore) été lu
+        self._missing_imports: set[str] = set()
         self._worker_scripts: dict[tuple[str, int], tuple[ScriptInfo, asyncio.Future]] = {}
         self._worker_script_bytes = 0
         # Empreintes, pas les adresses : une page les choisit, et elles peuvent être énormes.
@@ -193,7 +197,7 @@ class PageObserver:
         if url in self._scripts:
             return
         if len(self._scripts) >= MAX_SCRIPTS:
-            self.dropped += 1
+            self._skip_script()
             if not self._interactive:
                 return
             _, task = self._scripts.pop(next(iter(self._scripts)))
@@ -231,6 +235,7 @@ class PageObserver:
                 listed = self._make_room_for(info)
             if len(self._reading) >= _MAX_READING or not (listed or self._interactive):
                 info.error = "non lu : trop de téléchargements"
+                self.yara.skip()
                 task = asyncio.ensure_future(_discard(download))
             else:
                 # Lu même sans place : c'est ce qui supprime le fichier, et ce qui révèle
@@ -261,6 +266,8 @@ class PageObserver:
             return False
         for i, (kept, task) in enumerate(self._downloads):
             if not (kept.executable or kept.smuggled):
+                if not task.done():
+                    self.yara.skip()
                 task.cancel()
                 del self._downloads[i]
                 return True
@@ -291,7 +298,7 @@ class PageObserver:
         try:
             self._touch()
             if len(self._workers) >= MAX_WORKERS:
-                self.dropped += 1
+                self._skip_script()
                 return
             self._unread_workers.add(worker)
             self._workers[worker] = asyncio.ensure_future(self._follow_worker(worker))
@@ -349,7 +356,7 @@ class PageObserver:
             except asyncio.TimeoutError:          # occupé : `finish` compte ce qui manque
                 continue
             except Exception:  # noqa: BLE001 - terminé avant d'avoir répondu
-                self.dropped += 1
+                self._skip_script()
             self._unread_workers.discard(worker)
 
     async def _read_worker_sources(self, worker: Any) -> None:
@@ -357,8 +364,10 @@ class PageObserver:
             left = _MAX_WORKER_SCRIPTS_TOTAL_BYTES - self._worker_script_bytes
             room = max(0, min(_MAX_WORKER_SCRIPT_BYTES, left))
             answer = _items(await asyncio.wait_for(worker.evaluate(WORKER_SOURCES_JS, room), _BODY_TIMEOUT_S))
-            sources, missing = answer if len(answer) == 2 else ((), 1)
-            self.dropped += min(missing, MAX_WORKERS) if type(missing) is int and missing > 0 else 0
+            sources, missing = answer if len(answer) == 2 else ((), None)
+            for url in _items(missing)[:_MAX_WORKER_SCRIPTS] if isinstance(missing, list) else [""]:
+                if len(self._missing_imports) < _MAX_WORKER_URLS:      # au-delà, la page est déjà « unknown »
+                    self._missing_imports.add(url[:_POPUP_URL_CHARS] if isinstance(url, str) else "")
             for source in _items(sources)[:MAX_WORKERS]:
                 if len(_items(source)) == 3 and isinstance(source[0], str):
                     self._keep_worker_script(*source, room)
@@ -370,14 +379,14 @@ class PageObserver:
         if key in self._worker_scripts:
             return
         if len(self._worker_scripts) >= _MAX_WORKER_SCRIPTS:
-            self.dropped += 1
+            self._skip_script()
             if not self._interactive:
                 return
             _, task = self._worker_scripts.pop(next(iter(self._worker_scripts)))
             task.cancel()
         info = ScriptInfo(url=key[0], worker=True)
         if text is None or not isinstance(text, str):
-            self.dropped += 1
+            self._skip_script()
             read = _sized(info, size)
         else:
             body = text.encode("latin-1", "replace")
@@ -390,19 +399,31 @@ class PageObserver:
     async def _read_script(self, info: ScriptInfo, resp: Any) -> None:
         with contextlib.suppress(Exception):
             if not self._affordable(getattr(resp, "headers", None) or {}):
-                self.dropped += 1
+                self._skip_script()
                 return
+            # Attendu HORS des places de lecture : un script retenu n'en prive pas les autres.
+            try:
+                await asyncio.wait_for(resp.finished(), _SCRIPT_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                self._skip_script()
+                return
+            except Exception:  # noqa: BLE001 - requête interrompue : la lecture le dira
+                pass
             async with self._bodies:
                 if self._script_bytes >= _MAX_SCRIPTS_TOTAL_BYTES:
-                    self.dropped += 1
+                    self._skip_script()
                     return
                 try:
-                    body = await asyncio.wait_for(resp.body(), _BODY_TIMEOUT_S)
+                    body = await asyncio.wait_for(resp.body(), _SCRIPT_TIMEOUT_S)
                 except Exception:  # noqa: BLE001 - corps retenu, expulsé du cache…
-                    self.dropped += 1
+                    self._skip_script()
                     return
                 self._script_bytes += len(body)
                 await self._describe(info, body)
+
+    def _skip_script(self) -> None:
+        self.dropped += 1
+        self.yara.skip()
 
     async def _describe(self, info: ScriptInfo, body: bytes) -> None:
         digest = await asyncio.to_thread(hashlib.sha256, body)
@@ -441,9 +462,11 @@ class PageObserver:
                 self._downloads.append((info, asyncio.ensure_future(asyncio.sleep(0))))
         except asyncio.TimeoutError:
             info.error = f"non terminé après {self._download_timeout} s"
+            self.yara.skip()
             await _discard(download)
         except Exception as exc:  # noqa: BLE001 - téléchargement annulé, espace épuisé…
             info.error = type(exc).__name__
+            self.yara.skip()
         finally:
             if path:
                 with contextlib.suppress(OSError):
@@ -568,15 +591,20 @@ class PageObserver:
         if final:
             for follower in self._workers.values():
                 follower.cancel()
-        missing += len(self._unread_workers)
         scripts = [*self._scripts.values(), *self._worker_scripts.values()]
         tasks = [task for _, task in [*self._downloads, *scripts]]
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
             missing += len(pending)
-            if final:
-                for task in pending:
-                    task.cancel()
+        missing += len(self._unread_workers) + self.unread_imports
+        unread = self.unread
+        if final:
+            for task in self._being_read():
+                task.cancel()
+        # En session, une copie : ce qui est encore en lecture finira peut-être d'arriver.
+        yara = self.yara if final else self.yara.fork()
+        for _ in range(unread):
+            yara.skip()
         # Des copies : en session, les fiches continuent de se remplir.
         return Observed(
             downloads=self.downloads,
@@ -584,8 +612,24 @@ class PageObserver:
             popups=[*self._closed_popups, *map(_address, self._popups)],
             documents=documents,
             dropped=self.dropped + missing,
-            yara=self.yara,
+            yara=yara,
         )
+
+    def _being_read(self) -> list[Any]:
+        """Fichiers (même évincés de la liste) et scripts dont la lecture n'est pas finie."""
+        scripts = [task for _, task in [*self._scripts.values(), *self._worker_scripts.values()]]
+        return [task for task in [*self._reading, *scripts] if not task.done()]
+
+    @property
+    def unread(self) -> int:
+        return len(self._being_read()) + len(self._unread_workers) + self.unread_imports
+
+    @property
+    def unread_imports(self) -> int:
+        """Scripts qu'un worker a importés sans pouvoir les relire, sauf ceux que la page a
+        chargés aussi : on les a lus par elle."""
+        known = {url for url, (info, _) in self._scripts.items() if info.sha256}
+        return len(self._missing_imports - known)
 
     @property
     def downloads(self) -> list[Download]:

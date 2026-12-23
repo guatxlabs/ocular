@@ -147,6 +147,13 @@ class YaraScan:
                 self._exhausted = True
         self._scan(run, "download", source, sha256, filename)
 
+    def skip(self) -> None:
+        """Un fichier ou un script abandonné avant d'avoir été lu : le noyer, l'alourdir ou le
+        faire traîner n'est pas un moyen d'être innocenté."""
+        with self._lock:
+            self._unscanned += 1
+            self._exhausted = True
+
     def fork(self) -> YaraScan:
         """Les mêmes reconnaissances, un budget neuf : une session se lit plusieurs fois."""
         copy = YaraScan()

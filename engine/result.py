@@ -178,8 +178,8 @@ class YaraMatch(TruncatableEntry):
 class YaraReport(BaseModel):
     """`rules` = 0 : rien n'a été cherché. `unscanned` : contenus non examinés en entier.
     `ignored` : règles que le moteur a refusées. `exhausted` : les règles d'Ocular
-    n'ont pas pu lire un contenu en entier, trop long à examiner ou trop gros. Il a pu être
-    fait pour cela : la page n'est jamais « benign »."""
+    n'ont pas pu lire un contenu en entier : trop long à examiner, trop gros, ou jamais arrivé.
+    Il a pu être fait pour cela : la page n'est jamais « benign »."""
     rules: int = 0
     ignored: int = 0
     unscanned: int = 0
