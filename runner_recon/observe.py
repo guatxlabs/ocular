@@ -511,12 +511,13 @@ class PageObserver:
 
     # -- bilan -------------------------------------------------------------
 
-    async def _documents(self) -> tuple[list[tuple[str, str]], int]:
+    async def documents(self) -> tuple[list[tuple[str, str]], int]:
         """Documents hors du principal, lus EN PARALLÈLE. La borne porte sur les
         iframes ESSAYÉES : portée sur les lectures réussies, une page à cent
         iframes muettes aurait consommé cent délais à la suite.
 
         Rend aussi le nombre de documents qui manquent."""
+        self._forget_closed_popups()
         missing = 0
         reads: list[tuple[str, Awaitable[str]]] = []
         frames: list[tuple[str, Any]] = []
@@ -583,9 +584,8 @@ class PageObserver:
         `final=False` : un simple état des lieux. Rien n'est interrompu."""
         deadline = time.monotonic() + timeout
         documents: list[tuple[str, str]] = []
-        self._forget_closed_popups()
         try:
-            (documents, missing), _ = await asyncio.gather(self._documents(), self._last_look_at_workers())
+            (documents, missing), _ = await asyncio.gather(self.documents(), self._last_look_at_workers())
         except Exception:  # noqa: BLE001 - page morte : on garde le reste
             missing = 1
         unread = missing

@@ -773,7 +773,7 @@ async def test_an_unread_document_does_not_clear_the_page(monkeypatch, limit, fi
     elif limit == "dead":
         async def fails():
             raise RuntimeError("page morte")
-        monkeypatch.setattr(obs, "_documents", fails)
+        monkeypatch.setattr(obs, "documents", fails)
     else:
         name, value = {"count": ("MAX_FRAMES", 1), "total": ("_MAX_DOCUMENTS_TOTAL_CHARS", 10),
                        "length": ("_MAX_DOCUMENT_CHARS", 7)}[limit]

@@ -97,6 +97,13 @@ def env_cap(name: str, default: int, hard_max: int, floor: int = 1) -> int:
     return clamped
 
 
+def max_findings() -> int:
+    """`OCULAR_MAX_FINDINGS`, défaut 5000. Un document de 2 Mio fait de
+    `document.cookie;` répété contient 131 072 occurrences, soit 21,9 Mio de JSON à
+    lui seul. Le surplus est compté dans `OcularResult.truncation.findings_dropped`."""
+    return env_cap("OCULAR_MAX_FINDINGS", 5000, 20000)
+
+
 class _Pair(NamedTuple):
     source_var: str
     source_default: int

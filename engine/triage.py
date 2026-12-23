@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from engine.domain_intel import chain_domains
 from engine.result import DomInfo, Download, StaticFinding, Triage, TriageSignal, Verdict, YaraMatch
 from engine.triage_weights import BUILTIN, MANY_THIRD_PARTIES_THRESHOLD, YOUNG_DOMAIN_DAYS
-from engine.verdict import _CRED, _OBF, _URGENCY, rules_by_document
+from engine.verdict import _CRED, _OBF, _URGENCY, rules_by_document, weighs
 
 
 def _network_hosts(network: list[dict[str, Any]]) -> set[str]:
@@ -81,9 +81,10 @@ def extract_signals(
 ) -> dict[str, tuple[bool, str]]:
     """Un signal par clé -> (présent, detail). Source unique des features,
     rejouée à l'identique par la calibration (pas de dérive train/serve)."""
+    findings = [f for f in findings if weighs(f)]
     documents = rules_by_document(findings)
-    # Obfuscation et sévérité haute : document principal seul, même raison que
-    # `engine.verdict._COLLECTION`. Collecte : n'importe quel document, mais les
+    # Obfuscation et sévérité haute : document principal seul, et pas trop loin
+    # (`engine.verdict.weighs`). Collecte : n'importe quel document, mais les
     # indices doivent être réunis dans LE MÊME.
     severities = {f.severity for f in findings if f.source is None}
     obf = _OBF & documents.get(None, set())

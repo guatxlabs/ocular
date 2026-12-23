@@ -5,6 +5,7 @@ joints en coulisse, et tout ce qu'une session interactive doit relever. Navigate
 le vrai est dans tests/test_blind_spots_integration.py."""
 import asyncio
 import hashlib
+import time
 
 import pytest
 
@@ -13,7 +14,7 @@ import engine.egress_relay as egress_relay
 import runner_recon.capture as cap
 import runner_recon.observe as observe
 import runner_recon_vnc.session_server as ss
-from engine.browser_js import shadow_html
+from engine.browser_js import SHADOW_HTML_JS, shadow_html
 from engine.egress_relay import ContactedHosts, EgressRelay
 from engine.result import Download
 from engine.verdict import compute_capture_verdict
@@ -544,7 +545,7 @@ async def test_live_and_capture_report_what_the_page_did(session_state, tmp_path
             return "t"
 
         async def evaluate(self, js, *_):
-            return '<form action="https://vol.test/p" method="post"></form>' if js == ss.SHADOW_HTML_JS else False
+            return '<form action="https://vol.test/p" method="post"></form>' if js == SHADOW_HTML_JS else False
 
         async def screenshot(self, **_):
             return b"png"
@@ -607,26 +608,124 @@ async def test_live_says_what_the_observer_could_not_keep(session_state):
     class Page(_Page):
         async def content(self):
             return "<p>x</p>"
+
+        async def evaluate(self, *_):
+            raise RuntimeError("page occupée")
     obs = PageObserver(NetworkCapture(keep="last"), interactive=True)
     obs.dropped = 4
     contacts = ContactedHosts(keep="last")
     contacts.dropped = 2
-    ss._state.update(page=Page(), cap=NetworkCapture(keep="last"), observer=obs, contacts=contacts)
+    page = Page()
+    obs.attach(page)
+    ss._state.update(page=page, cap=NetworkCapture(keep="last"), observer=obs, contacts=contacts)
     # 4 de l'observateur, 2 hôtes, et le shadow DOM de cette page, illisible.
     assert (await ss.live())["truncation"]["other_dropped"] == 7
 
 
-async def test_a_long_page_does_not_push_the_shadow_dom_out_of_live():
-    form = '<form action="https://vol.test/p">'
+KIT = ('<p>Votre compte est suspendu : verify your account</p>'
+       '<form action="https://vol.test/p" method="post"><input type="password" name="password"></form>')
 
-    class Page(_Page):
-        async def content(self):
-            return "x" * 2_000_000
 
-        async def evaluate(self, *_):
-            return [form, True]
-    dom, unread = await ss._live_dom(Page())
-    assert dom.index(form) + len(form) < 524_288 and len(dom) == 2_000_000 + len(form) and unread == 1
+class _LivePage(_Page):
+    """Une page, son shadow DOM et ses iframes, telle que `/live` la lit."""
+    def __init__(self, html="<p>x</p>", shadow="", frames=()):
+        super().__init__("https://page.test/")
+        self.html, self.shadow, self.delay = html, shadow, 0.0
+        self.main_frame = _Frame(self.url, html)
+        self.frames = [self.main_frame, *frames]
+
+    async def content(self):
+        await asyncio.sleep(self.delay)
+        return self.html
+
+    async def evaluate(self, js, *_):
+        return [self.shadow, False] if js == SHADOW_HTML_JS else False
+
+
+def _watch(page):
+    obs = PageObserver(NetworkCapture(keep="last"), interactive=True)
+    obs.attach(page)
+    ss._state.update(page=page, cap=NetworkCapture(keep="last"), observer=obs, contacts=None)
+    return obs
+
+
+@pytest.mark.parametrize("where", ["page", "shadow", "frame", "srcdoc", "popup", "far"])
+async def test_live_reads_everything_that_is_on_screen(session_state, where):
+    page = _LivePage(html={"page": KIT, "far": "x" * 3_000_000 + KIT}.get(where, "<p>x</p>"),
+                     shadow=KIT if where == "shadow" else "",
+                     frames=[_Frame({"frame": "https://cadre.test/"}.get(where, "about:blank"), KIT)]
+                     if where in ("frame", "srcdoc") else ())
+    obs = _watch(page)
+    if where == "popup":
+        popup = _LivePage(KIT)
+        popup.url = popup.main_frame.url = "https://popup.test/"
+        obs._on_popup(popup)
+    live = await ss.live()
+    source = {"shadow": "shadow-dom", "frame": "https://cadre.test/", "srcdoc": "about:blank",
+              "popup": "https://popup.test/"}.get(where)
+    assert live["verdict"] == "malicious"
+    assert [(f["action"], f.get("source")) for f in live["forms"]] == [("https://vol.test/p", source)]
+    assert {f["source"] for f in live["findings"]} == {source}
+
+
+@pytest.mark.parametrize("frame,verdict", [(_Frame("https://cadre.test/", "<p>x</p>"), "benign"),
+                                           (_Frame("https://cadre.test/", None), "unknown")])
+async def test_live_is_not_reassuring_about_a_mute_frame(session_state, monkeypatch, frame, verdict):
+    monkeypatch.setattr(observe, "_FRAME_TIMEOUT_S", 0.05)
+    _watch(_LivePage(frames=[frame]))
+    live = await ss.live()
+    assert live["verdict"] == verdict and live["truncation"]["other_dropped"] == (verdict == "unknown")
+
+
+async def test_a_change_in_a_frame_is_seen_by_the_next_poll(session_state):
+    frame = _Frame("https://cadre.test/", "<p>x</p>")
+    _watch(_LivePage(frames=[frame]))
+    assert (await ss.live())["verdict"] == "benign"
+    frame._html = KIT
+    assert (await ss.live())["verdict"] == "malicious"
+
+
+async def test_a_page_that_holds_its_own_reading_still_gets_an_answer(session_state, monkeypatch):
+    monkeypatch.setattr(ss, "_CONTENT_TIMEOUT_S", 0.05)
+    page = _LivePage(KIT, frames=[_Frame("https://cadre.test/", KIT)])
+    page.delay = 30
+    _watch(page)
+    live = await asyncio.wait_for(ss.live(), 2)
+    assert live["verdict"] == "malicious" and live["truncation"]["other_dropped"] == 1
+
+
+async def test_a_long_analysis_answers_now_and_is_ready_later(session_state, monkeypatch):
+    """L'analyse d'une page fabriquée pour être lente ne retient pas la réponse : le
+    panneau dit qu'il n'a pas fini, et le relevé suivant a le résultat."""
+    monkeypatch.setattr(ss, "_ANALYSIS_WAIT_S", 0.05)
+    real, calls = ss._analyze_dom, []
+
+    def slow(*args):
+        calls.append(1)
+        time.sleep(0.4)
+        return real(*args)
+    monkeypatch.setattr(ss, "_analyze_dom", slow)
+    _watch(_LivePage(KIT))
+    first, again = await ss.live(), await ss.live()
+    assert [(p["verdict"], p["analysis_stale"]) for p in (first, again)] == [("unknown", True)] * 2
+    await asyncio.sleep(0.6)
+    ready = await ss.live()
+    assert (ready["verdict"], ready["analysis_stale"], len(calls)) == ("malicious", False, 1)
+
+
+async def test_an_analysis_that_fails_is_tried_again(session_state, monkeypatch):
+    real, fail = ss._analyze_dom, [True]
+
+    def broken(*args):
+        if fail:
+            fail.clear()
+            raise RuntimeError("analyse")
+        return real(*args)
+    monkeypatch.setattr(ss, "_analyze_dom", broken)
+    _watch(_LivePage(KIT))
+    with pytest.raises(RuntimeError):
+        await ss.live()
+    assert not ss._LIVE_INFLIGHT and (await ss.live())["verdict"] == "malicious"
 
 
 @pytest.mark.parametrize("answer,expected", [
@@ -660,6 +759,30 @@ async def test_a_capture_names_the_hosts_and_says_how_many_it_lost(monkeypatch):
     out = []
     await cap.capture_batch([{"job_id": "a", "url": "https://a.test/"}], lambda _, result, __: out.append(result))
     assert out[0].unseen_hosts == ["cache.test"] and out[0].truncation.other_dropped == 3
+
+
+async def test_the_analysis_of_one_page_does_not_freeze_the_others(monkeypatch):
+    """Une page fabriquée pour être longue à analyser retiendrait sinon les lectures de
+    ses voisines, qui passeraient pour muettes."""
+    from tests.test_observe import _shared_browser, _SharedPage
+    _shared_browser(monkeypatch, [_SharedPage()])
+    real, beats, during = cap.build_result, [], []
+
+    def slow(*args, **kwargs):
+        before = len(beats)
+        time.sleep(0.3)
+        during.append(len(beats) - before)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(cap, "build_result", slow)
+
+    async def neighbour():
+        while True:
+            beats.append(1)
+            await asyncio.sleep(0.02)
+    other, out = asyncio.ensure_future(neighbour()), []
+    await cap.capture_batch([{"job_id": "a", "url": "https://a.test/"}], lambda *job: out.append(job))
+    other.cancel()
+    assert len(out) == 1 and during[0] >= 5
 
 
 async def test_a_session_wires_its_page_and_closes_its_relays(session_state, monkeypatch):

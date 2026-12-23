@@ -44,7 +44,7 @@ from engine.result import (
     residual_paths,
     shed_targets,
 )
-from engine.limits import artifact_cap, env_cap as _env_cap_impl, source_budget
+from engine.limits import artifact_cap, env_cap as _env_cap_impl, max_findings, source_budget
 from engine.static import HtmlScan
 from engine.triage import compute_triage
 from ocular_logging import get_logger
@@ -103,7 +103,6 @@ _DEFAULT_MAX_TITLE_BYTES = 32 * 1024            # 32 KiB — `final_url` suit la
 # champ texte dicté par la page est de la même famille que l'URL, le message
 # console et le titre, et 32 Kio est la valeur que leur calibration a retenue.
 _DEFAULT_MAX_TEXT_BYTES = 32 * 1024
-_DEFAULT_MAX_FINDINGS = 5000
 # Budget CUMULÉ du tampon de session — la borne qui manquait.
 #
 # Les plafonds par entrée bornent CHAQUE entrée, jamais leur SOMME : le produit
@@ -292,14 +291,6 @@ def _max_capture_buffer_bytes() -> int:
     mémoire que la page dicte pendant TOUTE la session (cf. tête de module)."""
     return _env_cap("OCULAR_MAX_CAPTURE_BUFFER_BYTES", _DEFAULT_MAX_CAPTURE_BUFFER_BYTES,
                     _HARD_MAX_CAPTURE_BUFFER_BYTES)
-
-
-def _max_findings() -> int:
-    """`OCULAR_MAX_FINDINGS`, défaut 5000. `analyze_html` produit UN finding par
-    match : un DOM de 2 Mio fait de `document.cookie;` répété en produit 131 072,
-    soit 21,9 Mio de JSON à lui seul. Le surplus est compté dans
-    `OcularResult.truncation.findings_dropped`."""
-    return _env_cap("OCULAR_MAX_FINDINGS", _DEFAULT_MAX_FINDINGS, _HARD_MAX_ENTRIES)
 
 
 def _max_network_entries() -> int:
@@ -978,10 +969,11 @@ class ResultBuilder:
         if isinstance(static_findings, HtmlScan):
             _findings = list(static_findings.findings)
             _html_chars_dropped = static_findings.chars_dropped
+            _never_kept = static_findings.findings_dropped
             _yara = static_findings.yara
         else:
             _findings = list(static_findings or [])
-            _html_chars_dropped = 0
+            _html_chars_dropped = _never_kept = 0
             _yara = None
         _dom = dom_info or DomInfo()
         # Choke-point des plafonds, symétrique de celui des artefacts
@@ -1026,8 +1018,8 @@ class ResultBuilder:
         # l'appelant nous a prêté la sienne. Le marqueur reçoit sa propre liste,
         # sans quoi il écrirait dans celle de l'appelant.
         _dom = _dom.model_copy(update={"truncated_fields": list(_dom.truncated_fields)})
-        _findings_cap = _max_findings()
-        _findings_dropped = max(0, len(_findings) - _findings_cap)
+        _findings_cap = max_findings()
+        _findings_dropped = _never_kept + max(0, len(_findings) - _findings_cap)
         _findings = _findings[:_findings_cap]
         _upstream = truncation or Truncation()
         # Ce que CE build vient de retirer, puis somme DÉRIVÉE avec l'amont : un

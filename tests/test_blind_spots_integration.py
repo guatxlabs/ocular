@@ -196,5 +196,7 @@ def test_a_file_handed_over_in_a_session_is_identified(results):
     assert results["live-remise"]["verdict"] == "suspicious"
 
 
-def test_the_live_panel_shows_the_closed_form(results):
-    assert "http://ombre-fermee.test/p" in [f["action"] for f in results["live-piege"]["forms"]]
+def test_the_live_panel_shows_the_closed_forms_of_the_page_and_of_its_frame(results):
+    forms = {f["action"]: f.get("source") for f in results["live-piege"]["forms"]}
+    assert forms["http://ombre-fermee.test/p"] == "shadow-dom"
+    assert forms["http://ombre-du-cadre.test/p"] == "http://localhost:9000/cadre"

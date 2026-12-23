@@ -519,7 +519,7 @@ function mount(app, id, src) {
             el('div.fmatch', { title: f.match || '' }, f.match || ''),
           ]),
           // `source` : détection dans une iframe, une popup ou un shadow DOM.
-          el('span.fline', { title: f.source || '' },
+          el('span.fline', { title: [f.source, f.deep && 'loin dans la page : un indice de code n\'y accuse pas à lui seul'].filter(Boolean).join(' · ') },
             (f.source ? '↪ ' : '') + 'L' + (f.line != null ? f.line : '?')),
         ]));
       });

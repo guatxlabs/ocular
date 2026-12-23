@@ -36,23 +36,20 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS, SHADOW_HTML_JS, shadow_html
+from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard
 from engine.egress_relay import ContactedHosts, FilterUnreachable
-from engine.limits import source_budget
+from engine.limits import max_findings, source_budget
 from engine.result import Download, Incomplete, OcularResult, StealthInfo, Truncation, YaraReport
-from engine.static import extract_forms, extract_mailtos, max_analyzed_html_chars, scan_html
 from engine.urlnorm import url_input_hash
-from engine.verdict import compute_capture_verdict, compute_verdict, worst_verdict, yara_verdict
-from engine.yara_scan import YaraScan
-from engine.wrapper import NetworkCapture, ResultBuilder, _max_findings, wrapper_payload
+from engine.verdict import compute_capture_verdict, worst_verdict, yara_verdict
+from engine.wrapper import NetworkCapture, ResultBuilder, wrapper_payload
 from runner_recon.observe import Observed, PageObserver
 from runner_recon.report import (
     GOTO_LEFT_THE_PAGE,
     NOTHING_OBSERVED,
     dom_info,
     is_browser_error_page,
-    is_empty_document,
     page_verdict,
     scan_page,
     with_dropped,
@@ -406,23 +403,12 @@ async def load(body: dict[str, Any]) -> dict[str, Any]:
 # (le single-flight non plus : sa clef est la même empreinte de DOM). Ce qui
 # borne le coût est dans `engine.static`, en deux temps : des motifs à
 # quantificateurs BORNÉS (coût linéaire en la taille, quelle que soit la forme du
-# contenu) et une FENÊTRE d'analyse `OCULAR_MAX_ANALYZED_HTML_CHARS` (défaut
-# 524 288 caractères) qui borne la taille balayée et déclare ce qu'elle écarte
-# dans `truncation.html_chars_dropped`.
+# contenu) et une FENÊTRE d'analyse `OCULAR_MAX_ANALYZED_HTML_CHARS` qui borne la
+# taille balayée et déclare ce qu'elle écarte dans `truncation.html_chars_dropped`.
+# Chiffres et réglage : docs/DEPLOY-SECURITY.md §2.10 (b bis).
 #
-# CHIFFRES MESURÉS, et seulement eux. Sur cette machine (Python 3.14), chemin
-# complet `scan_html` + `extract_forms` + `extract_mailtos`, batterie de 65
-# formes hostiles dérivées des motifs eux-mêmes, chacune répétée jusqu'au plafond
-# de fenêtre : pire cas 572 à 784 ms selon la charge de la machine (deux
-# exécutions) — contre 5,0 s de timeout `internal_get_json`. Au-delà de la
-# fenêtre, agrandir le document ne coûte plus rien : la même batterie à 4 Mio
-# donne le même ordre de grandeur (704 ms).
-#
-# Ces chiffres sont une MESURE SUR UNE MACHINE, pas une garantie universelle :
-# ils bornent le coût parce que la fenêtre borne la taille, et le rapport au
-# timeout est ce qu'il faut re-mesurer si l'on relève
-# `OCULAR_MAX_ANALYZED_HTML_CHARS` (tests/test_static_bounded.py rejoue la
-# mesure à chaque exécution de la suite et échoue si le pire cas franchit 5,0 s).
+# Ce plafond-là se compte en secondes pour une page fabriquée exprès, et l'échéance
+# du client est de 5,0 s : la réponse n'attend donc l'analyse que `_ANALYSIS_WAIT_S`.
 #
 # Pour référence, l'état AVANT ce correctif, mesuré de la même façon : la forme
 # `eval(` répétée coûtait 27 295 ms à 128 Kio et la forme `<input` 52 608 ms, en
@@ -432,36 +418,34 @@ async def load(body: dict[str, Any]) -> dict[str, Any]:
 _LIVE_ANALYSIS: dict[str, dict[str, Any]] = {}
 
 
-def _analyze_dom(dom: str) -> dict[str, Any]:
-    """Analyse statique complète du DOM courant. SYNCHRONE et pure : appelée via
+def _analyze_dom(dom: str, documents: list[tuple[str, str]], url: str) -> dict[str, Any]:
+    """Analyse complète de ce qui est à l'écran : le document courant, son shadow DOM,
+    ses iframes et ses fenêtres, lus et jugés comme par `/capture`. SYNCHRONE et pure : appelée via
     `run_in_threadpool` pour ne jamais tenir la boucle d'évènements (celle qui
     pilote Camoufox et sert `/health`, `/goto`, `/capture`).
 
     SEUL producteur d'une analyse live — donc le seul endroit où décider ce que
-    la session RETIENT. `_max_findings()` s'applique ICI, avant la mise en mémo,
+    la session RETIENT. `max_findings()` s'applique ICI, avant la mise en mémo,
     et pas plus loin : appliqué à la réponse seulement, il bornait ce que
     l'analyste voit sans borner ce que le conteneur garde. Mesuré avant, DOM
     hostile de 1 Mio : 65 536 détections produites, 5 000 rendues, 65 536
     RETENUES dans `_LIVE_ANALYSIS`, RSS 47 -> 140 Mio après UN poll. Le mémo
     survit tant que le DOM ne change pas : la part écartée n'avait aucune borne.
 
-    Le verdict est calculé sur les détections CONSERVÉES, comme côté batch
-    (`ResultBuilder.build` plafonne aussi avant `compute_triage`)."""
-    scan = scan_html(dom)
-    cap = _max_findings()
-    kept = scan.findings[:cap]
-    yara = YaraScan()
-    yara.read(dom.encode("utf-8", "replace"), content="document", source="")
-    read = yara.report()
+    Le verdict, lui, porte sur toutes les règles vues : en noyer une sous les
+    répétitions d'une autre ne la fait pas disparaître."""
+    page = dom.encode("utf-8", "replace")
+    seen = NOTHING_OBSERVED._replace(documents=documents)
+    scan, info = scan_page(page, seen), dom_info(page, "", url, observed=seen)
+    kept = scan.findings[:max_findings()]
     return {
         "findings": [f.model_dump(mode="json") for f in kept],
-        "findings_dropped": len(scan.findings) - len(kept),
+        "findings_dropped": scan.findings_dropped + len(scan.findings) - len(kept),
         "html_chars_dropped": scan.chars_dropped,
-        "forms": extract_forms(dom),
-        "mailtos": extract_mailtos(dom),
-        "yara": [m.model_dump(mode="json") for m in read.matches],
-        "exhausted": read.exhausted,
-        "verdict": worst_verdict(compute_verdict(kept), yara_verdict(read.matches)),
+        "forms": info.forms,
+        "mailtos": info.mailtos,
+        "yara": [m.model_dump(mode="json") for m in scan.yara.matches] if scan.yara else [],
+        "verdict": page_verdict(page, scan, seen),
     }
 
 
@@ -517,91 +501,93 @@ async def _bounded_scan(fn: Any, *args: Any, **kwargs: Any) -> Any:
 
 
 def _no_analysis() -> dict[str, Any]:
-    """Analyse VIDE, rendue quand la place unique est tenue par un balayage qui
-    n'est pas une analyse live (une `/capture`) et qu'aucune analyse n'est encore
-    connue. Toujours accompagnée de `analysis_stale=True` : le panneau dit qu'il
-    ne montre pas le DOM de ce tour, au lieu d'attendre son tour et de franchir
-    l'échéance du client."""
+    """Analyse VIDE, rendue tant qu'aucune n'est encore connue : la première n'est pas
+    finie, ou une `/capture` tient la place unique. Toujours accompagnée de
+    `analysis_stale=True` : le panneau dit qu'il ne montre pas le DOM de ce tour, au
+    lieu d'attendre son tour et de franchir l'échéance du client."""
     return {"findings": [], "findings_dropped": 0, "html_chars_dropped": 0,
-            "forms": [], "mailtos": [], "yara": [], "exhausted": False, "verdict": compute_verdict([])}
+            "forms": [], "mailtos": [], "yara": [], "verdict": "unknown"}
 
 
-async def _live_analysis(dom: str) -> tuple[dict[str, Any], bool]:
-    """`_analyze_dom` mémoïsé sur `sha256(dom)`, déporté hors de la boucle, à UNE
-    SEULE analyse en vol pour tout le conteneur.
+async def _live_analysis(dom: str, documents: list[tuple[str, str]], url: str) -> tuple[dict[str, Any], bool]:
+    """`_analyze_dom` mémoïsé sur l'empreinte de ce qu'il lit, déporté hors de la
+    boucle, à UNE SEULE analyse en vol pour tout le conteneur.
 
     Rend `(analyse, périmée)`. `périmée=True` signale que l'analyse rendue N'EST
-    PAS celle du DOM demandé : la place unique était prise, et servir le dernier
-    résultat connu coûte O(1) là où attendre son tour coûte N analyses. C'est ce
-    qui borne la latence indépendamment du nombre de polls simultanés.
+    PAS celle du DOM demandé : la place unique était prise, ou l'analyse dure plus que
+    `_ANALYSIS_WAIT_S`. Servir le dernier résultat connu coûte O(1) là où attendre son
+    tour coûte N analyses : c'est ce qui borne la latence, quels que soient le nombre de
+    polls simultanés et ce que la page a mis dans son document. L'analyse trop longue
+    n'est pas perdue : elle finit en arrière-plan, et le tour suivant la trouve.
 
     La péremption est TOUJOURS dite à l'appelant, jamais absorbée : un panneau
     qui affiche une analyse d'un autre tour sans le dire est un angle mort, pas
     une optimisation. Le réseau et la console, eux, restent ceux du tour courant
     (ils viennent du tampon de capture, pas de l'analyse)."""
-    digest = hashlib.sha256(dom.encode("utf-8", "replace")).hexdigest()
+    # `repr` sépare les morceaux : du texte ne passe pas d'un document à l'autre sans être vu.
+    digest = hashlib.sha256(repr((url, dom, documents)).encode("utf-8", "replace")).hexdigest()
     cached = _LIVE_ANALYSIS.get(digest)
     if cached is not None:
         return cached, False
-    inflight = _LIVE_INFLIGHT.get(digest)
-    if inflight is not None:
-        # `shield` : un appelant qui abandonne (poll annulé, client parti) ne doit
-        # pas annuler l'analyse partagée par les autres.
-        return await asyncio.shield(inflight), False
-    if _SCAN_SLOT.locked():
+    running, stale = _LIVE_INFLIGHT.get(digest), False
+    if running is None and (_LIVE_INFLIGHT or _SCAN_SLOT.locked()):
         # La place unique est prise — par l'analyse d'un AUTRE DOM, ou par une
-        # `/capture`. Aucun `await` ne sépare ce test de la prise de place
+        # `/capture`. Aucun `await` ne sépare ce test de l'inscription
         # ci-dessous : deux polls ne peuvent pas la prendre tous les deux.
-        last = next(iter(_LIVE_ANALYSIS.values()), None)
-        if last is not None:
-            return last, True
-        # Premier tour de la session : rien de connu à servir. Si une analyse
-        # live est déjà lancée, on l'attend plutôt que d'en lancer une seconde ;
-        # si la place est tenue par une `/capture`, on rend une analyse vide
-        # DITE périmée plutôt que d'attendre la fin d'un balayage complet.
-        other = next(iter(_LIVE_INFLIGHT.values()), None)
-        if other is None:
-            return _no_analysis(), True
-        return await asyncio.shield(other), True
-    future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-    _LIVE_INFLIGHT[digest] = future
+        # Rien de connu à servir ? On attend l'analyse en vol plutôt que d'en
+        # lancer une seconde ; pas une `/capture`, qui balaye bien plus longtemps.
+        running, stale = next(iter(_LIVE_INFLIGHT.values()), None), True
+        if _LIVE_ANALYSIS or running is None:
+            return _last_analysis(), True
+    if running is None:
+        running = _LIVE_INFLIGHT[digest] = asyncio.ensure_future(_analyze(digest, dom, documents, url))
+        # Consomme un échec que plus personne n'attendrait.
+        running.add_done_callback(lambda task: task.cancelled() or task.exception())
     try:
-        analysis = await _bounded_scan(_analyze_dom, dom)
-    except BaseException as exc:
-        if not future.done():
-            future.set_exception(exc)
-        # Consommé par les attentes ci-dessus ; sans ce retrait, l'exception
-        # resterait non récupérée si personne n'attendait.
-        future.exception()
-        raise
+        # `shield` : un appelant qui abandonne (poll annulé, client parti, délai) ne
+        # doit pas annuler l'analyse partagée par les autres.
+        return await asyncio.wait_for(asyncio.shield(running), _ANALYSIS_WAIT_S), stale
+    except asyncio.TimeoutError:
+        return _last_analysis(), True
+
+
+async def _analyze(digest: str, dom: str, documents: list[tuple[str, str]], url: str) -> dict[str, Any]:
+    try:
+        analysis = await _bounded_scan(_analyze_dom, dom, documents, url)
+        _LIVE_ANALYSIS.clear()  # une seule entrée : le DOM courant
+        _LIVE_ANALYSIS[digest] = analysis
+        return analysis
     finally:
         _LIVE_INFLIGHT.pop(digest, None)
-    _LIVE_ANALYSIS.clear()  # une seule entrée : le DOM courant
-    _LIVE_ANALYSIS[digest] = analysis
-    if not future.done():
-        future.set_result(analysis)
-    return analysis, False
+
+
+def _last_analysis() -> dict[str, Any]:
+    return next(iter(_LIVE_ANALYSIS.values()), None) or _no_analysis()
 
 
 _LIVE_WINDOW = 500
 _ANSWER_TIMEOUT_S = 1.0
+# Lire la page, l'analyser, l'interroger : ensemble, sous les 5 s du client.
+_CONTENT_TIMEOUT_S = 2.0
+_ANALYSIS_WAIT_S = 1.5
 _OBSERVED_TIMEOUT_S = 4.0
 
 
-async def _live_dom(page: Any) -> tuple[str, int]:
-    """Document courant et ses shadow DOM : à l'écran, c'est la même page. Ceux-ci sont
-    glissés dans la première moitié de ce qui sera balayé, sinon un document assez long
-    les en ferait sortir. Rend aussi le nombre de morceaux qui manquent."""
-    try:
-        dom = await page.content()
-    except Exception:  # pragma: no cover - dépend de l'état réel de la page
-        return "", 0
-    try:
-        shadow, cut = shadow_html(await asyncio.wait_for(page.evaluate(SHADOW_HTML_JS), _ANSWER_TIMEOUT_S))
-    except Exception:  # noqa: BLE001 - page occupée
-        return dom, 1
-    half = max_analyzed_html_chars() // 2
-    return dom[:half] + shadow + dom[half:], int(cut)
+async def _on_screen(page: Any, observer: Optional[PageObserver]) -> tuple[str, list[tuple[str, str]], int]:
+    """Le document courant ; ceux qu'il embarque ou a ouverts ; combien il en manque."""
+    async def main() -> tuple[str, int]:
+        try:
+            return await asyncio.wait_for(page.content(), _CONTENT_TIMEOUT_S), 0
+        except Exception:  # noqa: BLE001 - page occupée ou en train de changer
+            return "", 1
+
+    async def others() -> tuple[list[tuple[str, str]], int]:
+        try:
+            return await observer.documents() if observer else ([], 0)
+        except Exception:  # noqa: BLE001 - page morte
+            return [], 1
+    (dom, unread), (documents, missing) = await asyncio.gather(main(), others())
+    return dom, documents, unread + missing
 
 
 def _unseen_hosts() -> list[str]:
@@ -787,9 +773,8 @@ def _fit_live_payload(payload: dict[str, Any], cap: int) -> dict[str, Any]:
 @app.get("/live", dependencies=[Depends(require_session_secret)])
 async def live() -> dict[str, Any]:
     """Panneau live (canal données séparé du flux pixels VNC, ~C4) : appels
-    réseau + console capturés jusqu'ici + analyse statique du DOM COURANT (pas
-    figée à la dernière `/capture`). Réutilise `analyze_html`/`compute_verdict`
-    exactement comme `/capture` — aucune duplication de la mécanique.
+    réseau + console capturés jusqu'ici + analyse de ce qui est À L'ÉCRAN (pas
+    figée à la dernière `/capture`), par les fonctions mêmes de `/capture`.
 
     Bornage `[-500:]` sur le réseau ET la console : `counts` porte le compte
     total NON BORNÉ des éléments émis depuis le début de la session, y compris
@@ -805,7 +790,7 @@ async def live() -> dict[str, Any]:
     `engine.limits` : une page hostile ne peut donc pas se rendre illisible et
     provoquer un `502` à chaque poll pour le restant de la session.
 
-    L'analyse passe par `_live_analysis` : mémoïsée sur l'empreinte du DOM,
+    L'analyse passe par `_live_analysis` : mémoïsée sur l'empreinte des documents,
     exécutée dans le threadpool, à une seule analyse en vol pour tout le
     conteneur, et `analysis_stale` dit quand le résultat rendu vient d'un tour
     précédent."""
@@ -821,10 +806,10 @@ async def live() -> dict[str, Any]:
             "verdict": "unknown",
         }
 
-    dom, shadow_missing = await _live_dom(page)
     observer = _state.get("observer")
+    dom, documents, missing = await _on_screen(page, observer)
 
-    analysis, stale = await _live_analysis(dom)
+    analysis, stale = await _live_analysis(dom, documents, str(getattr(page, "url", "") or ""))
     network = cap.network if cap else []
     console = cap.console if cap else []
     forms, mailtos = analysis["forms"], analysis["mailtos"]
@@ -843,16 +828,15 @@ async def live() -> dict[str, Any]:
     findings = analysis["findings"]
     truncation["findings_dropped"] += analysis["findings_dropped"]
     truncation["html_chars_dropped"] += analysis["html_chars_dropped"]
-    truncation["other_dropped"] += (observer.dropped + observer.unread_imports if observer else 0) + _forgotten_hosts() + shadow_missing
+    truncation["other_dropped"] += (observer.dropped + observer.unread_imports if observer else 0) + _forgotten_hosts() + missing
     incomplete = _what_is_missing(page)
     # Après la dernière attente : ce qui s'est achevé pendant l'analyse y est.
     downloads: list[Download] = observer.downloads if observer else []
     seen = observer.yara.report() if observer else YaraReport()      # scripts et fichiers
     verdict = worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads), yara_verdict(seen.matches))
     # Même règle que `page_verdict` : ce qui n'a pas été lu n'est jamais « benign ».
-    unread = (stale or shadow_missing or seen.exhausted or analysis["exhausted"]
-              or (observer is not None and observer.unread))
-    if verdict == "benign" and (incomplete or unread or is_empty_document(dom)
+    unread = stale or missing or seen.exhausted or (observer is not None and observer.unread)
+    if verdict == "benign" and (incomplete or unread
                                 or await is_browser_error_page(page, _ANSWER_TIMEOUT_S)):
         verdict = "unknown"
     payload = {

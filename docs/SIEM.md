@@ -122,7 +122,8 @@ a été vue. L'événement de fin porte les noms de celles qui pèsent dans le v
 complet, `yara.unscanned` compte les contenus non examinés en entier et `yara.rules` les règles
 chargées : à 0, rien n'a été cherché. `yara.exhausted` : un fichier, un script, une iframe ou une
 popup n'a pas été lu en entier (trop gros, trop lent, trop nombreux, trop long à examiner),
-peut-être exprès ; la page n'est alors jamais `benign`.
+peut-être exprès ; la page n'est alors jamais `benign`. Même règle si `truncation.html_chars_dropped`
+n'est pas nul : la page est trop longue pour avoir été lue en entier.
 
 `status: "error"` n'est pas un verdict. `code: "unreachable"` veut dire qu'aucune adresse du site
 n'acceptait de connexion : aucun navigateur n'a été ouvert (`OCULAR_PREFLIGHT=0` pour l'ouvrir quand

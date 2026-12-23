@@ -163,8 +163,7 @@ def test_concurrent_captures_do_not_starve_the_live_panel():
     est prise, mais DITE périmée, jamais une attente qui franchit l'échéance."""
     pic = {"cur": 0, "peak": 0}
     verrou = threading.Lock()
-    vrai = ss.scan_html
-    assert report.scan_html is vrai
+    vrai = report.scan_html
 
     def _spy(html):
         with verrou:
@@ -182,13 +181,13 @@ def test_concurrent_captures_do_not_starve_the_live_panel():
         ss._LIVE_INFLIGHT.clear()
         ss._state.update(page=_HostilePage(), cap=NetworkCapture(keep="last"),
                          target="https://hostile.test/", kind="url", html_input="")
-        ss.scan_html = report.scan_html = _spy
+        report.scan_html = _spy
         try:
             captures = [ss.capture({}) for _ in range(6)]
             polls = [ss.live() for _ in range(4)]
             return await asyncio.gather(*captures, *polls)
         finally:
-            ss.scan_html = report.scan_html = vrai
+            report.scan_html = vrai
 
     sorties = asyncio.run(_scenario())
     captures, polls = sorties[:6], sorties[6:]

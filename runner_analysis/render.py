@@ -79,7 +79,7 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         profile="analysis",
         target="inline-html",
         input_hash=sha256_ref(html.encode()),
-        verdict=compute_capture_verdict(static_findings, yara=found),
+        verdict=compute_capture_verdict(static_findings, yara=found, unread=scan.chars_dropped > 0),
         dom_info=dom,
         stealth=StealthInfo(engine="chromium"),
         static_findings=scan._replace(yara=found),

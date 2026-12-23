@@ -71,6 +71,13 @@ def _document(finding: StaticFinding) -> str | None:
     return None if finding.source == SHADOW_SOURCE else finding.source
 
 
+def weighs(finding: StaticFinding) -> bool:
+    """Cette détection accuse-t-elle ? Un indice de collecte, toujours. Un indice de code
+    brouillé, seulement dans la page elle-même et dans la partie où il a été calibré : au
+    bout d'une très longue page honnête on finit par en trouver plusieurs, sans rapport."""
+    return finding.rule in _COLLECTION or (_document(finding) is None and not finding.deep)
+
+
 def rules_by_document(findings: Sequence[StaticFinding]) -> dict[str | None, set[str]]:
     """Règles présentes dans CHAQUE document. Une corroboration n'a de sens qu'à
     l'intérieur d'un document : un champ mot de passe ici et un formulaire
@@ -93,18 +100,19 @@ def yara_verdict(matches: Sequence[YaraMatch]) -> Verdict:
 
 
 def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequence[Download] = (),
-                            yara: Optional[YaraReport] = None) -> Verdict:
+                            yara: Optional[YaraReport] = None, unread: bool = False) -> Verdict:
     """Verdict d'une page OUVERTE : le pire des verdicts de ses documents, plus
     ce qu'elle a fait. Un fichier fabriqué dans la page, ou un exécutable, que la
     page télécharge SEULE (sans clic) est au moins `suspicious` ; un exécutable
     FABRIQUÉ dans la page l'est même après un clic — le leurre consiste justement
     à le faire cliquer, alors qu'un export légitime n'est pas un exécutable. En session,
-    rien ne dit qui a cliqué : un exécutable y pèse, un simple export non."""
+    rien ne dit qui a cliqué : un exécutable y pèse, un simple export non.
+
+    `unread` : une partie de la page n'a pas été lue. Ce qui a été vu garde son poids."""
     by_source: dict[str | None, list[StaticFinding]] = {}
     for f in findings:
-        document = _document(f)
-        if document is None or f.rule in _COLLECTION:
-            by_source.setdefault(document, []).append(f)
+        if weighs(f):
+            by_source.setdefault(_document(f), []).append(f)
     verdicts = [compute_verdict(group) for group in by_source.values()]
     verdicts.append(yara_verdict(yara.matches if yara else ()))
     if any((d.trigger == "page" and (d.smuggled or d.executable)) or (d.executable and (d.smuggled or d.trigger == "session"))
@@ -112,5 +120,7 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
         verdicts.append("suspicious")
     verdict = worst_verdict(*verdicts)
     # Un fichier encore en lecture, ou perdu, ne dit rien de bon de la page.
-    unread = any(d.error for d in downloads) or bool(yara and yara.exhausted)
-    return "unknown" if verdict == "benign" and unread else verdict
+    unread = unread or any(d.error for d in downloads) or bool(yara and yara.exhausted)
+    # Du code qui aurait accusé, s'il n'était pas si loin : du remplissage ne le blanchit pas.
+    doubtful = compute_verdict([f for f in findings if _document(f) is None and f.rule not in _COLLECTION]) != "benign"
+    return "unknown" if verdict == "benign" and (unread or doubtful) else verdict

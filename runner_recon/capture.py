@@ -650,8 +650,10 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
                 await asyncio.wait_for(page.context.close(), 5)
 
     incomplete = _what_is_missing(capture, contacts, lost, unread)
-    return build_result(
-        url, screenshots, capture.network, capture.console, dom_html, title,
+    # Hors de la boucle : l'analyse d'une page fabriquée pour être lente dure des secondes,
+    # pendant lesquelles les autres pages du lot ne répondraient plus à temps.
+    return await asyncio.to_thread(
+        build_result, url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=with_dropped(capture.truncation(), contacts.dropped),
         redirect_chain=capture.redirect_chain(), observed=observed, browser_error=browser_error,
         unseen_hosts=contacts.absent_from(capture.network), incomplete=incomplete, engine=engine,

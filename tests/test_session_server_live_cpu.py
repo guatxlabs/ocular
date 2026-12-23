@@ -27,6 +27,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
+import runner_recon.report as report
 import runner_recon_vnc.session_server as ss
 
 _SECRET = "the-live-secret"
@@ -76,9 +77,9 @@ def test_live_analyzes_once_for_two_polls_of_the_same_dom(live_client, monkeypat
             return fn(html)
         return _wrapped
 
-    monkeypatch.setattr(ss, "scan_html", _counting("analyze", ss.scan_html))
-    monkeypatch.setattr(ss, "extract_forms", _counting("forms", ss.extract_forms))
-    monkeypatch.setattr(ss, "extract_mailtos", _counting("mailtos", ss.extract_mailtos))
+    monkeypatch.setattr(report, "scan_html", _counting("analyze", report.scan_html))
+    monkeypatch.setattr(report, "extract_forms", _counting("forms", report.extract_forms))
+    monkeypatch.setattr(report, "extract_mailtos", _counting("mailtos", report.extract_mailtos))
 
     ss._state.update(page=_FakePage(dom), cap=_FakeCap())
 
@@ -97,13 +98,13 @@ def test_live_analyzes_once_for_two_polls_of_the_same_dom(live_client, monkeypat
 
 def test_live_reanalyzes_when_the_dom_changes(live_client, monkeypatch):
     calls = {"n": 0}
-    real_analyze = ss.scan_html
+    real_analyze = report.scan_html
 
     def _counting(html):
         calls["n"] += 1
         return real_analyze(html)
 
-    monkeypatch.setattr(ss, "scan_html", _counting)
+    monkeypatch.setattr(report, "scan_html", _counting)
 
     page = _FakePage("<html><body>rien</body></html>")
     ss._state.update(page=page, cap=_FakeCap())
@@ -124,7 +125,7 @@ def test_live_analysis_runs_off_the_event_loop_thread():
     détruit la session. On vérifie donc où elle tourne, pas combien de temps
     elle dure (mesure déterministe, sans dépendance à la charge machine)."""
     seen: dict[str, int | None] = {"analyze_thread": None, "loop_thread": None}
-    original = ss.scan_html
+    original = report.scan_html
 
     def _spy(html):
         seen["analyze_thread"] = threading.get_ident()
@@ -134,11 +135,11 @@ def test_live_analysis_runs_off_the_event_loop_thread():
         seen["loop_thread"] = threading.get_ident()
         ss._LIVE_ANALYSIS.clear()
         ss._state.update(page=_FakePage("<html><body>lourd</body></html>"), cap=_FakeCap())
-        ss.scan_html = _spy
+        report.scan_html = _spy
         try:
             await ss.live()
         finally:
-            ss.scan_html = original
+            report.scan_html = original
 
     asyncio.run(_scenario())
 

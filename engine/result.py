@@ -101,6 +101,9 @@ class StaticFinding(BaseModel):
     # l'URL de l'iframe / de la popup, ou `shadow-dom`. Une détection ne se
     # corrobore qu'avec celles du MÊME document (cf. engine.verdict).
     source: Optional[str] = None
+    # Loin dans un long document : un indice de code brouillé n'y accuse plus à lui
+    # seul (cf. engine.verdict.weighs).
+    deep: bool = False
 
 
 class DynamicStep(BaseModel):
@@ -253,9 +256,7 @@ class Truncation(BaseModel):
       - `html_chars_dropped` = le document n'a pas été balayé EN ENTIER par
         l'analyse statique (`engine.static.analysis_window`). Ce n'est ni de la
         preuve absente ni un champ coupé : c'est une zone du document où AUCUNE
-        détection n'a été cherchée. Sans ce compteur, un verdict « benign » sur
-        un document partiellement analysé serait indiscernable d'un verdict
-        « benign » sur un document lu en entier ;
+        détection n'a été cherchée, donc la page n'est jamais « benign » ;
       - `over_cap_bytes` = le résultat DÉPASSE ENCORE son plafond après
         délestage complet. Ce n'est pas une amputation, c'est l'aveu que la
         garde n'a pas pu tenir sa promesse : ce qui reste vit dans des champs

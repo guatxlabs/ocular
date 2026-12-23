@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterator
 from typing import Any, NamedTuple, Optional
 
+from engine.limits import max_findings
 from engine.result import Severity, StaticFinding, YaraReport
 
 # --- Budgets de balayage -------------------------------------------------------
@@ -389,25 +390,27 @@ _COMPILED = [(_compile_bounded(p), d, s, _anchors(p)) for p, d, s in PATTERNS]
 # d'`engine.wrapper` : ce budget-ci borne un coût CPU (le moteur `re` balaye des
 # caractères d'un `str` déjà en mémoire), pas une empreinte mémoire. Annoncer des
 # octets ici serait annoncer la mauvaise grandeur.
-_DEFAULT_MAX_ANALYZED_HTML_CHARS = 512 * 1024
+#
+# Calibrée sur des pages réelles : les accueils les plus lourds font de 0,5 à 1,6
+# million de caractères, un très long article d'encyclopédie 3,5.
+_DEFAULT_MAX_ANALYZED_HTML_CHARS = 4 * 1024 * 1024
 _HARD_MAX_ANALYZED_HTML_CHARS = 16 * 1024 * 1024
+# Au-delà, une détection est dite `deep`. Les motifs ont été calibrés sur des documents
+# plus courts que cela : plus on lit, plus on trouve de code ordinaire qui leur ressemble.
+_CALIBRATED_CHARS = 512 * 1024
 _warned_env: set[str] = set()
 
 
 def max_analyzed_html_chars() -> int:
     """`OCULAR_MAX_ANALYZED_HTML_CHARS`, défaut `_DEFAULT_MAX_ANALYZED_HTML_CHARS`
-    (524 288 caractères). Plancher 1, borne haute `_HARD_MAX_ANALYZED_HTML_CHARS`
+    (4 194 304 caractères). Plancher 1, borne haute `_HARD_MAX_ANALYZED_HTML_CHARS`
     (16 777 216) : ce plafond se baisse, il ne se retire pas. Toute valeur
     illisible ou hors bornes est journalisée UNE FOIS par variable (le volume de
     journal ne doit pas être dicté par le trafic de la page).
 
-    CE QUE CETTE FENÊTRE COÛTE, mesuré sur les documents qui la dépassent
-    vraiment (24 009 fichiers HTML réels de la machine de mesure ; balayage
-    complet vs balayage fenêtré) : 100 fichiers dépassent la fenêtre (0,42 %),
-    7 d'entre eux perdent des détections, le pire à 31 vues sur 376 réelles
-    (91,8 % perdues) et un fichier passe de 4 détections à ZÉRO. `chars_dropped`
-    le dit à chaque fois — cf. docs/DEPLOY-SECURITY.md §2.10 (b bis) pour ce que
-    l'analyste doit en faire."""
+    Une page plus longue n'est jamais « benign » : le piège peut être dans la part
+    que personne n'a lue. `chars_dropped` dit combien il en manque — cf.
+    docs/DEPLOY-SECURITY.md §2.10 (b bis)."""
     raw = os.environ.get("OCULAR_MAX_ANALYZED_HTML_CHARS")
     if raw is None:
         return _DEFAULT_MAX_ANALYZED_HTML_CHARS
@@ -452,6 +455,7 @@ class HtmlScan(NamedTuple):
     findings: list[StaticFinding]
     chars_dropped: int
     yara: Optional[YaraReport] = None     # posé par qui balaye aussi avec `engine.yara_scan`
+    findings_dropped: int = 0             # vues, mais au-delà de ce que le résultat gardera
 
 
 def scan_html(html: str) -> HtmlScan:
@@ -473,14 +477,31 @@ def scan_html(html: str) -> HtmlScan:
     matches par position croissante : on compte donc les sauts de ligne PAR
     INTERVALLE DISJOINT depuis le match précédent. La somme des intervalles d'une
     passe vaut la fenêtre une seule fois, à résultat identique (vérifié contre le
-    recomptage naïf dans tests/test_static_linear.py)."""
+    recomptage naïf dans tests/test_static_linear.py).
+
+    Une page peut répéter un motif des centaines de milliers de fois. On n'en garde
+    que ce que le résultat gardera ; une règle vue pour la première fois y prend la place
+    d'une répétition : le verdict porte sur les règles présentes, pas sur leur nombre."""
     html, dropped = analysis_window(html)
     findings: list[StaticFinding] = []
     folded = _fold(html)
+    cap, unkept = max_findings(), 0
+    repeats: list[int] = []     # positions, dans `findings`, de ce qui n'est pas une première
     for rx, description, severity, anchors in _COMPILED:
+        first = True
         cursor = 0     # fin de l'intervalle déjà compté pour ce motif
         line = 1       # numéro de ligne à la position `cursor`
         for m in _occurrences(rx, anchors, html, folded):
+            if len(findings) >= cap:
+                if not first:
+                    unkept += 1
+                    continue
+                if repeats:
+                    del findings[repeats.pop()]     # après elle, que des premières : aucune position ne bouge
+                    unkept += 1
+            if not first:
+                repeats.append(len(findings))
+            first = False
             line += html.count("\n", cursor, m.start())
             cursor = m.start()
             start = max(0, m.start() - 30)
@@ -491,9 +512,10 @@ def scan_html(html: str) -> HtmlScan:
                     match=m.group(0)[:200],
                     line=line,
                     context=html[start : m.end() + 30].replace("\n", " ")[:200],
+                    deep=m.start() >= _CALIBRATED_CHARS,
                 )
             )
-    return HtmlScan(findings, dropped)
+    return HtmlScan(findings, dropped, findings_dropped=unkept)
 
 
 def analyze_html(html: str) -> list[StaticFinding]:

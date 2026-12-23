@@ -38,6 +38,7 @@ from engine.static import (
     UnboundedPatternError,
     _compile_bounded,
     analysis_window,
+    extract_forms,
     max_analyzed_html_chars,
     quantifier_bounds,
     scan_html,
@@ -240,18 +241,18 @@ def test_exotic_forms_are_linear_in_size(nom, unit):
 
 
 def test_every_pattern_derived_amorce_stays_under_the_live_timeout():
-    """Chaque amorce dérivée d'un motif, à la TAILLE MAXIMALE que l'analyse
-    accepte de balayer. C'est le pire cas atteignable, pas un échantillon : la
-    fenêtre interdit d'aller au-delà. Mesuré ici avec une marge large parce que
+    """Le pire cas atteignable, à la TAILLE MAXIMALE que l'analyse accepte de
+    balayer : la fenêtre interdit d'aller au-delà. Le coût étant linéaire (testé
+    ci-dessous), chaque amorce est classée sur un huitième de fenêtre, et les plus
+    chères sont mesurées en entier. Mesuré ici avec une marge large parce que
     le seuil qui compte est opérationnel (5,0 s = 502 sur `/live`), pas une
     performance machine."""
     window = max_analyzed_html_chars()
-    pires: list[tuple[float, str]] = []
-    for amorce in _amorces():
-        doc = amorce * max(1, window // len(amorce))
-        pires.append((_cost_ms(doc), amorce))
-    pires.sort(reverse=True)
-    pire_ms, pire_amorce = pires[0]
+    def cout(amorce: str, taille: int) -> float:
+        return _cost_ms(amorce * max(1, taille // len(amorce)))
+    cheres = sorted(_amorces(), key=lambda a: cout(a, window // 8), reverse=True)[:4]
+    pire_ms, pire_amorce = max((cout(a, window), a) for a in cheres)
+    print(f"pire cas : {pire_ms:.0f} ms, {pire_amorce!r}")
     assert pire_ms < LIVE_TIMEOUT_S * 1000, (
         f"amorce {pire_amorce!r} : {pire_ms:.0f} ms au plafond de fenêtre "
         f"({window} caractères) — au-delà de {LIVE_TIMEOUT_S} s, chaque poll "
@@ -317,9 +318,29 @@ def test_findings_built_by_hand_declare_no_html_truncation():
 
 def test_the_window_cap_can_be_lowered_but_not_removed(monkeypatch):
     for raw, attendu in (("0", 1), ("-5", 1), ("999999999999", 16 * 1024 * 1024),
-                         ("pasunnombre", 512 * 1024), ("65536", 65536)):
+                         ("pasunnombre", 4 * 1024 * 1024), ("65536", 65536)):
         monkeypatch.setenv("OCULAR_MAX_ANALYZED_HTML_CHARS", raw)
         assert max_analyzed_html_chars() == attendu, f"valeur {raw!r}"
+
+
+def test_a_trap_far_into_a_long_page_is_found():
+    """Trois des pages d'accueil les plus visitées dépassent 1 Mo : ce qui vit au-delà
+    du premier demi-million de caractères doit être lu aussi."""
+    form = '<form action="https://vol.test/p" method="post"><input type="password"></form>'
+    doc = "<p>texte</p>" * 290_000 + form
+    scan = scan_html(doc)
+    assert scan.chars_dropped == 0 and {"Password input field", "External form action"} <= {f.rule for f in scan.findings}
+    assert extract_forms(doc) == [{"action": "https://vol.test/p", "method": "POST"}]
+
+
+def test_a_flood_of_one_pattern_hides_no_other(monkeypatch):
+    """Une page peut répéter un motif des centaines de milliers de fois : les détections
+    gardées restent bornées, le reste est compté, et chaque règle présente figure."""
+    monkeypatch.setenv("OCULAR_MAX_FINDINGS", "200")
+    tail = "<p>verify your account</p><input type=\"password\">"
+    scan, calm = scan_html("atob(" * 50_000 + tail), scan_html("atob(" + tail)
+    assert len(scan.findings) <= 200 and {f.rule for f in scan.findings} == {f.rule for f in calm.findings}
+    assert len(scan.findings) + scan.findings_dropped == 49_999 + len(calm.findings)
 
 
 # --- 4. non-régression de CONTENU sur des documents réalistes -----------------

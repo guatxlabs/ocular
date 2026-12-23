@@ -80,7 +80,7 @@ def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
     détection secondaire NOMME son document : le verdict ne corrobore qu'à
     l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`)."""
     main = _scan(dom_html)
-    findings, dropped = list(main.findings), main.chars_dropped
+    findings, dropped, unkept = list(main.findings), main.chars_dropped, main.findings_dropped
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.read(dom_html, content="document", source="")
     for source, html in observed.documents:
@@ -88,17 +88,17 @@ def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
         scan = scan_html(html)
         findings += [f.model_copy(update={"source": source}) for f in scan.findings]
         dropped += scan.chars_dropped
-    return HtmlScan(findings, dropped, yara.report())
+        unkept += scan.findings_dropped
+    return HtmlScan(findings, dropped, yara.report(), unkept)
 
 
 def page_verdict(dom_html: bytes, scan: HtmlScan, observed: Observed, browser_error: bool = False) -> Verdict:
-    """Jamais `benign` si le document PRINCIPAL n'a pas été lu : navigateur mort,
+    """Jamais `benign` si le document PRINCIPAL n'a pas été lu en entier : navigateur mort,
     connexion refusée, page qui retient sa propre lecture, URL qui livre un
     fichier. Sans cela, faire ÉCHOUER la capture suffisait à passer — ou ouvrir
     une popup anodine à côté. Ce qui a été vu ailleurs garde son poids."""
-    verdict = compute_capture_verdict(scan.findings, observed.downloads, scan.yara)
-    unread = is_empty_document(dom_html.decode("utf-8", "replace"))
-    return "unknown" if (unread or browser_error) and verdict == "benign" else verdict
+    unread = browser_error or scan.chars_dropped > 0 or is_empty_document(dom_html.decode("utf-8", "replace"))
+    return compute_capture_verdict(scan.findings, observed.downloads, scan.yara, unread)
 
 
 # Ce que `content()` rend d'un `about:blank`.

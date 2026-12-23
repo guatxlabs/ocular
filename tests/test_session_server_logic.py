@@ -4,7 +4,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 import runner_recon_vnc.session_server as ss
+from engine.browser_js import SHADOW_HTML_JS
 from engine.egress_relay import ContactedHosts
+from engine.static import scan_html
+from engine.verdict import compute_verdict
 from engine.wrapper import NetworkCapture
 from runner_recon_vnc.session_server import build_capture_result
 
@@ -137,7 +140,7 @@ def test_live_with_page_returns_network_findings_counts_verdict(live_client):
             return dom_html
 
         async def evaluate(self, js, *_):
-            return ["", False] if js == ss.SHADOW_HTML_JS else False
+            return ["", False] if js == SHADOW_HTML_JS else False
 
     class _FakeCap:
         network = network_entries
@@ -151,7 +154,7 @@ def test_live_with_page_returns_network_findings_counts_verdict(live_client):
 
     # reflète le réseau/console capturés et l'analyse statique du DOM courant —
     # mêmes fonctions que /capture (aucune duplication de la mécanique).
-    expected_findings = ss.scan_html(dom_html).findings
+    expected_findings = scan_html(dom_html).findings
     assert body["network"] == network_entries
     assert body["console"] == console_entries
     assert len(body["findings"]) == len(expected_findings) > 0
@@ -160,7 +163,7 @@ def test_live_with_page_returns_network_findings_counts_verdict(live_client):
         "forms": 0, "mailtos": 0,  # ce DOM n'a ni formulaire ni mailto
     }
     assert body["forms"] == [] and body["mailtos"] == []
-    assert body["verdict"] == ss.compute_verdict(expected_findings)
+    assert body["verdict"] == compute_verdict(expected_findings)
 
 
 def test_live_dom_content_failure_falls_back_to_empty_dom(live_client):

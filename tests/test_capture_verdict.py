@@ -165,3 +165,56 @@ def test_lookup_is_cached_but_failures_are_retried(monkeypatch):
         cached_lookup(d)
     assert calls == ["a.test", "panne.test", "panne.test", "b.test", "c.test"]
     assert list(domain_intel._cache) == ["b.test", "c.test"]        # borné, la plus ancienne sort
+
+
+@pytest.mark.parametrize("rules,verdict", [((), "unknown"), (("Dynamic code evaluation", "Base64 decode"), "malicious")])
+def test_a_page_too_long_to_be_read_is_not_cleared(rules, verdict):
+    """Le piège peut être dans la part que personne n'a lue ; ce qui a été vu garde son poids."""
+    from engine.static import HtmlScan
+    from runner_recon.report import NOTHING_OBSERVED, page_verdict
+    findings = [_f(rule) for rule in rules]
+    assert page_verdict(b"<p>x</p>", HtmlScan(findings, 1), NOTHING_OBSERVED) == verdict
+    assert compute_capture_verdict(findings, unread=True) == verdict
+    assert compute_capture_verdict([]) == page_verdict(b"<p>x</p>", HtmlScan([], 0), NOTHING_OBSERVED) == "benign"
+
+
+def test_what_a_scan_did_not_keep_reaches_the_result():
+    from engine.static import HtmlScan
+    from engine.wrapper import ResultBuilder
+    result, _ = ResultBuilder().build(job_id="j", profile="analysis", target="t", input_hash=None, verdict="benign",
+                                      static_findings=HtmlScan([_f("a")], 0, findings_dropped=7))
+    assert result.truncation.findings_dropped == 7
+
+
+def test_the_flood_of_a_frame_is_counted_too(monkeypatch):
+    from runner_recon.report import NOTHING_OBSERVED, scan_page
+    monkeypatch.setenv("OCULAR_MAX_FINDINGS", "100")
+    seen = NOTHING_OBSERVED._replace(documents=[("https://cadre.test/", "atob(" * 1000)])
+    scan = scan_page(b"atob(" * 1000, seen)
+    assert len(scan.findings) + scan.findings_dropped == 2000 and len(scan.findings) <= 200
+
+
+_LOADER = "<script>eval(atob('eA=='))</script>"
+_LURE = '<p>verify your account</p><form action="https://vol.test/p"><input type="password" name="password"></form>'
+
+
+@pytest.mark.parametrize("html,verdict,signals", [
+    (_LOADER, "malicious", {"obfuscation_cluster", "high_severity_finding"}),
+    ("x" * 600_000 + _LOADER, "unknown", set()),
+    ("<script>eval('x')</script>" + "x" * 600_000 + "<script>atob('eA==')</script>", "suspicious",
+     {"obfuscation_single", "high_severity_finding"}),
+    ("<script>atob('eA==')</script>" + "x" * 600_000 + "<script>unescape('x')</script>", "unknown", {"obfuscation_single"}),
+    ("x" * 600_000 + "<script>document.write('x')</script>", "benign", set()),
+    ("x" * 600_000 + _LURE, "malicious", {"cred_and_urgency", "cred_external_form", "external_form"}),
+], ids=["près", "loin", "un de chaque", "réunis de loin", "un seul, loin", "formulaire loin"])
+def test_signs_of_hidden_code_weigh_where_they_were_calibrated(html, verdict, signals):
+    """Une grande page honnête finit par en contenir plusieurs, loin les uns des autres :
+    lue en entier, l'une des plus visitées passait pour malveillante. Au-delà du premier
+    demi-million de caractères ils n'accusent plus, mais ils retirent « benign », sinon
+    du remplissage suffirait à les cacher. Un formulaire piégé, lui, compte partout."""
+    from engine.triage import extract_signals
+    from runner_recon.report import NOTHING_OBSERVED, page_verdict, scan_page
+    scan = scan_page(html.encode(), NOTHING_OBSERVED)
+    assert page_verdict(html.encode(), scan, NOTHING_OBSERVED) == verdict
+    present = {k for k, (on, _) in extract_signals(scan.findings, [], [], DomInfo()).items() if on}
+    assert present == signals

@@ -395,17 +395,19 @@ def test_the_live_panel_judges_with_the_rules(local, monkeypatch, html, download
         if exhausted == "meanwhile":     # abandonné pendant l'analyse du document
             analyse = ss._live_analysis
 
-            async def analysis(dom):
+            async def analysis(*args):
                 observer.yara.skip()
-                return await analyse(dom)
+                return await analyse(*args)
             monkeypatch.setattr(ss, "_live_analysis", analysis)
         if exhausted == "stale":         # l'analyse rendue est celle d'un autre document
-            async def other(dom):
+            async def other(*_):
                 return ss._no_analysis(), True
             monkeypatch.setattr(ss, "_live_analysis", other)
         if exhausted == "document":
             monkeypatch.setattr(ys, "BUDGET_S", 0.0)
-        ss._state.update(page=_LivePage(html, cut=exhausted == "shadow"), cap=NetworkCapture(keep="last"), observer=observer, contacts=None)
+        page = _LivePage(html, cut=exhausted == "shadow")
+        observer.attach(page)
+        ss._state.update(page=page, cap=NetworkCapture(keep="last"), observer=observer, contacts=None)
         return await ss.live()
     try:
         live = asyncio.run(poll())
