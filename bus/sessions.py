@@ -9,6 +9,9 @@ from typing import Optional
 
 _PREFIX = "ocular:session:"
 _CMD_QUEUE_KEY = "ocular:session-cmds"
+# Hors de `_PREFIX` : la cause d'un échec n'est pas une session, rien ne doit l'y compter.
+_FAILURE_PREFIX = "ocular:session-failure:"
+_FAILURE_TTL_S = 900
 
 
 def _iso_to_epoch(iso: str) -> float:
@@ -178,6 +181,22 @@ class SessionRegistry:
                 # qui le retire de la réponse (comme le token), pas ce registre.
                 out.append(sess)
         return out
+
+    def fail(self, session_id: str, code: str) -> None:
+        """Note pourquoi une session a échoué. Survit un quart d'heure à la session, que le
+        serveur détruit aussitôt : sans quoi l'analyste ne lirait qu'un 404. La première
+        cause reste. Sans effet si la session a déjà été supprimée."""
+        owner = self._r.hget(self._key(session_id), "owner")
+        if owner is None:
+            return
+        owner = owner.decode() if isinstance(owner, bytes) else owner
+        self._r.set(_FAILURE_PREFIX + session_id, json.dumps({"owner": owner, "code": code}),
+                    nx=True, ex=_FAILURE_TTL_S)
+
+    def failure(self, session_id: str) -> Optional[dict]:
+        """`{"owner", "code"}` d'une session qui a échoué, ou None."""
+        raw = self._r.get(_FAILURE_PREFIX + session_id)
+        return json.loads(raw) if raw else None
 
     def delete(self, session_id: str) -> None:
         self._r.delete(self._key(session_id))

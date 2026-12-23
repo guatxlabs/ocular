@@ -11,9 +11,11 @@ jusqu'à son TTL, sans que PERSONNE ne puisse la supprimer.
 Le contrat retenu :
   • `POST /sessions` -> **202** immédiat, même corps (`{session_id, token}`) ;
   • `GET /sessions/{id}` -> sonde de disponibilité, états `pending` /
-    `starting` / `ready`, soumise au MÊME contrôle d'appartenance que les autres
+    `starting` / `ready` / `failed`, soumise au MÊME contrôle d'appartenance que les autres
     routes de session (404 indistinguable, admin passe outre).
 """
+import http.server
+import threading
 import time
 
 import fakeredis
@@ -24,6 +26,7 @@ import web.app as app_mod
 from bus.queue import RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
 from web.app import app, get_cmd_queue, get_queue, get_session_registry
+from web.internal_http import internal_health
 
 _SID = "sess-0123456789ab"
 _ALICE = "alice@example.org"
@@ -78,10 +81,10 @@ def _seed(registry: SessionRegistry, owner: str, *, sid: str = _SID, container: 
     )
 
 
-def _health(monkeypatch, ok: bool):
+def _health(monkeypatch, ok: bool, code: str | None = None):
     """Doublure du `/health` interne du session_server (le seul contrôle qui
     distingue `starting` de `ready`)."""
-    monkeypatch.setattr(app_mod, "_internal_get_ok", lambda url, timeout=2.0: ok)
+    monkeypatch.setattr(app_mod, "_internal_health", lambda url: (ok, code))
 
 
 # =============================================================================
@@ -164,7 +167,7 @@ def test_state_pending_does_not_probe_health(monkeypatch):
     _seed(registry, owner="token", container="")
     calls = []
     monkeypatch.setattr(
-        app_mod, "_internal_get_ok", lambda url, timeout=2.0: calls.append(url) or False
+        app_mod, "_internal_health", lambda url: calls.append(url) or (False, None)
     )
 
     assert client.get(f"/sessions/{_SID}").json()["state"] == "pending"
@@ -407,8 +410,9 @@ def test_bootstrap_pushes_load_for_inline_html(monkeypatch):
 def test_bootstrap_stops_the_session_when_it_never_becomes_ready(monkeypatch):
     """Filet de sécurité conservé du contrat synchrone : un conteneur qui ne
     démarre pas est stoppé, il n'immobilise pas 4 Go jusqu'à son TTL. Le client,
-    lui, verra un 404 sur la sonde — un échec terminal."""
+    lui, lit la cause sur la sonde — un échec terminal."""
     registry = SessionRegistry(fakeredis.FakeStrictRedis())
+    _seed(registry, owner="token")
     redis_client = fakeredis.FakeStrictRedis()
     cmd_queue = SessionCmdQueue(redis_client)
     monkeypatch.setattr(app_mod, "_wait_session_ready", lambda *a, **k: False)
@@ -417,3 +421,99 @@ def test_bootstrap_stops_the_session_when_it_never_becomes_ready(monkeypatch):
     app_mod._session_bootstrap(registry, cmd_queue, _SID, "sec", "https://example.com/", None)
 
     assert cmd_queue.dequeue_cmd(timeout=1) == {"action": "stop", "session_id": _SID}
+    assert registry.failure(_SID)["code"] == "start_timeout"
+
+
+# =============================================================================
+# 6. Une session qui échoue dit POURQUOI, même une fois détruite
+# =============================================================================
+
+@pytest.mark.parametrize("code", ["no_egress", "browser_failed"])
+def test_a_failed_start_is_told_at_once_and_after_the_session_is_gone(monkeypatch, code):
+    client, registry, _ = _stack(monkeypatch)
+    _seed(registry, owner="token")
+    _health(monkeypatch, False, code)
+
+    before = client.get(f"/sessions/{_SID}")
+    registry.delete(_SID)                    # le serveur l'a détruite entre deux sondes
+    after = client.get(f"/sessions/{_SID}")
+
+    for reply in (before, after):
+        body = reply.json()
+        assert reply.status_code == 200
+        assert (body["state"], body["ready"], body["code"]) == ("failed", False, code)
+        assert body["error"]
+        assert _CAP_SECRET not in reply.text and _WS_TOKEN not in reply.text
+
+
+def test_every_cause_has_its_sentence(monkeypatch):
+    client, registry, _ = _stack(monkeypatch)
+    said = set()
+    for code in ("no_egress", "browser_failed", "launch_failed", "start_timeout"):
+        registry.client.flushall()
+        _seed(registry, owner="token")
+        registry.fail(_SID, code)
+        said.add(client.get(f"/sessions/{_SID}").json()["error"])
+    assert len(said) == 4
+
+
+def test_the_cause_is_told_to_the_owner_only(monkeypatch):
+    client, registry, _ = _stack(monkeypatch, forward_auth=True)
+    _seed(registry, owner=_ALICE)
+    registry.fail(_SID, "no_egress")
+    registry.delete(_SID)
+
+    foreign = client.get(f"/sessions/{_SID}", headers=_as(_BOB))
+    unknown = client.get("/sessions/sess-ffffffffffff", headers=_as(_BOB))
+    assert foreign.status_code == unknown.status_code == 404
+    assert foreign.json() == unknown.json()
+    assert client.get(f"/sessions/{_SID}", headers=_as(_ALICE)).json()["code"] == "no_egress"
+
+
+def test_the_server_gives_up_as_soon_as_the_start_failed(monkeypatch):
+    """Sans quoi le conteneur garde sa mémoire, et sa place, jusqu'à l'échéance."""
+    registry = SessionRegistry(fakeredis.FakeStrictRedis())
+    cmd_queue = SessionCmdQueue(fakeredis.FakeStrictRedis())
+    _seed(registry, owner="token")
+    _health(monkeypatch, False, "no_egress")
+    monkeypatch.setattr(app_mod, "_internal_post_json", lambda *a, **k: pytest.fail("navigué !"))
+    monkeypatch.setenv("OCULAR_SESSION_READY_TIMEOUT", "20")
+
+    t0 = time.monotonic()
+    app_mod._session_bootstrap(registry, cmd_queue, _SID, "sec", "https://example.com/", None)
+
+    assert time.monotonic() - t0 < 5
+    assert cmd_queue.dequeue_cmd(timeout=1) == {"action": "stop", "session_id": _SID}
+    assert registry.failure(_SID)["code"] == "no_egress"
+
+
+@pytest.mark.parametrize("status, body, expected", [
+    (200, b'{"ok": true}', (True, None)),
+    (503, b'{"ok": false, "state": "starting"}', (False, None)),
+    (503, b'{"ok": false, "state": "error", "code": "no_egress"}', (False, "no_egress")),
+    # Le conteneur a pu être compromis : seuls les codes prévus passent.
+    (503, b'{"code": "<img src=x>"}', (False, None)),
+    (503, b'{"code": ["no_egress"]}', (False, None)),
+    (503, b'["no_egress"]', (False, None)),
+    (503, b'{"code": "no_egress", "x": "' + b"a" * 5000 + b'"}', (False, None)),
+    (503, b"\xff\xfe", (False, None)),
+])
+def test_the_health_reply_is_read_with_care(status, body, expected):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        assert internal_health(f"http://127.0.0.1:{server.server_port}/health") == expected
+
+
+def test_no_answer_is_not_a_failure():
+    """Un conteneur qui démarre n'écoute pas encore."""
+    assert internal_health("http://127.0.0.1:1/health") == (False, None)

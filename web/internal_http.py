@@ -12,6 +12,7 @@ import json
 import logging
 import urllib.error
 import urllib.request
+from typing import Optional
 
 from engine.limits import PAIRS, env_cap, resolve
 
@@ -60,13 +61,28 @@ def session_host(session_id: str) -> str:
     return f"ocular-sess-{session_id}"
 
 
-def internal_get_ok(url: str, timeout: float = 2.0) -> bool:
-    """GET interne (health) via la bibliothèque standard uniquement."""
+# Pannes qu'un conteneur de session peut déclarer. Il a pu être compromis : rien d'autre
+# de sa réponse n'est repris.
+_HEALTH_FAILURES = frozenset({"no_egress", "browser_failed"})
+_MAX_HEALTH_BYTES = 1024
+
+
+def internal_health(url: str, timeout: float = 2.0) -> tuple[bool, Optional[str]]:
+    """`(prête, panne)` d'une session. Pas de réponse, ou une réponse illisible : ni l'un ni
+    l'autre, elle démarre encore."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
-            return 200 <= resp.status < 300
-    except (urllib.error.URLError, OSError, ValueError):
-        return False
+            return 200 <= resp.status < 300, None
+    except urllib.error.HTTPError as exc:
+        try:
+            with exc:
+                body = json.loads(exc.read(_MAX_HEALTH_BYTES))
+        except (OSError, ValueError):
+            return False, None
+        code = body.get("code") if isinstance(body, dict) else None
+        return False, code if isinstance(code, str) and code in _HEALTH_FAILURES else None
+    except (OSError, ValueError):
+        return False, None
 
 
 def internal_post_json(url: str, payload: dict, secret: str, timeout: float = 5.0) -> bool:

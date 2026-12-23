@@ -56,6 +56,9 @@ DOC_LIVE_JSON_BYTES = 8 * 1024 * 1024
 
 
 class _FakePage:
+    def is_closed(self):
+        return False
+
     def __init__(self, dom: str = "<html><body>x</body></html>") -> None:
         self._dom = dom
 
@@ -73,6 +76,9 @@ class _MutatingPage:
     """DOM qui change d'UN OCTET à chaque lecture : ni le mémo ni le
     single-flight ne peuvent le dédupliquer. C'est la forme qui fabrique N
     analyses pour N polls simultanés."""
+
+    def is_closed(self):
+        return False
 
     def __init__(self, body: str = "<html><body>x</body></html>") -> None:
         self._body = body

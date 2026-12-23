@@ -3,11 +3,13 @@
 """Du relevé d'une page OUVERTE à ses conclusions : documents balayés, formulaires,
 verdict. Commun à la capture automatique (`runner_recon.capture`) et à la session
 interactive (`runner_recon_vnc.session_server`) : un même relevé donne le même verdict.
-Aucun navigateur ici."""
+Aucun navigateur n'est lancé ici."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urljoin
 
 from engine.result import DomInfo, Truncation, Verdict
@@ -90,12 +92,27 @@ def page_verdict(dom_html: bytes, scan: HtmlScan, observed: Observed, browser_er
     fichier. Sans cela, faire ÉCHOUER la capture suffisait à passer — ou ouvrir
     une popup anodine à côté. Ce qui a été vu ailleurs garde son poids."""
     verdict = compute_capture_verdict(scan.findings, observed.downloads)
-    unread = not _EMPTY_DOCUMENT_RE.sub("", dom_html.decode("utf-8", "replace")).strip()
+    unread = is_empty_document(dom_html.decode("utf-8", "replace"))
     return "unknown" if (unread or browser_error) and verdict == "benign" else verdict
 
 
 # Ce que `content()` rend d'un `about:blank`.
 _EMPTY_DOCUMENT_RE = re.compile(r"</?(?:html|head|body)>|<!doctype html>", re.IGNORECASE)
+
+
+def is_empty_document(dom: str) -> bool:
+    return not _EMPTY_DOCUMENT_RE.sub("", dom).strip()
+
+
+async def is_browser_error_page(page: Any, timeout: float) -> bool:
+    """Le document affiché vient-il du navigateur, et non du site ? Connexion refusée
+    ou coupée, nom introuvable, certificat rejeté : sans cela, un site qui n'a
+    jamais répondu était jugé « benign ». Ne sert qu'à retirer un « benign » : un
+    site qui imiterait cet état n'efface aucun indice."""
+    with contextlib.suppress(Exception):
+        uri = await asyncio.wait_for(page.evaluate("document.documentURI"), timeout)
+        return str(uri).startswith(("about:neterror", "about:certerror"))
+    return False
 
 
 def with_dropped(truncation: Optional[Truncation], dropped: int) -> Truncation:

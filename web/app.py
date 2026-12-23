@@ -429,7 +429,7 @@ from web.internal_http import (  # noqa: E402
     CaptureError as _CaptureError,
     internal_capture as _internal_capture,
     internal_get_json as _internal_get_json,
-    internal_get_ok as _internal_get_ok,
+    internal_health as _internal_health,
     internal_post_json as _internal_post_json,
     session_host as _session_host,
 )
@@ -554,17 +554,27 @@ def _owned_session_or_404(conn, registry: SessionRegistry, session_id: str) -> d
 
 
 # --- Disponibilité d'une session : états et sonde ----------------------------
-# Trois états, DANS CET ORDRE (une session ne recule jamais) :
+# Trois états, DANS CET ORDRE (une session ne recule jamais), et une fin :
 #   "pending"  — l'entrée registre existe (réservation posée par le broker) mais
 #                le conteneur n'est PAS encore lancé (`container` vide) ;
 #   "starting" — conteneur lancé, mais son `session_server` ne répond pas encore
 #                `/health` (Xvfb + navigateur + websockify démarrent) ;
-#   "ready"    — `/health` répond : le WS noVNC et /capture sont utilisables.
+#   "ready"    — `/health` répond : le WS noVNC et /capture sont utilisables ;
+#   "failed"   — définitif, avec sa cause (`SESSION_FAILURES`). Lisible par son
+#                propriétaire un moment encore après la destruction de la session.
 # Une session INCONNUE n'a pas d'état : c'est un 404 (cf. `_owned_session_or_404`),
-# jamais un quatrième état — sans quoi la route deviendrait un oracle d'existence.
+# jamais un état de plus — sans quoi la route deviendrait un oracle d'existence.
 SESSION_STATE_PENDING = "pending"
 SESSION_STATE_STARTING = "starting"
 SESSION_STATE_READY = "ready"
+SESSION_STATE_FAILED = "failed"
+
+SESSION_FAILURES = {
+    "no_egress": "le filtre de sortie ne répond pas : la session ne pourrait joindre aucun site",
+    "browser_failed": "le navigateur de la session ne s'est pas ouvert, ou s'est arrêté",
+    "launch_failed": "le conteneur de la session n'a pas pu être lancé",
+    "start_timeout": "la session n'a pas démarré dans le délai prévu",
+}
 
 
 def _session_state(registry: SessionRegistry, session_id: str, sess: dict | None = None) -> str:
@@ -576,25 +586,30 @@ def _session_state(registry: SessionRegistry, session_id: str, sess: dict | None
 
     `sess` permet de réutiliser l'entrée déjà chargée par le contrôle
     d'appartenance, sans deuxième aller-retour Redis."""
+    if registry.failure(session_id):
+        return SESSION_STATE_FAILED
     if sess is None:
         sess = registry.get(session_id)
     if not sess or not sess.get("container"):
         return SESSION_STATE_PENDING
-    if _internal_get_ok(f"http://{_session_host(session_id)}:8090/health"):
-        return SESSION_STATE_READY
-    return SESSION_STATE_STARTING
+    ready, failure = _internal_health(f"http://{_session_host(session_id)}:8090/health")
+    if failure:
+        registry.fail(session_id, failure)
+        return SESSION_STATE_FAILED
+    return SESSION_STATE_READY if ready else SESSION_STATE_STARTING
 
 
 def _wait_session_ready(registry: SessionRegistry, session_id: str, deadline: float) -> bool:
-    """Répète `_session_state` jusqu'à `ready` ou `deadline` (epoch monotonic).
+    """Répète `_session_state` jusqu'à `ready`, un échec, ou `deadline` (epoch monotonic).
 
     N'est PLUS sur le chemin d'une requête HTTP depuis que `POST /sessions`
     répond 202 : seul le thread d'amorçage (`_session_bootstrap`) l'appelle,
     pour savoir quand pousser la navigation initiale. Reste monkeypatchable en
     test sans dépendre d'un vrai conteneur."""
     while time.monotonic() < deadline:
-        if _session_state(registry, session_id) == SESSION_STATE_READY:
-            return True
+        state = _session_state(registry, session_id)
+        if state in (SESSION_STATE_READY, SESSION_STATE_FAILED):
+            return state == SESSION_STATE_READY
         time.sleep(_SESSION_POLL_INTERVAL)
     return False
 
@@ -617,12 +632,13 @@ def _session_bootstrap(
     En cas d'échec de démarrage, la session est stoppée (même filet de sécurité
     qu'avant : un conteneur qui ne démarre pas n'immobilise pas 4 Go jusqu'à son
     TTL). Le client, lui, DÉTIENT l'identifiant depuis la première milliseconde
-    et peut de toute façon `DELETE` — il verra alors un 404 sur la sonde, qu'il
-    traite comme un échec terminal."""
+    et peut de toute façon `DELETE` ; la sonde lui rend `failed` et la cause."""
     deadline = time.monotonic() + session_ready_timeout()
     if not _wait_session_ready(registry, session_id, deadline):
+        registry.fail(session_id, "start_timeout")      # sauf cause déjà connue
         cmd_queue.enqueue_cmd("stop", session_id)
-        log.warning("session start timeout session_id=%s", session_id)
+        cause = registry.failure(session_id) or {}
+        log.warning("session start failed session_id=%s code=%s", session_id, cause.get("code"))
         return
     host = _session_host(session_id)
     if url:
@@ -716,10 +732,12 @@ def get_session(
 
     Renvoie `{session_id, state, ready, kind, target, created_at,
     last_activity}` :
-      • `state` ∈ "pending" | "starting" | "ready" (cf. `_session_state`) ;
+      • `state` ∈ "pending" | "starting" | "ready" | "failed" (cf. `_session_state`) ;
       • `ready` est le booléen de commodité `state == "ready"`, pour que le
         client n'ait pas à coder en dur la liste des états intermédiaires — un
-        état ajouté plus tard ne cassera pas sa condition d'arrêt.
+        état ajouté plus tard ne cassera pas sa condition d'arrêt ;
+      • `failed` est définitif, et ajoute `code` et `error`. La session est
+        détruite ; sa cause reste lisible un quart d'heure.
 
     NI `token` NI `secret` NE SORTENT (même filtrage que `list_active` : le
     token capability WS n'est jamais renvoyé par une route de lecture, le secret
@@ -732,12 +750,10 @@ def get_session(
     passe outre). Cette route est un point de sondage répété : c'est
     précisément là qu'un 403 aurait fait un oracle d'existence commode."""
     session_id = _checked_session_id(session_id)
-    sess = _owned_session_or_404(request, registry, session_id)
-    if not sess:
-        # `_owned_session_or_404` laisse passer l'ADMIN même sur une session
-        # absente (il court-circuite l'appartenance) et rend alors None. Les
-        # autres routes ignorent sa valeur de retour ; celle-ci la LIT, donc
-        # elle doit conclure elle-même : inconnue = 404, admin ou pas.
+    # Détruite après un échec, une session a encore un propriétaire : lui seul en
+    # lit la cause. L'admin passe outre l'appartenance, pas l'existence.
+    sess = registry.get(session_id) or registry.failure(session_id)
+    if not sess or not _owns_session(request, sess):
         raise HTTPException(status_code=404, detail="session inconnue")
     state = _session_state(registry, session_id, sess=sess)
     out = {
@@ -749,6 +765,9 @@ def get_session(
         "created_at": sess.get("created_at", ""),
         "last_activity": sess.get("last_activity", ""),
     }
+    if state == SESSION_STATE_FAILED:
+        out["code"] = (registry.failure(session_id) or {}).get("code", "")
+        out["error"] = SESSION_FAILURES.get(out["code"], "la session a échoué")
     if _admin_granted(request):
         out["owner"] = sess.get("owner", "")
     return out

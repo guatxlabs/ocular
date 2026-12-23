@@ -215,6 +215,7 @@ def test_launch_failure_does_not_leave_a_pending_ghost(monkeypatch):
     monkeypatch.setattr(main_mod, "launch_session", boom)
 
     with pytest.raises(RuntimeError):
-        process_session_cmd({"action": "launch", "session_id": "s1"}, registry)
+        process_session_cmd({"action": "launch", "session_id": "s1", "owner": "alice"}, registry)
 
     assert registry.get("s1") is None
+    assert registry.failure("s1") == {"owner": "alice", "code": "launch_failed"}

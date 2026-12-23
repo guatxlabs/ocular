@@ -84,6 +84,7 @@ function buildLivePanel(getLastNetwork, onRetry) {
   // RÉPONSE (update). Ils s'affichent dans la même bande, jamais silencieux.
   const pollWrap = el('div.poll-state-slot');
   const staleWrap = el('div.poll-state-slot');
+  const lostWrap = el('div.poll-state-slot');
 
   function setPollState(s) {
     if (!s || s.ok) { pollWrap.replaceChildren(); return; }
@@ -219,6 +220,11 @@ function buildLivePanel(getLastNetwork, onRetry) {
         + 'précédent (une autre analyse occupait la session). Détections, verdict, '
         + 'formulaires et mailto peuvent dater ; réseau et console sont ceux de ce tour.')]),
     ] : []));
+    const lost = data && data.incomplete;
+    lostWrap.replaceChildren(...(lost ? [
+      el('div.card.trunc-notice', {}, [el('p', {}, (LIVE_LOSSES.get(lost) || `Session incomplète : ${lost}.`)
+        + ' Ce qui a été vu reste affiché ; ouvre une nouvelle session pour un résultat complet.')]),
+    ] : []));
     refreshNetwork();
     renderFindings(findings);
     refreshConsole(console_);
@@ -229,6 +235,7 @@ function buildLivePanel(getLastNetwork, onRetry) {
   const node = el('div.livepanel', {}, [
     summary,
     pollWrap,
+    lostWrap,
     staleWrap,
     truncWrap,
     didWrap,
@@ -245,6 +252,23 @@ function buildLivePanel(getLastNetwork, onRetry) {
 
   return { node, update, setPollState };
 }
+
+// Pourquoi une session n'a pas démarré (`code` de GET /sessions/{id}). Une cause absente
+// d'ici est dite avec la phrase du serveur.
+const START_FAILURES = new Map([
+  ['no_egress', 'Le filtre de sortie ne répond pas : la session ne pourrait joindre aucun site. Elle a été supprimée. '
+    + 'Vérifie le service egress, puis réessaie.'],
+  ['browser_failed', 'Le navigateur de la session ne s\'est pas ouvert, ou s\'est arrêté. Elle a été supprimée. Réessaie.'],
+  ['launch_failed', 'Le conteneur de la session n\'a pas pu être lancé. Réessaie ; si cela persiste, vérifie les '
+    + 'services broker et sandbox.'],
+  ['start_timeout', 'La session n\'a pas démarré à temps — elle a été supprimée. Réessaie.'],
+]);
+
+// Ce qu'une session en cours a perdu (`incomplete` de /live).
+const LIVE_LOSSES = new Map([
+  ['no_egress', 'Le filtre de sortie a été perdu : des éléments de la page manquent.'],
+  ['browser_failed', 'Le navigateur s\'est arrêté, ou la page s\'est fermée.'],
+]);
 
 export function renderInteractive(app) {
   // État vivant de la vue (closure) : session courante + client RFB.
@@ -555,6 +579,10 @@ export function renderInteractive(app) {
   // `abandon()` — le message le dit, pour que l'utilisateur sache qu'il ne
   // laisse rien derrière lui.
   function pollErrMsg(ex) {
+    if (ex && ex.failure) {
+      const known = START_FAILURES.get(ex.failure);
+      return known ? t(known) : ex.message;
+    }
     if (ex && ex.timedOut) {
       return t('La session n\'a pas démarré à temps — elle a été supprimée. Réessaie.');
     }

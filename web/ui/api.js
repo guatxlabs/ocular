@@ -123,7 +123,7 @@ export async function createSession(body) {
 
 // GET /sessions/{id} -> {session_id, state, ready, kind, target, ...}.
 // `state` ∈ 'pending' (conteneur pas encore lancé) | 'starting' (lancé, pas encore
-// sain) | 'ready'. Ne renvoie JAMAIS le token ni le secret de session.
+// sain) | 'ready' | 'failed' (définitif, avec `code` et `error`). Ne renvoie JAMAIS le token ni le secret de session.
 // 404 = session inconnue OU appartenant à un autre analyste (indistinguables, à
 // dessein) — pendant un sondage, c'est un échec TERMINAL : le serveur a renoncé
 // et détruit la session.
@@ -150,7 +150,8 @@ const SESSION_READY_MARGIN_S = 15;
 // Rejette avec une erreur portant :
 //   • `e.timedOut = true`   — plafond atteint, la session n'est jamais devenue
 //                             prête. L'APPELANT DOIT ALORS `deleteSession()`.
-//   • `e.status === 404`    — le serveur a renoncé et détruit la session.
+//   • `e.failure`           — la session a échoué : code de la cause, et sa phrase en message.
+//   • `e.status === 404`    — session supprimée entre-temps.
 //   • toute autre erreur    — panne réseau/serveur pendant le sondage ; là aussi
 //                             l'appelant doit tenter le nettoyage.
 export async function pollSessionReady(id, opts) {
@@ -166,6 +167,11 @@ export async function pollSessionReady(id, opts) {
     const info = await getSession(id);       // 404/500 -> throw (httpError)
     if (isCancelled()) return null;
     if (info && info.ready) return info;
+    if (info && info.state === 'failed') {
+      const e = new Error(info.error || 'session échouée');
+      e.failure = info.code || 'unknown';
+      throw e;
+    }
     onState((info && info.state) || 'pending', Date.now() - t0);
     if (Date.now() - t0 >= timeoutMs) {
       const e = new Error('session non prête');

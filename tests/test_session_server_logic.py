@@ -4,6 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import runner_recon_vnc.session_server as ss
+from engine.egress_relay import ContactedHosts
+from engine.wrapper import NetworkCapture
 from runner_recon_vnc.session_server import build_capture_result
 
 
@@ -117,7 +119,8 @@ def test_live_no_active_session_returns_empty_structure(live_client):
         # champ est présent même ici, pour la même raison que `truncation` —
         # son absence ferait distinguer « à jour » de « on ne sait pas ».
         "analysis_stale": False,
-        "verdict": "benign",
+        "incomplete": None,
+        "verdict": "unknown",
     }
 
 
@@ -127,6 +130,9 @@ def test_live_with_page_returns_network_findings_counts_verdict(live_client):
     console_entries = [{"level": "error", "text": "boom"}]
 
     class _FakePage:
+        def is_closed(self):
+            return False
+
         async def content(self):
             return dom_html
 
@@ -156,6 +162,9 @@ def test_live_with_page_returns_network_findings_counts_verdict(live_client):
 
 def test_live_dom_content_failure_falls_back_to_empty_dom(live_client):
     class _FakePage:
+        def is_closed(self):
+            return False
+
         async def content(self):
             raise RuntimeError("page closed")
 
@@ -170,7 +179,7 @@ def test_live_dom_content_failure_falls_back_to_empty_dom(live_client):
     body = r.json()
     assert body["findings"] == []
     assert body["counts"] == {"network": 0, "findings": 0, "console": 0, "forms": 0, "mailtos": 0}
-    assert body["verdict"] == "benign"
+    assert body["verdict"] == "unknown"       # rien n'a été lu : rien n'est jugé
 
 
 def test_live_surfaces_forms_and_mailtos(live_client):
@@ -182,6 +191,9 @@ def test_live_surfaces_forms_and_mailtos(live_client):
     )
 
     class _FakePage:
+        def is_closed(self):
+            return False
+
         async def content(self):
             return dom_html
 
@@ -201,6 +213,9 @@ def test_live_network_bounded_to_last_500(live_client):
     network_entries = [{"url": f"https://x/{i}", "method": "GET", "status": 200} for i in range(600)]
 
     class _FakePage:
+        def is_closed(self):
+            return False
+
         async def content(self):
             return "<html></html>"
 
@@ -221,6 +236,9 @@ def test_live_console_bounded_to_last_500(live_client):
     console_entries = [{"level": "log", "text": f"line {i}"} for i in range(600)]
 
     class _FakePage:
+        def is_closed(self):
+            return False
+
         async def content(self):
             return "<html></html>"
 
@@ -251,3 +269,71 @@ def test_load_missing_html_is_400_not_500(live_client):
     r = live_client.post("/load", headers={"X-Session-Secret": _LIVE_SECRET}, json={})
     assert r.status_code == 400
     assert ss._state["target"] is None
+
+
+class _OpenPage:
+    """Page de session, telle que le navigateur la rend à l'analyste."""
+
+    url = "https://a.test/"
+
+    def __init__(self, dom="<p>contenu</p>", uri="https://a.test/", closed=False):
+        self._dom, self._uri, self._closed = dom, uri, closed
+
+    def is_closed(self):
+        return self._closed
+
+    async def content(self):
+        if self._closed:
+            raise RuntimeError("Target page, context or browser has been closed")
+        return self._dom
+
+    async def evaluate(self, script):
+        return self._uri if script == "document.documentURI" else None
+
+    async def title(self):
+        return "t"
+
+    async def screenshot(self, **_):
+        return b"png"
+
+    async def wait_for_load_state(self, *_, **__):
+        pass
+
+
+def _judge(client, page, lost=False):
+    """Champs `(incomplete, verdict)` du panneau en direct, puis d'une sauvegarde."""
+    contacts = ContactedHosts(keep="last")
+    contacts.filter_reached, contacts.filter_lost = True, lost
+    ss._state.update(page=page, cap=NetworkCapture(keep="last"), contacts=contacts, observer=None,
+                     target="https://a.test/", kind="url")
+    try:
+        headers = {"X-Session-Secret": _LIVE_SECRET}
+        live = client.get("/live", headers=headers).json()
+        saved = client.post("/capture", json={}, headers=headers)
+        kept = saved.json().get("result", {})
+        return (live["incomplete"], live["verdict"]), (kept.get("incomplete"), kept.get("verdict"))
+    finally:
+        ss._state.update(page=None, cap=None, contacts=None)
+
+
+def test_an_ordinary_page_is_judged_as_before(live_client):
+    assert _judge(live_client, _OpenPage()) == ((None, "benign"), (None, "benign"))
+
+
+def test_a_session_that_lost_its_filter_says_so(live_client):
+    assert _judge(live_client, _OpenPage(), lost=True) == (("no_egress", "unknown"),) * 2
+
+
+def test_losing_the_filter_does_not_hide_what_was_seen(live_client):
+    hostile = _OpenPage(dom="<script>eval(atob('x'))</script>")
+    assert _judge(live_client, hostile, lost=True) == (("no_egress", "malicious"),) * 2
+
+
+def test_the_error_page_of_the_browser_is_never_benign_in_a_session(live_client):
+    page = _OpenPage(dom="<p>Problem loading page</p>", uri="about:neterror?e=netReset")
+    assert _judge(live_client, page) == ((None, "unknown"),) * 2
+
+
+def test_a_dead_page_is_said_dead_by_the_live_panel(live_client):
+    live, _ = _judge(live_client, _OpenPage(closed=True))
+    assert live == ("browser_failed", "unknown")

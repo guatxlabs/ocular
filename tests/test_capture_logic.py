@@ -387,7 +387,7 @@ async def test_the_error_page_of_the_browser_is_recognized(document_uri, expecte
         assert script == "document.documentURI"
         return document_uri
     page.evaluate = evaluate
-    assert await cap._is_browser_error_page(page) is expected
+    assert await cap.is_browser_error_page(page, 2) is expected
 
 
 @pytest.mark.parametrize("html,expected", [

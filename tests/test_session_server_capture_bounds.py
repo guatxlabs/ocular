@@ -131,6 +131,9 @@ class _HostilePage:
     """Page hostile MUTANTE (un octet de plus par lecture) : ni le mémo ni le
     single-flight ne peuvent la dédupliquer."""
 
+    def is_closed(self):
+        return False
+
     def __init__(self, pad: int = 8 * 1024) -> None:
         self._n = 0
         self._body = "<script>" + "atob(" * (pad // 5) + "</script>"

@@ -5,7 +5,8 @@
 import assert from 'node:assert';
 import { installDom, reply } from './dom_shim.mjs';
 
-installDom({ hash: '#/interactive', routes: () => reply({ session_id: 's1', state: 'starting', ready: false }) });
+let state = { session_id: 's1', state: 'starting', ready: false };
+installDom({ hash: '#/interactive', routes: () => reply(state) });
 const { pollSessionReady } = await import('../web/ui/api.js');
 
 let now = 0;
@@ -22,5 +23,11 @@ const usual = await gaveUpAfter({});
 assert.ok(usual > 30 && usual < 60, `défaut : ${usual} s`);
 const longer = await gaveUpAfter({ serverTimeoutS: 120 });
 assert.ok(longer > 120 && longer < 150, `serveur à 120 s : ${longer} s`);
+
+// Un démarrage échoué arrête l'attente tout de suite, avec sa cause.
+state = { ...state, state: 'failed', code: 'no_egress', error: 'filtre injoignable' };
+const start = now;
+await assert.rejects(pollSessionReady('s1', {}), (e) => e.failure === 'no_egress' && e.message === 'filtre injoignable');
+assert.equal(now, start);
 console.log('session_wait_test OK');
 process.exit(0);

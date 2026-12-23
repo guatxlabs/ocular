@@ -26,6 +26,8 @@ const UI = pathToFileURL(
 
 const calls = { live: 0 };
 let liveFails = false;
+let incomplete = null;
+let start = { session_id: 's1', state: 'ready', ready: true };
 
 const LIVE_OK = {
   network: [{
@@ -54,10 +56,10 @@ const { appNode, screen } = installDom({
     const method = (opts.method || 'GET').toUpperCase();
     if (url === '/auth/whoami') return reply({ identity: 'a', method: 'token', groups: [] });
     if (url === '/sessions' && method === 'POST') return reply({ session_id: 's1', token: 't1' }, 202);
-    if (url === '/sessions/s1' && method === 'GET') return reply({ session_id: 's1', state: 'ready', ready: true });
+    if (url === '/sessions/s1' && method === 'GET') return reply(start);
     if (url === '/sessions/s1/live') {
       calls.live += 1;
-      return liveFails ? reply({ detail: 'live échoué' }, 502) : reply(LIVE_OK);
+      return liveFails ? reply({ detail: 'live échoué' }, 502) : reply({ ...LIVE_OK, incomplete });
     }
     return undefined;
   },
@@ -70,6 +72,15 @@ const form = appNode.querySelector('form');
 const urlInput = appNode.querySelectorAll('input').find((e) => e.getAttribute('id') === 'live-url');
 assert.ok(urlInput, 'champ URL introuvable — la vue interactive n\'est pas montée');
 urlInput.value = 'https://cible.test/';
+
+// 0) la session n'a pas démarré : la CAUSE est dite, et le formulaire reste là.
+for (const [code, said] of [['no_egress', /filtre de sortie/], ['browser_failed', /navigateur/],
+  ['launch_failed', /conteneur/], ['start_timeout', /à temps/], ['cause_future', /phrase du serveur/]]) {
+  start = { session_id: 's1', state: 'failed', ready: false, code, error: 'phrase du serveur' };
+  form.dispatch('submit');
+  await until(`cause affichée : ${code}`, () => said.test(screen()));
+}
+start = { session_id: 's1', state: 'ready', ready: true };
 
 // 1) le direct tombe DÈS le premier poll et reste tombé.
 liveFails = true;
@@ -103,6 +114,14 @@ assert.match(shown, /pendant la session/);
 assert.match(shown, /cache\.test/, 'hôte joint sans requête visible');
 assert.match(shown, /tour précédent/,
   '`analysis_stale` non rendu : une analyse périmée passe pour l\'analyse du tour');
+
+// 4) une session privée de son filtre, ou de son navigateur, le dit en direct.
+assert.doesNotMatch(shown, /nouvelle session pour un résultat complet/);
+for (const [cause, said] of [['no_egress', /filtre de sortie a été perdu/], ['browser_failed', /navigateur s'est arrêté/]]) {
+  incomplete = cause;
+  await until(`panne dite en direct : ${cause}`, () => said.test(screen())
+    && /nouvelle session pour un résultat complet/.test(screen()));
+}
 
 console.log(`interactive_live_test OK (polls /live tentés : ${calls.live})`);
 process.exit(0);

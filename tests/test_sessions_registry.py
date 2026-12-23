@@ -288,3 +288,21 @@ def test_touch_still_updates_live_session():
     got = reg.get("s1")
     assert float(got["last_activity"]) > before
     assert "created_at" in got  # toujours vivant
+
+
+def test_the_cause_of_a_failure_outlives_the_session():
+    reg = _registry()
+    reg.create("s1", container="", kind="k", target="t", token="tok", secret="sec", owner="alice",
+               now_iso="2026-07-13T10:00:00+00:00")
+    reg.fail("s1", "no_egress")
+    reg.fail("s1", "start_timeout")          # conséquence de la première : elle ne l'écrase pas
+    reg.delete("s1")
+    assert reg.failure("s1") == {"owner": "alice", "code": "no_egress"}
+    assert reg.list_active() == [] and reg.get("s1") is None
+    assert 0 < reg.client.ttl("ocular:session-failure:s1") <= 900
+
+
+def test_a_session_already_deleted_leaves_no_cause():
+    reg = _registry()
+    reg.fail("s1", "start_timeout")          # supprimée par l'analyste : il n'attend plus rien
+    assert reg.failure("s1") is None

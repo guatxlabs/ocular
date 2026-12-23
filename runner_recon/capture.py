@@ -54,6 +54,7 @@ from runner_recon.report import (  # noqa: E402
     GOTO_LEFT_THE_PAGE,
     NOTHING_OBSERVED,
     dom_info,
+    is_browser_error_page,
     page_verdict,
     scan_page,
     with_dropped,
@@ -409,17 +410,6 @@ def _what_is_missing(capture: NetworkCapture, contacts: ContactedHosts, lost: bo
 _DOM_FINALIZE_TIMEOUT_S = 15
 
 
-async def _is_browser_error_page(page: Any) -> bool:
-    """La page affichée est-elle celle du NAVIGATEUR (« Problem loading page ») ?
-    Elle garde l'URL demandée et a du contenu : sans ce contrôle, un site qui n'a
-    jamais répondu était jugé « benign ». Ne sert qu'à retirer un « benign » : un
-    site qui imiterait cet état n'efface aucun indice."""
-    with contextlib.suppress(Exception):
-        uri = await asyncio.wait_for(page.evaluate("document.documentURI"), _ANSWER_TIMEOUT_S)
-        return str(uri).startswith(("about:neterror", "about:certerror"))
-    return False
-
-
 async def _capture_dom(page: Any, url: str) -> tuple[bytes, str, str]:
     """Extraction DOM finale — factorisée entre `capture_url` (3a) et
     `capture_scripted` (3c) : avant (phase3f-F1), ces deux fonctions
@@ -642,7 +632,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
             page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         unread = not last[0]
         dom_html, title, final_url = first if unread else last
-        browser_error = await _is_browser_error_page(page)
+        browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(_final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
@@ -838,7 +828,7 @@ async def capture_scripted(
         # console, mais on continue jusqu'à `emit_wrapper` (résultat partiel
         # garanti, jamais de stdout vide).
         dom_html, title, final_url = await _bounded_dom(page, url, capture.console)
-        browser_error = await _is_browser_error_page(page)
+        browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         observed = await observer.finish(_FINISH_TIMEOUT_S)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 

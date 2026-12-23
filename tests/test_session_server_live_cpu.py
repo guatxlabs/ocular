@@ -33,6 +33,9 @@ _SECRET = "the-live-secret"
 
 
 class _FakePage:
+    def is_closed(self):
+        return False
+
     def __init__(self, dom: str) -> None:
         self._dom = dom
 

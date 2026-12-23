@@ -327,6 +327,14 @@ curl http://localhost:8000/sessions/sess-… -H "Authorization: Bearer $OCULAR_T
 | `pending` | l'entrée registre existe, le conteneur n'est **pas encore lancé** |
 | `starting` | conteneur lancé, son `session_server` ne répond pas encore `/health` |
 | `ready` | prête : WebSocket noVNC et `/capture` utilisables |
+| `failed` | échec définitif : la réponse porte `code` et `error`, la session est détruite |
+
+| `code` | |
+| --- | --- |
+| `no_egress` | le service `egress` ne répond pas : la session ne pourrait joindre aucun site |
+| `browser_failed` | le navigateur ne s'est pas ouvert, ou s'est arrêté |
+| `launch_failed` | le conteneur n'a pas pu être lancé |
+| `start_timeout` | la session n'était pas prête après `ready_timeout_s` |
 
 `ready` (booléen) est le dérivé `state == "ready"` : s'arrêter dessus plutôt que sur une liste
 d'états intermédiaires codée en dur, pour survivre à l'ajout d'un état.
@@ -338,8 +346,13 @@ analyste (indistinguables à dessein : pas d'oracle d'existence) — l'admin pas
 
 **Nettoyage — la contrepartie du 202.** Si la disponibilité n'arrive pas dans un délai
 raisonnable, ou si le sondage échoue, le client **doit** appeler `DELETE /sessions/{session_id}`.
-Un 404 pendant le sondage signale que le serveur a lui-même renoncé et détruit la session (filet
-de sécurité conservé du contrat synchrone) : c'est un échec terminal, pas un état d'attente.
+Un `failed` ou un 404 pendant le sondage est un échec terminal, pas un état d'attente : le serveur
+a renoncé, ou la session a été supprimée. La cause d'un échec reste lisible un quart d'heure après
+la destruction de la session, par son propriétaire.
+
+**Panne en cours de session.** `GET /sessions/{session_id}/live` et le résultat de `/capture` portent
+`incomplete` : `no_egress` si le filtre de sortie a été perdu, `browser_failed` si le navigateur s'est
+arrêté. Le verdict n'est alors jamais `benign`, pas plus que devant une page d'erreur du navigateur.
 
 Le client noVNC de l'UI se connecte ensuite à `/sessions/{session_id}/ws` avec ce jeton comme
 sous-protocole WebSocket. Plus simple : ouvrir `#/interactive` dans l'UI (`http://localhost:8000`

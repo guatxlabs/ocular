@@ -6,6 +6,8 @@
 constant, secret jamais loggé. Testé sans Camoufox : le contrôle du secret
 précède `_ensure_browser`, donc un secret manquant/faux n'atteint jamais le
 navigateur (403 avant toute I/O réseau/navigateur)."""
+import types
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -28,7 +30,7 @@ def test_health_needs_no_secret(client):
     `tests/test_session_server_readiness.py`). Ce qui se teste ici, c'est
     l'ABSENCE d'exigence de secret — donc « pas 403 », dans les deux états."""
     assert client.get("/health").status_code == 503  # navigateur pas lancé
-    ss._state["page"] = object()
+    ss._state["page"] = types.SimpleNamespace(is_closed=lambda: False)
     assert client.get("/health").status_code == 200
 
 

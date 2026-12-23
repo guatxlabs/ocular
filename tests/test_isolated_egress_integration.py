@@ -4,6 +4,7 @@
 
 Le code d'attaque tourne avec les options exactes d'une capture, à la place du
 navigateur. Le filtre est la vraie image `egress`, sur un volume jetable."""
+import contextlib
 import json
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ import broker.launcher as launcher
 from bus.queue import Job
 from engine.egress_relay import EXIT_FILTER_UNREACHABLE, FilterUnreachable
 from sandbox.containers import job_args
+from sandbox.sessions import session_args
 
 pytestmark = pytest.mark.integration
 
@@ -158,3 +160,68 @@ def test_a_filter_lost_after_the_first_check_fails_the_capture_too(egress, url):
     proc = subprocess.run([*args[:image], "--entrypoint", "sh", _IMAGE, "-c", blind], capture_output=True,
                           text=True, timeout=90)
     assert proc.returncode == EXIT_FILTER_UNREACHABLE, proc.stderr[-2000:]
+
+
+_ASK = '''
+import json, sys, urllib.error, urllib.request
+method, path, body = sys.argv[1:]
+request = urllib.request.Request("http://localhost:8090" + path, data=body.encode() or None, method=method,
+                                 headers={"X-Session-Secret": "s", "Content-Type": "application/json"})
+try:
+    reply = urllib.request.urlopen(request, timeout=60)
+except urllib.error.HTTPError as exc:
+    reply = exc
+print(json.dumps([reply.status, json.loads(reply.read())]))
+'''
+
+
+@contextlib.contextmanager
+def _session():
+    """Une vraie session, sans son réseau : on lui parle de l'intérieur."""
+    name = f"ocular-sess-essai-{uuid.uuid4().hex[:8]}"
+    args = session_args(name.removeprefix("ocular-sess-"), "s")
+    args[args.index("--network") + 1] = "none"
+
+    def ask(method, path, body=""):
+        done = subprocess.run(["docker", "exec", name, "python", "-c", _ASK, method, path, body],
+                              capture_output=True, text=True, timeout=90)
+        return json.loads(done.stdout) if done.returncode == 0 else [0, {}]
+
+    def settled():
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            status, body = ask("GET", "/health")
+            if status == 200 or body.get("code"):
+                return status, body
+            time.sleep(0.3)
+        raise AssertionError(subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr[-2000:])
+
+    try:
+        subprocess.run(args, check=True, capture_output=True)
+        yield ask, settled
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def test_a_session_without_its_filter_says_why_it_does_not_start(egress):
+    subprocess.run(["docker", "stop", "-t", "1", egress], check=True, capture_output=True)
+    with _session() as (_, settled):
+        assert settled() == (503, {"ok": False, "state": "error", "code": "no_egress"})
+
+
+def test_a_session_never_calls_benign_a_page_the_site_did_not_send(egress):
+    """Page d'erreur du navigateur : site muet d'abord, puis filtre perdu."""
+    with _session() as (ask, settled):
+        assert settled()[0] == 200
+
+        def judged():
+            live, saved = ask("GET", "/live")[1], ask("POST", "/capture", "{}")[1]["result"]
+            return (live["incomplete"], live["verdict"]), (saved["incomplete"], saved["verdict"])
+
+        ask("POST", "/goto", '{"url": "https://example.com/"}')
+        assert judged() == ((None, "benign"),) * 2
+        ask("POST", "/goto", '{"url": "https://absent.invalid/"}')
+        assert judged() == ((None, "unknown"),) * 2
+        subprocess.run(["docker", "stop", "-t", "1", egress], check=True, capture_output=True)
+        ask("POST", "/goto", '{"url": "https://example.org/"}')
+        assert judged() == (("no_egress", "unknown"),) * 2

@@ -24,6 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import runner_recon_vnc.session_server as ss
+from engine.egress_relay import FilterUnreachable
 
 
 @pytest.fixture(autouse=True)
@@ -40,13 +41,19 @@ def _clean_state():
 
 
 class _FakePage:
-    """Suffit à `/health` : il ne teste que la PRÉSENCE d'une page."""
+    """Suffit à `/health` : une page est là, et ouverte ou non."""
+
+    def __init__(self, closed: bool = False) -> None:
+        self._closed = closed
+
+    def is_closed(self) -> bool:
+        return self._closed
 
 
 def test_health_not_ok_while_browser_not_started():
     """LE test qui mord : sans navigateur, `/health` ne doit PAS être 2xx.
 
-    `web.internal_http.internal_get_ok` ne considère prête qu'une réponse
+    `web.internal_http.internal_health` ne considère prête qu'une réponse
     `200 <= status < 300` ; un 503 laisse donc `_session_state` en `starting`,
     ce qui est exactement le comportement recherché.
     """
@@ -76,13 +83,17 @@ def test_health_reports_boot_failure_without_leaking_details():
     verra jamais `ready`, son échéance expirera et la session sera stoppée —
     plutôt qu'une session annoncée prête qui répond 502 à chaque capture.
     Le détail de l'erreur ne sort pas (type seul, pas de message/chemin)."""
-    ss._state["boot_error"] = "RuntimeError"
-    c = TestClient(ss.app)
-    r = c.get("/health")
+    ss._state["boot_error"] = "no_egress"
+    r = TestClient(ss.app).get("/health")
     assert r.status_code == 503
-    body = r.json()
-    assert body["ok"] is False
-    assert body["state"] == "error"
+    assert r.json() == {"ok": False, "state": "error", "code": "no_egress"}
+
+
+def test_a_page_that_closed_is_no_longer_ready():
+    """Navigateur mort, ou page partie par `window.close()` : plus rien ne servira."""
+    ss._state["page"] = _FakePage(closed=True)
+    r = TestClient(ss.app).get("/health")
+    assert (r.status_code, r.json()["code"]) == (503, "browser_failed")
 
 
 def test_ensure_browser_is_serialised_and_launches_once():
@@ -110,18 +121,18 @@ def test_ensure_browser_is_serialised_and_launches_once():
     assert calls == [1]
 
 
-def test_boot_browser_records_failure_instead_of_crashing():
+@pytest.mark.parametrize("error, code", [
+    (FilterUnreachable("filtre de sortie injoignable"), "no_egress"),
+    (RuntimeError("camoufox indisponible"), "browser_failed"),
+])
+def test_boot_browser_records_failure_instead_of_crashing(monkeypatch, error, code):
     """L'amorçage ne doit JAMAIS tuer le conteneur : une panne de lancement est
     consignée dans `_state["boot_error"]` (et lue par `/health`), pas propagée."""
     async def _boom():
-        raise RuntimeError("camoufox indisponible")
+        raise error
 
-    original = ss._launch_browser
-    ss._launch_browser = _boom
-    try:
-        asyncio.run(ss._boot_browser())
-    finally:
-        ss._launch_browser = original
+    monkeypatch.setattr(ss, "_launch_browser", _boom)
+    asyncio.run(ss._boot_browser())
 
-    assert ss._state["boot_error"] == "RuntimeError"
+    assert ss._state["boot_error"] == code
     assert ss._state["page"] is None

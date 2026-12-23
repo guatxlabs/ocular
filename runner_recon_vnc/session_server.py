@@ -38,9 +38,9 @@ from fastapi.responses import JSONResponse
 
 from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS, SHADOW_HTML_JS, shadow_html
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard
-from engine.egress_relay import ContactedHosts
+from engine.egress_relay import ContactedHosts, FilterUnreachable
 from engine.limits import source_budget
-from engine.result import Download, OcularResult, StealthInfo, Truncation
+from engine.result import Download, Incomplete, OcularResult, StealthInfo, Truncation
 from engine.static import extract_forms, extract_mailtos, max_analyzed_html_chars, scan_html
 from engine.urlnorm import url_input_hash
 from engine.verdict import compute_capture_verdict, compute_verdict, worst_verdict
@@ -50,6 +50,8 @@ from runner_recon.report import (
     GOTO_LEFT_THE_PAGE,
     NOTHING_OBSERVED,
     dom_info,
+    is_browser_error_page,
+    is_empty_document,
     page_verdict,
     scan_page,
     with_dropped,
@@ -132,8 +134,8 @@ def require_session_secret(
 # quand `egress_guard_enabled()` — vit tant que la session vit, un seul par
 # conteneur (comme `page`/`cap`), stoppé par `_shutdown` (best-effort — cf.
 # docstring `_ensure_browser`).
-# `boot_error` : type de l'exception qui a fait échouer le lancement du
-# navigateur à l'amorçage, lu par `/health` pour rester NON prêt (fail-closed)
+# `boot_error` : pourquoi le navigateur ne s'est pas lancé (`no_egress` ou
+# `browser_failed`), lu par `/health` pour rester NON prêt (fail-closed) et le dire,
 # plutôt que d'annoncer une session qui ne servira jamais.
 _state: dict[str, Any] = {
     "cm": None, "page": None, "cap": None, "target": None, "kind": None,
@@ -171,6 +173,8 @@ def build_capture_result(
     truncation: Optional[Truncation] = None,
     observed: Observed = NOTHING_OBSERVED,
     unseen_hosts: Optional[list[str]] = None,
+    browser_error: bool = False,
+    incomplete: Optional[Incomplete] = None,
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance Camoufox) : compose l'`OcularResult`
     à partir de données déjà capturées par le pilotage du navigateur. Miroir
@@ -204,7 +208,7 @@ def build_capture_result(
         profile=profile,
         target=target,
         input_hash=input_hash,
-        verdict=page_verdict(dom, scan, observed),
+        verdict=page_verdict(dom, scan, observed, browser_error or incomplete is not None),
         dom_info=dom_info(dom, title, final, observed=observed),
         # Tri-état Turnstile (session interactive : résolution MANUELLE, non
         # introspectable de façon fiable — l'iframe CF subsiste dans le DOM
@@ -221,6 +225,7 @@ def build_capture_result(
         downloads=observed.downloads,
         scripts=observed.scripts,
         unseen_hosts=unseen_hosts,
+        incomplete=incomplete,
     )
 
 
@@ -242,16 +247,14 @@ async def _ensure_browser() -> None:
 async def _boot_browser() -> None:
     """Lancement à l'amorçage du conteneur (tâche de fond de `_lifespan`).
 
-    Ne propage JAMAIS : une panne de lancement ne doit pas tuer le conteneur,
-    elle doit rendre la session durablement NON prête. `/health` reste alors
-    503, la sonde du web n'atteint jamais `ready`, son échéance
-    (`session_ready_timeout`) expire et la session est stoppée — filet de
-    sécurité déjà en place dans `web._session_bootstrap`. On ne consigne que le
-    TYPE de l'exception : les messages Camoufox portent des chemins internes."""
+    Ne propage JAMAIS : une panne de lancement ne doit pas tuer le conteneur, elle doit
+    rendre la session NON prête, avec sa cause. `/health` la rend, le web la transmet à
+    l'analyste et arrête la session sans attendre l'échéance. On ne consigne que le TYPE
+    de l'exception : les messages Camoufox portent des chemins internes."""
     try:
         await _ensure_browser()
-    except Exception as exc:  # pragma: no cover - dépend de l'environnement réel
-        _state["boot_error"] = type(exc).__name__
+    except Exception as exc:  # noqa: BLE001 - dite par `/health`
+        _state["boot_error"] = "no_egress" if isinstance(exc, FilterUnreachable) else "browser_failed"
         log.warning("session browser boot failed error=%s", type(exc).__name__)
 
 
@@ -324,22 +327,33 @@ async def health() -> Any:
     """DISPONIBILITÉ réelle, pas vivacité du process : vert UNIQUEMENT quand la
     page Camoufox est vivante, donc quand `/goto` et `/capture` savent servir.
 
-    C'est le signal que consomme `web._session_state` — la sonde partagée par
-    `GET /sessions/{id}` et `_wait_session_ready`, qui ne tient pour prête
-    qu'une réponse 2xx (`web.internal_http.internal_get_ok`). Un 503 la laisse
-    donc en `starting`, sans qu'aucun des deux consommateurs n'ait à changer :
-    ils ne peuvent pas diverger, ils lisent le même `/health`.
+    C'est le signal que consomme `web._session_state`, partagée par
+    `GET /sessions/{id}` et `_wait_session_ready` : une réponse 2xx vaut prête, un
+    503 avec un `code` vaut échec définitif, tout autre 503 vaut « en démarrage ».
 
     Le signal est un ÉTAT OBSERVÉ (`_state["page"]`), jamais une temporisation :
     il arrive exactement quand le navigateur est prêt, aussi vite sur une
     machine rapide que tard sur une machine chargée.
 
     Reste la seule route SANS secret (cf. `require_session_secret`) : c'est une
-    sonde d'infrastructure, et elle ne divulgue que « prête / pas encore »."""
-    if _state["page"] is not None:
+    sonde d'infrastructure, et elle ne divulgue que « prête », « pas encore » ou la
+    cause de l'échec."""
+    page = _state["page"]
+    if page is not None and not page.is_closed():
         return {"ok": True, "state": "ready"}
-    state = "error" if _state.get("boot_error") else "starting"
-    return JSONResponse({"ok": False, "state": state}, status_code=503)
+    code = "browser_failed" if page is not None else _state.get("boot_error")
+    if code:
+        return JSONResponse({"ok": False, "state": "error", "code": code}, status_code=503)
+    return JSONResponse({"ok": False, "state": "starting"}, status_code=503)
+
+
+def _what_is_missing(page: Any) -> Optional[Incomplete]:
+    """Pourquoi la session n'a pas tout vu. Un filtre perdu puis revenu compte pour toute
+    la session : ce qui a échoué entre-temps manque toujours au relevé."""
+    contacts = _state.get("contacts")
+    if page.is_closed():
+        return "browser_failed"
+    return "no_egress" if contacts and contacts.filter_lost else None
 
 
 @app.post("/goto", dependencies=[Depends(require_session_secret)])
@@ -564,7 +578,7 @@ async def _live_analysis(dom: str) -> tuple[dict[str, Any], bool]:
 
 
 _LIVE_WINDOW = 500
-_SHADOW_TIMEOUT_S = 1.0
+_ANSWER_TIMEOUT_S = 1.0
 _OBSERVED_TIMEOUT_S = 4.0
 
 
@@ -577,7 +591,7 @@ async def _live_dom(page: Any) -> tuple[str, int]:
     except Exception:  # pragma: no cover - dépend de l'état réel de la page
         return "", 0
     try:
-        shadow, cut = shadow_html(await asyncio.wait_for(page.evaluate(SHADOW_HTML_JS), _SHADOW_TIMEOUT_S))
+        shadow, cut = shadow_html(await asyncio.wait_for(page.evaluate(SHADOW_HTML_JS), _ANSWER_TIMEOUT_S))
     except Exception:  # noqa: BLE001 - page occupée
         return dom, 1
     half = max_analyzed_html_chars() // 2
@@ -797,7 +811,8 @@ async def live() -> dict[str, Any]:
             "counts": {"network": 0, "findings": 0, "console": 0},
             "truncation": empty_truncation,
             "analysis_stale": False,
-            "verdict": "benign",
+            "incomplete": None,
+            "verdict": "unknown",
         }
 
     dom, unread = await _live_dom(page)
@@ -824,6 +839,12 @@ async def live() -> dict[str, Any]:
     truncation["findings_dropped"] += analysis["findings_dropped"]
     truncation["html_chars_dropped"] += analysis["html_chars_dropped"]
     truncation["other_dropped"] += (observer.dropped if observer else 0) + _forgotten_hosts() + unread
+    incomplete = _what_is_missing(page)
+    verdict = worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads))
+    # Même règle que `page_verdict` : ce qui n'a pas été lu n'est jamais « benign ».
+    if verdict == "benign" and (incomplete or is_empty_document(dom)
+                                or await is_browser_error_page(page, _ANSWER_TIMEOUT_S)):
+        verdict = "unknown"
     payload = {
         "network": network[-_LIVE_WINDOW:],
         "console": console[-_LIVE_WINDOW:],
@@ -842,7 +863,9 @@ async def live() -> dict[str, Any]:
         # L'analyse rendue n'est pas celle du DOM de CE poll : la place unique
         # d'analyse était prise (cf. `_live_analysis`). Dit, jamais absorbé.
         "analysis_stale": stale,
-        "verdict": worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads)),
+        # Pourquoi une partie de la page manque, ou None (cf. `engine.result.Incomplete`).
+        "incomplete": incomplete,
+        "verdict": verdict,
     }
     return _fit_live_payload(payload, _max_live_json_bytes())
 
@@ -876,6 +899,7 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
             challenge_present = bool(await page.evaluate(_CF_INDICATOR_JS))
         except Exception:  # pragma: no cover - page instable
             challenge_present = False
+        browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         observer = _state.get("observer")
         observed = await observer.finish(_OBSERVED_TIMEOUT_S, final=False) if observer else NOTHING_OBSERVED
     except Exception as exc:  # pragma: no cover - dépend de l'état réel de la page
@@ -908,5 +932,7 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
         truncation=with_dropped(cap.truncation(), _forgotten_hosts()) if cap else None,
         observed=observed,
         unseen_hosts=_unseen_hosts(),
+        browser_error=browser_error,
+        incomplete=_what_is_missing(page),
     )
     return wrapper_payload(result, blobs)

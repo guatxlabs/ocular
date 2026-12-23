@@ -176,6 +176,7 @@ def process_session_cmd(cmd: dict, registry: SessionRegistry) -> None:
         except Exception:
             # pas de fantôme pending au registre : il protégerait indéfiniment
             # du balayage un réseau/conteneur qui n'aboutira jamais.
+            registry.fail(session_id, "launch_failed")
             registry.delete(session_id)
             raise
         registry.set_container(session_id, container)
