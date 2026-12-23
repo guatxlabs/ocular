@@ -702,7 +702,7 @@ def create_session(
     # de requête (cf. `_session_bootstrap`). On répond tout de suite.
     _spawn_session_bootstrap(registry, cmd_queue, session_id, session_secret, req.url, req.html)
 
-    return SessionResponse(session_id=session_id, token=token)
+    return SessionResponse(session_id=session_id, token=token, ready_timeout_s=session_ready_timeout())
 
 
 @app.get("/sessions/{session_id}")

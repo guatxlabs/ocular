@@ -500,6 +500,7 @@ export function renderInteractive(app) {
 
       try {
         await pollSessionReady(out.session_id, {
+          serverTimeoutS: out.ready_timeout_s,
           isCancelled: () => closed,
           onState: (state, elapsedMs) => {
             openBtn.replaceChildren(spin, document.createTextNode(openWaitLabel(state, elapsedMs)));

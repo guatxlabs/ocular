@@ -63,6 +63,8 @@ class SessionRequest(BaseModel):
 class SessionResponse(BaseModel):
     session_id: str
     token: str
+    # Au-delà, le serveur renonce et détruit la session : un client attend un peu plus.
+    ready_timeout_s: float
 
 
 class AnalystVerdictRequest(BaseModel):

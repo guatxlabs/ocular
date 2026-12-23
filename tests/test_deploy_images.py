@@ -363,6 +363,11 @@ def test_compose_service_is_hardened(service):
     assert uid.isdigit() and uid != "0", f"{service} : doit tourner non-root, vu {user_lines[0]!r}"
 
 
+def test_the_session_start_delay_reaches_the_service_that_waits():
+    """`web` attend la session : une valeur de `.env` non transmise est sans effet."""
+    assert 'OCULAR_SESSION_READY_TIMEOUT: "${OCULAR_SESSION_READY_TIMEOUT:-30}"' in _compose_service_block("web")
+
+
 def test_only_sandbox_reaches_docker_and_it_has_no_network():
     """Qui tient ce socket tient l'hôte. Le broker lit la sortie de pages hostiles et
     parle à redis : il ne doit pas l'avoir."""

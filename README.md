@@ -296,7 +296,9 @@ curl -X POST http://localhost:8000/sessions \
   -H "Content-Type: application/json" \
   -d '{"url": "https://exemple-suspect.tld"}'
 # HTTP 202 Accepted (réponse en < 1 s)
-# -> {"session_id": "sess-…", "token": "…"}  -- token capability WS, valable tant que la session vit
+# -> {"session_id": "sess-…", "token": "…", "ready_timeout_s": 30.0}
+#    token : capability WS, valable tant que la session vit
+#    ready_timeout_s : passé ce délai sans être prête, la session est détruite
 ```
 
 > **202 ne veut PAS dire « prête ».** La session est *acceptée* ; son conteneur met encore ~7-9 s

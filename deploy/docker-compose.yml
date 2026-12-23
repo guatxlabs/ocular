@@ -74,6 +74,8 @@ services:
       # dans /etc/docker/daemon.json (prérequis de déploiement, cf.
       # `docs/DEPLOY-SECURITY.md` §2.3) ou abaisser cette valeur.
       OCULAR_MAX_SESSIONS: "${OCULAR_MAX_SESSIONS:-25}"
+      # Délai (s) laissé à une session pour démarrer ; au-delà, elle est détruite.
+      OCULAR_SESSION_READY_TIMEOUT: "${OCULAR_SESSION_READY_TIMEOUT:-30}"
       # Places de la file (jobs en cours compris) : en tout, et par identité.
       # Au-delà, une soumission reçoit 429. 0 = sans limite.
       OCULAR_MAX_PENDING_JOBS: "${OCULAR_MAX_PENDING_JOBS:-1000}"

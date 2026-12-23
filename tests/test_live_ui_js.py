@@ -81,3 +81,9 @@ def test_downloads_scripts_and_other_documents_are_displayed():
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
     assert "detail_downloads_test OK" in result.stdout
+
+
+@pytest.mark.skipif(NODE is None, reason="node introuvable — test JS ignoré")
+def test_the_client_waits_longer_than_the_server():
+    result = _run("session_wait_test.mjs")
+    assert result.returncode == 0 and "session_wait_test OK" in result.stdout, result.stdout + result.stderr

@@ -554,6 +554,14 @@ def test_create_session_allowed_under_max_sessions(monkeypatch):
     assert r.status_code != 429
 
 
+def test_the_client_learns_how_long_the_server_will_wait(monkeypatch):
+    """Sans ce délai, l'interface abandonnerait avant un serveur réglé plus large."""
+    monkeypatch.setenv("OCULAR_SESSION_READY_TIMEOUT", "120")
+    monkeypatch.setattr(app_mod, "_spawn_session_bootstrap", lambda *a: None)
+    client, _, _ = _client(monkeypatch)
+    assert client.post("/sessions", json={"url": "https://example.com"}).json()["ready_timeout_s"] == 120
+
+
 def test_create_session_dns_failure_is_distinguishable(monkeypatch):
     # Même distinction que sur /jobs : la création de session interactive valide
     # l'URL par le même garde, et aplatissait donc la même panne DNS en un

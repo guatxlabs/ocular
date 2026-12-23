@@ -135,11 +135,12 @@ export async function getSession(id) {
 
 // Cadence et plafond du sondage de disponibilité. Le plafond client est
 // DÉLIBÉRÉMENT plus large que celui du serveur (OCULAR_SESSION_READY_TIMEOUT,
-// 30 s par défaut) : on veut voir le 404 que produit l'abandon serveur plutôt
-// que de renoncer avant lui et de traiter en « timeout client » un cas où le
-// serveur a déjà nettoyé.
+// rendu par `POST /sessions` en `ready_timeout_s`) : on veut voir le 404 que
+// produit l'abandon serveur plutôt que de renoncer avant lui et de traiter en
+// « timeout client » un cas où le serveur a déjà nettoyé.
 const SESSION_POLL_MS = 600;
-const SESSION_READY_TIMEOUT_MS = 45000;
+const SESSION_READY_DEFAULT_S = 30;
+const SESSION_READY_MARGIN_S = 15;
 
 // Sonde `GET /sessions/{id}` jusqu'à `ready`. Résout avec le dernier état lu.
 // `onState(state, elapsedMs)` est appelé à chaque tour pour l'affichage d'une
@@ -156,7 +157,7 @@ export async function pollSessionReady(id, opts) {
   const o = opts || {};
   const onState = o.onState || (() => {});
   const isCancelled = o.isCancelled || (() => false);
-  const timeoutMs = o.timeoutMs || SESSION_READY_TIMEOUT_MS;
+  const timeoutMs = ((o.serverTimeoutS || SESSION_READY_DEFAULT_S) + SESSION_READY_MARGIN_S) * 1000;
   const intervalMs = o.intervalMs || SESSION_POLL_MS;
   const t0 = Date.now();
 
