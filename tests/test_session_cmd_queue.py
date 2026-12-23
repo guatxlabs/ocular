@@ -7,14 +7,9 @@ from bus.sessions import SessionCmdQueue
 
 def test_enqueue_then_dequeue_launch_roundtrip():
     q = SessionCmdQueue(fakeredis.FakeStrictRedis())
-    q.enqueue_cmd("launch", "s1", token="tok-abc", target="https://example.com")
+    q.enqueue_cmd("launch", "s1")
     got = q.dequeue_cmd(timeout=1)
-    assert got == {
-        "action": "launch",
-        "session_id": "s1",
-        "token": "tok-abc",
-        "target": "https://example.com",
-    }
+    assert got == {"action": "launch", "session_id": "s1"}
 
 
 def test_enqueue_then_dequeue_stop_roundtrip():
@@ -31,8 +26,8 @@ def test_dequeue_empty_returns_none():
 
 def test_fifo_order_preserved():
     q = SessionCmdQueue(fakeredis.FakeStrictRedis())
-    q.enqueue_cmd("launch", "s1", token="t1", target="a")
-    q.enqueue_cmd("launch", "s2", token="t2", target="b")
+    q.enqueue_cmd("launch", "s1")
+    q.enqueue_cmd("launch", "s2")
     first = q.dequeue_cmd(timeout=1)
     second = q.dequeue_cmd(timeout=1)
     assert first["session_id"] == "s1"

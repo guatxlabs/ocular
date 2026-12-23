@@ -359,9 +359,7 @@ def test_bearer_mode_ignores_spoofed_identity_header(monkeypatch):
 
 
 def test_created_session_records_the_caller_as_owner(monkeypatch):
-    """Bout en bout : la commande de lancement porte le propriétaire résolu —
-    c'est le broker qui écrit l'entrée registre, le web ne peut pas l'y mettre."""
-    client, _, cmd_queue = _stack(monkeypatch, forward_auth=True)
+    client, registry, _ = _stack(monkeypatch, forward_auth=True)
     monkeypatch.setattr(app_mod, "_wait_session_ready", lambda registry, sid, deadline: True)
     monkeypatch.setattr(
         app_mod, "_internal_post_json", lambda url, payload, secret, timeout=5.0: True
@@ -369,21 +367,19 @@ def test_created_session_records_the_caller_as_owner(monkeypatch):
 
     r = client.post("/sessions", json={"url": "https://example.com"}, headers=_as(_ALICE))
     assert r.status_code == 202
-    cmd = cmd_queue.dequeue_cmd(timeout=1)
-    assert cmd["action"] == "launch"
-    assert cmd["owner"] == _ALICE
+    assert registry.get(r.json()["session_id"])["owner"] == _ALICE
 
 
 def test_created_session_owner_is_token_in_bearer_mode(monkeypatch):
-    client, _, cmd_queue = _stack(monkeypatch, forward_auth=False)
+    client, registry, _ = _stack(monkeypatch, forward_auth=False)
     monkeypatch.setattr(app_mod, "_wait_session_ready", lambda registry, sid, deadline: True)
     monkeypatch.setattr(
         app_mod, "_internal_post_json", lambda url, payload, secret, timeout=5.0: True
     )
 
-    client.post("/sessions", json={"url": "https://example.com"},
-                headers={"Authorization": "Bearer t"})
-    assert cmd_queue.dequeue_cmd(timeout=1)["owner"] == "token"
+    r = client.post("/sessions", json={"url": "https://example.com"},
+                    headers={"Authorization": "Bearer t"})
+    assert registry.get(r.json()["session_id"])["owner"] == "token"
 
 
 # =============================================================================

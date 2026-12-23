@@ -65,8 +65,8 @@ def _as(user: str | None) -> dict:
 
 
 def _seed(registry: SessionRegistry, owner: str, *, sid: str = _SID, container: str | None = None):
-    """Sème une session. `container=""` reproduit la RÉSERVATION *pending* que le
-    broker pose avant `launch_session` (cf. `bus.sessions.SessionRegistry.create`)."""
+    """Sème une session. `container=""` reproduit la RÉSERVATION *pending* que
+    `create_session` pose avant le lancement (cf. `bus.sessions.SessionRegistry.create`)."""
     registry.create(
         sid,
         container=("ocular-sess-" + sid) if container is None else container,
@@ -130,17 +130,16 @@ def test_create_session_answers_202_without_waiting_for_readiness(monkeypatch):
 
 
 def test_create_session_returns_the_id_before_the_container_exists(monkeypatch):
-    """Corollaire concret : au moment où le client reçoit sa réponse, aucune
-    entrée registre n'a encore été écrite par le broker — et il détient pourtant
-    déjà de quoi appeler `DELETE /sessions/{id}`. C'est exactement ce qui était
-    impossible en synchrone."""
+    """Corollaire concret : au moment où le client reçoit sa réponse, le broker n'a
+    encore rien lancé — et il détient pourtant déjà de quoi appeler
+    `DELETE /sessions/{id}`. C'est exactement ce qui était impossible en synchrone."""
     client, registry, cmd_queue = _stack(monkeypatch)
     monkeypatch.setattr(app_mod, "_spawn_session_bootstrap", lambda *a: None)
 
     r = client.post("/sessions", json={"url": "https://example.com"})
     assert r.status_code == 202
     sid = r.json()["session_id"]
-    assert registry.get(sid) is None            # le broker n'a encore rien fait
+    assert registry.get(sid)["container"] == ""     # le broker n'a encore rien fait
     assert cmd_queue.dequeue_cmd(timeout=1)["session_id"] == sid
 
 

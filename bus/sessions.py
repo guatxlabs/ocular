@@ -73,9 +73,10 @@ class SessionRegistry:
         owner: str = "",
     ) -> None:
         """Crée (ou écrase) l'entrée d'une session. `container` peut être VIDE :
-        c'est la réservation *pending* que le broker pose AVANT `launch_session`
-        (cf. `set_container`), pour que le balayage des orphelins ne voie jamais
-        de trou entre la naissance du conteneur et son inscription au registre.
+        c'est la réservation *pending* que le web pose en acceptant la session, AVANT
+        d'en demander le lancement (cf. `set_container`). Elle peut donc être sondée,
+        supprimée et comptée pendant qu'elle attend son tour, et le balayage des
+        orphelins ne voit jamais son conteneur sans elle.
         Une entrée pending est complète du point de vue de `expired()`
         (created_at/last_activity posés), et `web._wait_session_ready` continue
         d'attendre puisqu'il exige un `container` non vide."""
@@ -262,14 +263,14 @@ class SessionRegistry:
 class SessionCmdQueue:
     """File Redis `ocular:session-cmds` : le web (sans Docker) enqueue des
     demandes `launch`/`stop`, le broker les consomme dans sa boucle, exécute
-    `launch_session`/`stop_session` et tient le registre à jour. Symétrique à `RedisJobQueue` (bus/queue.py)."""
+    `launch_session`/`stop_session` et tient le registre à jour. Une commande ne porte que
+    l'identifiant : le reste, secrets compris, est au registre. Symétrique à `RedisJobQueue` (bus/queue.py)."""
 
     def __init__(self, client) -> None:
         self._r = client
 
-    def enqueue_cmd(self, action: str, session_id: str, **fields) -> None:
-        payload = {"action": action, "session_id": session_id, **fields}
-        self._r.rpush(_CMD_QUEUE_KEY, json.dumps(payload))
+    def enqueue_cmd(self, action: str, session_id: str) -> None:
+        self._r.rpush(_CMD_QUEUE_KEY, json.dumps({"action": action, "session_id": session_id}))
 
     def dequeue_cmd(self, timeout: int = 0) -> Optional[dict]:
         try:

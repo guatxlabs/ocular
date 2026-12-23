@@ -82,7 +82,7 @@ def test_create_session_oversized_html_rejected(monkeypatch):
 
 
 def test_create_session_success_url_returns_token_and_enqueues_launch(monkeypatch):
-    client, _, cmd_queue = _client(monkeypatch)
+    client, registry, cmd_queue = _client(monkeypatch)
     monkeypatch.setattr(app_mod, "_wait_session_ready", lambda registry, sid, deadline: True)
     _inline_bootstrap(monkeypatch)
     seen = {}
@@ -105,22 +105,23 @@ def test_create_session_success_url_returns_token_and_enqueues_launch(monkeypatc
     assert "secret" not in body
     assert "session_secret" not in r.text
 
-    cmd = cmd_queue.dequeue_cmd(timeout=1)
-    assert cmd["action"] == "launch"
-    assert cmd["session_id"] == body["session_id"]
-    assert cmd["token"] == body["token"]
-    # Task H : la cible enqueue est l'URL NORMALISÉE (path vide -> "/").
-    assert cmd["target"] == "https://example.com/"
-    # un secret conteneur, distinct du token WS, est enqueue vers le broker
-    assert cmd["secret"] and cmd["secret"] != body["token"]
+    assert cmd_queue.dequeue_cmd(timeout=1) == {
+        "action": "launch", "session_id": body["session_id"]}
+    sess = registry.get(body["session_id"])
+    assert (sess["kind"], sess["container"]) == ("recon-vnc", "")
+    assert sess["token"] == body["token"]
+    # Task H : la cible inscrite est l'URL NORMALISÉE (path vide -> "/").
+    assert sess["target"] == "https://example.com/"
+    # un secret conteneur, distinct du token WS, est inscrit pour le broker
+    assert sess["secret"] and sess["secret"] != body["token"]
     # et le web signe son appel /goto interne avec CE secret
-    assert seen["secret"] == cmd["secret"]
+    assert seen["secret"] == sess["secret"]
 
 
 def test_create_session_bare_domain_normalized_to_https(monkeypatch):
     # Task H : même normalisation qu'à la soumission d'un job capture — un
     # domaine nu devient "https://..." AVANT la garde SSRF et le launch.
-    client, _, cmd_queue = _client(monkeypatch)
+    client, registry, _ = _client(monkeypatch)
     monkeypatch.setattr(app_mod, "_wait_session_ready", lambda registry, sid, deadline: True)
     monkeypatch.setattr(app_mod, "_internal_post_json", lambda *a, **k: True)
     _inline_bootstrap(monkeypatch)
@@ -128,12 +129,11 @@ def test_create_session_bare_domain_normalized_to_https(monkeypatch):
     r = client.post("/sessions", json={"url": "example.com"})
     assert r.status_code == 202
 
-    cmd = cmd_queue.dequeue_cmd(timeout=1)
-    assert cmd["target"] == "https://example.com/"
+    assert registry.get(r.json()["session_id"])["target"] == "https://example.com/"
 
 
 def test_create_session_explicit_http_scheme_respected(monkeypatch):
-    client, _, cmd_queue = _client(monkeypatch)
+    client, registry, _ = _client(monkeypatch)
     monkeypatch.setattr(app_mod, "_wait_session_ready", lambda registry, sid, deadline: True)
     monkeypatch.setattr(app_mod, "_internal_post_json", lambda *a, **k: True)
     _inline_bootstrap(monkeypatch)
@@ -141,12 +141,11 @@ def test_create_session_explicit_http_scheme_respected(monkeypatch):
     r = client.post("/sessions", json={"url": "http://example.com"})
     assert r.status_code == 202
 
-    cmd = cmd_queue.dequeue_cmd(timeout=1)
-    assert cmd["target"] == "http://example.com/"
+    assert registry.get(r.json()["session_id"])["target"] == "http://example.com/"
 
 
 def test_create_session_html_uses_load_endpoint(monkeypatch):
-    client, _, cmd_queue = _client(monkeypatch)
+    client, registry, _ = _client(monkeypatch)
     monkeypatch.setattr(app_mod, "_wait_session_ready", lambda *a, **k: True)
     _inline_bootstrap(monkeypatch)
     calls = []
@@ -163,10 +162,10 @@ def test_create_session_html_uses_load_endpoint(monkeypatch):
     assert calls[0][0].endswith("/load")
     assert calls[0][1] == {"html": "<h1>x</h1>"}
 
-    cmd = cmd_queue.dequeue_cmd(timeout=1)
-    assert cmd["target"] == "inline-html"
-    # le secret enqueue est bien celui utilisé pour signer /load
-    assert calls[0][2] == cmd["secret"]
+    sess = registry.get(r.json()["session_id"])
+    assert sess["target"] == "inline-html"
+    # le secret inscrit est bien celui utilisé pour signer /load
+    assert calls[0][2] == sess["secret"]
 
 
 def test_create_session_timeout_still_answers_202_and_enqueues_stop(monkeypatch):

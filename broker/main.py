@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import threading
 import time as _time
-from datetime import datetime, timezone
 
 import redis
 
@@ -129,50 +128,28 @@ def process_batch(queue: RedisJobQueue, jobs: list[Job]) -> None:
 
 
 def process_session_cmd(cmd: dict, registry: SessionRegistry) -> None:
-    """Une itération de la boucle session-cmds : `launch` démarre le
-    conteneur (par le service `sandbox`) et écrit l'entrée registre
-    (container/kind/target/token/owner — le token comme le propriétaire
-    viennent tels quels de la commande, le token n'est jamais loggé) ; `stop`
-    détruit le conteneur par son nom déterministe et retire l'entrée. Extrait
-    de `run_forever()` pour être testable sans mocker une boucle infinie ni
-    Docker."""
+    """Une itération de la boucle session-cmds : `launch` démarre le conteneur (par le
+    service `sandbox`) d'une session que le web a DÉJÀ inscrite au registre, et y note son
+    nom ; `stop` détruit le conteneur par son nom déterministe et retire l'entrée. Extrait
+    de `run_forever()` pour être testable sans mocker une boucle infinie ni Docker."""
     action = cmd.get("action")
     session_id = cmd.get("session_id")
     if not session_id:
         log.warning("session cmd sans session_id ignorée action=%s", action)
         return
     if action == "launch":
-        # secret conteneur (défense-en-profondeur F1/F2) : threadé de la cmd
-        # jusqu'à `docker run -e OCULAR_SESSION_SECRET=…` ET stocké au registre
-        # pour que le web signe ses appels internes. Jamais loggé.
-        secret = cmd.get("secret", "")
-        # RÉSERVATION AVANT LANCEMENT (anti-race avec `_sweeper_loop`) : l'entrée
-        # registre est écrite d'ABORD, avec un `container` vide. Sans elle, la
-        # fenêtre de `launch_session` (~0,6-3 s : network create + docker run +
-        # network connect) laissait un conteneur visible de `docker ps -a` mais
-        # ABSENT du registre — le sweeper concurrent appliquait « pas au registre
-        # => résidu » et DÉTRUISAIT une session saine qui venait de démarrer
-        # (variante pire : un sweep entre `network create` et `docker run`
-        # supprimait le réseau et le run échouait en « network not found »).
-        # Le `container` vide est significatif : `web._wait_session_ready` exige
-        # un container non vide, donc il continue d'attendre le remplissage.
-        registry.create(
-            session_id,
-            container="",
-            kind="recon-vnc",
-            target=cmd.get("target", ""),
-            token=cmd.get("token", ""),
-            secret=secret,
-            # Propriétaire résolu côté web (`resolve_identity`) et threadé tel
-            # quel : le broker ne voit aucune requête HTTP, il ne peut pas le
-            # recalculer. Une commande sans `owner` (jamais produite par le web
-            # actuel) donne une session sans propriétaire, que le web refuse
-            # ensuite aux non-admins — fail-closed.
-            owner=cmd.get("owner", ""),
-            now_iso=datetime.now(timezone.utc).isoformat(),
-        )
+        # Le broker n'écrit jamais l'entrée : la recréer ferait revivre une session que
+        # l'analyste a fermée pendant qu'elle attendait son tour. Absente, ou déjà déclarée
+        # en échec (délai dépassé), elle n'est plus attendue par personne.
+        sess = registry.get(session_id)
+        if sess is None or registry.failure(session_id):
+            log.info("session cmd launch abandoned session_id=%s", session_id)
+            return
+        # Son `container` reste vide pendant le lancement (~0,6-3 s). Le balayage des
+        # orphelins voit donc une session vivante, et le web continue de l'attendre.
         try:
-            container = launch_session(session_id, secret=secret)
+            # secret : frontière du conteneur (défense-en-profondeur F1/F2), jamais loggé
+            container = launch_session(session_id, secret=sess.get("secret", ""))
         except Exception:
             # pas de fantôme pending au registre : il protégerait indéfiniment
             # du balayage un réseau/conteneur qui n'aboutira jamais.

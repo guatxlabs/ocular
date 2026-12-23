@@ -10,107 +10,56 @@ from broker.sessions import sweep_orphans
 from bus.sessions import SessionRegistry
 
 
-def _fake_redis(keys=None):
-    r = fakeredis.FakeStrictRedis()
-    for k in keys or []:
-        r.set(k, b"1")
-    return r
+def _reserved(session_id="s1", **fields):
+    """Un registre où le web a inscrit la session, comme `POST /sessions` le fait."""
+    registry = SessionRegistry(fakeredis.FakeStrictRedis())
+    registry.create(session_id, **{
+        "container": "", "kind": "recon-vnc", "target": "https://example.com", "token": "tok",
+        "secret": "sek", "owner": "alice", "now_iso": "2026-07-13T10:00:00+00:00", **fields})
+    return registry
 
 
-def _keys(r):
-    return {k.decode() if isinstance(k, bytes) else k for k in r.keys()}
-
-
-class _FakeRegistry:
-    def __init__(self, redis_keys=None):
-        self.created = []
-        self.deleted = []
-        self._r = _fake_redis(redis_keys)
-        self.client = self._r  # cf. SessionRegistry.client (prod appelle registry.client)
-
-    def create(self, session_id, container, kind, target, token, now_iso, secret="", owner=""):
-        self.created.append({
-            "session_id": session_id,
-            "container": container,
-            "kind": kind,
-            "target": target,
-            "token": token,
-            "secret": secret,
-            "owner": owner,
-            "now_iso": now_iso,
-        })
-
-    def set_container(self, session_id, container):
-        # complète la réservation *pending* (cf. SessionRegistry.set_container)
-        for entry in self.created:
-            if entry["session_id"] == session_id:
-                entry["container"] = container
-
-    def delete(self, session_id):
-        self.deleted.append(session_id)
-
-
-def test_launch_cmd_launches_container_and_creates_registry_entry(monkeypatch):
-    launched = {}
+def test_launch_cmd_launches_the_reserved_session_and_notes_its_container(monkeypatch):
+    launched = []
 
     def fake_launch(sid, secret=""):
-        launched["secret"] = secret
+        launched.append((sid, secret))
         return f"ocular-sess-{sid}"
 
     monkeypatch.setattr(main_mod, "launch_session", fake_launch)
-    registry = _FakeRegistry()
-
-    process_session_cmd(
-        {"action": "launch", "session_id": "s1", "token": "tok-abc",
-         "target": "https://example.com", "secret": "sekret-123",
-         "owner": "alice@example.org"},
-        registry,
-    )
-
-    assert len(registry.created) == 1
-    entry = registry.created[0]
-    assert entry["session_id"] == "s1"
-    assert entry["container"] == "ocular-sess-s1"
-    assert entry["kind"] == "recon-vnc"
-    assert entry["target"] == "https://example.com"
-    assert entry["token"] == "tok-abc"
-    assert entry["secret"] == "sekret-123"
-    # le propriétaire résolu côté web est threadé TEL QUEL jusqu'au registre :
-    # c'est lui qui porte tout le contrôle d'appartenance des routes de session.
-    assert entry["owner"] == "alice@example.org"
-    assert entry["now_iso"]  # horodatage non vide
-    # le secret est bien transmis au conteneur via launch_session
-    assert launched["secret"] == "sekret-123"
-
-
-def test_launch_cmd_defaults_missing_token_and_target(monkeypatch):
-    monkeypatch.setattr(main_mod, "launch_session", lambda sid, secret="": f"ocular-sess-{sid}")
-    registry = _FakeRegistry()
+    registry = _reserved()
+    before = registry.get("s1")
 
     process_session_cmd({"action": "launch", "session_id": "s1"}, registry)
 
-    entry = registry.created[0]
-    assert entry["token"] == ""
-    assert entry["target"] == ""
-    assert entry["secret"] == ""
-    # une commande sans `owner` donne une session SANS propriétaire, que le web
-    # refuse ensuite aux non-admins (fail-closed) — jamais une session ouverte.
-    assert entry["owner"] == ""
+    assert launched == [("s1", "sek")]
+    # tout le reste, propriétaire et horodatage compris, est laissé tel que le web l'a écrit
+    assert registry.get("s1") == {**before, "container": "ocular-sess-s1"}
+
+
+def test_launch_cmd_for_a_session_nobody_reserved_launches_nothing(monkeypatch):
+    launched = []
+    monkeypatch.setattr(main_mod, "launch_session", lambda sid, secret="": launched.append(sid))
+    registry = SessionRegistry(fakeredis.FakeStrictRedis())
+
+    process_session_cmd({"action": "launch", "session_id": "s1"}, registry)
+
+    assert launched == []
+    assert registry.get("s1") is None
 
 
 def test_stop_cmd_stops_container_by_deterministic_name_and_deletes(monkeypatch):
     stopped = []
     monkeypatch.setattr(main_mod, "stop_session", lambda c: stopped.append(c))
-    registry = _FakeRegistry(redis_keys=[
-        "ocular:result:sesscap-s1-aa", "ocular:result:sesscap-s2-bb",
-    ])
+    registry = _reserved(container="ocular-sess-s1")
+    for key in ("ocular:result:sesscap-s1-aa", "ocular:result:sesscap-s2-bb"):
+        registry.client.set(key, b"1")
 
     process_session_cmd({"action": "stop", "session_id": "s1"}, registry)
 
     assert stopped == ["s1"]
-    assert registry.deleted == ["s1"]
-    # captures éphémères de s1 purgées ; celles de s2 intactes
-    assert _keys(registry._r) == {"ocular:result:sesscap-s2-bb"}
+    # la session et ses captures éphémères ont disparu ; celles de s2 sont intactes
+    assert registry.client.keys() == [b"ocular:result:sesscap-s2-bb"]
 
 
 def test_unknown_action_is_noop(monkeypatch):
@@ -118,23 +67,21 @@ def test_unknown_action_is_noop(monkeypatch):
     stopped = []
     monkeypatch.setattr(main_mod, "launch_session", lambda sid: launched.append(sid))
     monkeypatch.setattr(main_mod, "stop_session", lambda c: stopped.append(c))
-    registry = _FakeRegistry()
+    registry = _reserved()
 
     process_session_cmd({"action": "wat", "session_id": "s1"}, registry)
 
     assert launched == [] and stopped == []
-    assert registry.created == [] and registry.deleted == []
+    assert registry.get("s1")["container"] == ""
 
 
 def test_missing_session_id_is_noop(monkeypatch):
     launched = []
     monkeypatch.setattr(main_mod, "launch_session", lambda sid: launched.append(sid))
-    registry = _FakeRegistry()
 
-    process_session_cmd({"action": "launch"}, registry)
+    process_session_cmd({"action": "launch"}, SessionRegistry(fakeredis.FakeStrictRedis()))
 
     assert launched == []
-    assert registry.created == []
 
 
 # --- Défaut A : le sweeper tuait une session EN COURS DE NAISSANCE -----------
@@ -146,15 +93,15 @@ def test_missing_session_id_is_noop(monkeypatch):
 # (registre disant « vivante », conteneur et réseau supprimés). Pire variante :
 # un sweep entre `network create` et `docker run` supprime le réseau et le
 # `docker run --network …` échoue en « network not found ».
-# Correctif : réserver l'entrée registre AVANT de lancer (entrée *pending*,
-# container="") puis la compléter -> le sweeper ne voit jamais de trou.
+# Correctif : l'entrée est au registre AVANT le lancement (*pending*, container="",
+# posée par le web) puis complétée -> le sweeper ne voit jamais de trou.
 
 
 def test_sweeper_concurrent_with_launch_does_not_kill_the_new_session(monkeypatch):
     """Fenêtre de course reproduite : le sweep tourne PENDANT `launch_session`,
     alors que le conteneur est déjà visible de `docker ps -a`. Il ne doit NI
     supprimer le conteneur NI supprimer son réseau dédié."""
-    registry = SessionRegistry(fakeredis.FakeStrictRedis())
+    registry = _reserved()
     stopped = []
     monkeypatch.setattr(sessions_mod.sandbox, "list_sessions",
                         lambda: {"containers": ["s1"], "networks": ["s1"]})
@@ -167,9 +114,7 @@ def test_sweeper_concurrent_with_launch_does_not_kill_the_new_session(monkeypatc
 
     monkeypatch.setattr(main_mod, "launch_session", fake_launch)
 
-    process_session_cmd(
-        {"action": "launch", "session_id": "s1", "token": "tok", "secret": "sek"}, registry
-    )
+    process_session_cmd({"action": "launch", "session_id": "s1"}, registry)
 
     assert stopped == [], "le balayage a détruit une session en cours de naissance, ou son réseau"
     sess = registry.get("s1")
@@ -177,29 +122,21 @@ def test_sweeper_concurrent_with_launch_does_not_kill_the_new_session(monkeypatc
     assert sess["token"] == "tok" and sess["secret"] == "sek"
 
 
-def test_launch_reserves_pending_entry_before_starting_the_container(monkeypatch):
-    """L'entrée est réservée AVANT `launch_session`, avec un `container` VIDE :
-    `web._wait_session_ready` poll `sess.get("container")` non vide, donc il
-    continue d'attendre le remplissage (pas de faux « prête »), tandis que le
-    sweeper, lui, voit déjà une session vivante."""
-    registry = SessionRegistry(fakeredis.FakeStrictRedis())
-    seen = {}
+def test_a_session_being_launched_does_not_look_ready(monkeypatch):
+    """`web._wait_session_ready` attend un `container` non vide : il ne doit apparaître
+    qu'une fois le conteneur lancé."""
+    registry = _reserved()
+    seen = []
 
     def fake_launch(sid, secret=""):
-        seen["pending"] = registry.get(sid)
+        seen.append(registry.get(sid)["container"])
         return f"ocular-sess-{sid}"
 
     monkeypatch.setattr(main_mod, "launch_session", fake_launch)
 
-    process_session_cmd({"action": "launch", "session_id": "s1", "token": "tok"}, registry)
+    process_session_cmd({"action": "launch", "session_id": "s1"}, registry)
 
-    pending = seen["pending"]
-    assert pending is not None, "l'entrée registre doit exister AVANT le lancement"
-    assert pending["container"] == "", "l'entrée pending ne doit pas annoncer un conteneur prêt"
-    # `expired()` lit created_at/last_activity : ils doivent être posés dès la réservation
-    assert float(pending["created_at"]) > 0 and float(pending["last_activity"]) > 0
-    assert registry.expired(0.0, ttl=1e9, idle=1e9) == []
-    # …puis complétée
+    assert seen == [""]
     assert registry.get("s1")["container"] == "ocular-sess-s1"
 
 
@@ -207,7 +144,7 @@ def test_launch_failure_does_not_leave_a_pending_ghost(monkeypatch):
     """Si `launch_session` lève, l'entrée réservée doit être retirée : sinon un
     fantôme sans conteneur resterait au registre (et protégerait indéfiniment
     un réseau orphelin du balayage)."""
-    registry = SessionRegistry(fakeredis.FakeStrictRedis())
+    registry = _reserved()
 
     def boom(sid, secret=""):
         raise RuntimeError("docker down")
@@ -215,7 +152,7 @@ def test_launch_failure_does_not_leave_a_pending_ghost(monkeypatch):
     monkeypatch.setattr(main_mod, "launch_session", boom)
 
     with pytest.raises(RuntimeError):
-        process_session_cmd({"action": "launch", "session_id": "s1", "owner": "alice"}, registry)
+        process_session_cmd({"action": "launch", "session_id": "s1"}, registry)
 
     assert registry.get("s1") is None
     assert registry.failure("s1") == {"owner": "alice", "code": "launch_failed"}

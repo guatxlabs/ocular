@@ -324,7 +324,7 @@ curl http://localhost:8000/sessions/sess-… -H "Authorization: Bearer $OCULAR_T
 
 | `state` | signification |
 | --- | --- |
-| `pending` | l'entrée registre existe, le conteneur n'est **pas encore lancé** |
+| `pending` | acceptée, son conteneur n'est **pas encore lancé** : les sessions sont lancées une par une |
 | `starting` | conteneur lancé, son `session_server` ne répond pas encore `/health` |
 | `ready` | prête : WebSocket noVNC et `/capture` utilisables |
 | `failed` | échec définitif : la réponse porte `code` et `error`, la session est détruite |

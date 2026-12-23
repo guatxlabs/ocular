@@ -555,8 +555,8 @@ def _owned_session_or_404(conn, registry: SessionRegistry, session_id: str) -> d
 
 # --- Disponibilité d'une session : états et sonde ----------------------------
 # Trois états, DANS CET ORDRE (une session ne recule jamais), et une fin :
-#   "pending"  — l'entrée registre existe (réservation posée par le broker) mais
-#                le conteneur n'est PAS encore lancé (`container` vide) ;
+#   "pending"  — l'entrée registre existe (réservation posée par `create_session`)
+#                mais le conteneur n'est PAS encore lancé (`container` vide) ;
 #   "starting" — conteneur lancé, mais son `session_server` ne répond pas encore
 #                `/health` (Xvfb + navigateur + websockify démarrent) ;
 #   "ready"    — `/health` répond : le WS noVNC et /capture sont utilisables ;
@@ -658,6 +658,9 @@ def _spawn_session_bootstrap(*args) -> None:
     ).start()
 
 
+_SESSION_SLOTS = threading.Lock()
+
+
 # 202 Accepted, PAS 200 : la session est ACCEPTÉE, pas encore PRÊTE. Le client
 # reçoit `session_id` + `token` immédiatement (< 1 ms de travail en propre), puis
 # sonde `GET /sessions/{id}` jusqu'à l'état "ready". C'est tout l'objet du
@@ -676,12 +679,6 @@ def create_session(
         raise HTTPException(status_code=422, detail="html trop volumineux")
     if not req.url and not req.html:
         raise HTTPException(status_code=422, detail="url ou html requis")
-    # Plafond anti-épuisement de ressources : chaque session = un conteneur
-    # ~4g. Refuse (429) au-delà d'OCULAR_MAX_SESSIONS sessions actives (0 =
-    # illimité). Le reaper libère les slots (idle/ttl/déconnexion).
-    cap = max_sessions()
-    if cap and len(registry.list_active()) >= cap:
-        raise HTTPException(status_code=429, detail="trop de sessions actives, réessayez plus tard")
     if req.url:
         req.url = _checked_url(req.url)
 
@@ -694,13 +691,26 @@ def create_session(
     target = req.url if req.url else "inline-html"
     # Propriétaire de la session = identité de l'appelant, posée par `_auth`
     # (bearer -> "token", identité partagée par tous les porteurs du jeton ;
-    # forward-auth -> l'identité IdP). C'est le broker qui écrit l'entrée
-    # registre, donc le propriétaire transite par la commande de lancement.
+    # forward-auth -> l'identité IdP).
     owner = _session_identity(request) or ""
-    cmd_queue.enqueue_cmd(
-        "launch", session_id, token=token, target=target, secret=session_secret,
-        owner=owner,
-    )
+    # Inscrite AVANT de répondre, sans conteneur : le broker lance les sessions une par une,
+    # et celle qui attend son tour doit déjà pouvoir être sondée, supprimée et comptée.
+    #
+    # Plafond anti-épuisement de ressources : chaque session = un conteneur ~4g. Refuse
+    # (429) au-delà d'OCULAR_MAX_SESSIONS (0 = illimité). Le reaper libère les places
+    # (idle/ttl/déconnexion). Compter et inscrire vont ensemble, sinon deux demandes
+    # simultanées prennent la même place.
+    cap = max_sessions()
+    with _SESSION_SLOTS:
+        if cap and len(registry.list_active()) >= cap:
+            raise HTTPException(
+                status_code=429, detail="trop de sessions actives, réessayez plus tard")
+        registry.create(
+            session_id, container="", kind="recon-vnc", target=target, token=token,
+            secret=session_secret, owner=owner,
+            now_iso=datetime.now(timezone.utc).isoformat(),
+        )
+    cmd_queue.enqueue_cmd("launch", session_id)
 
     # Pas `request.client.host` : depuis le frontal L4 `gateway`, le pair TCP
     # est TOUJOURS le gateway (mesuré : client_ip=172.28.0.5 sur chaque ligne).
