@@ -68,7 +68,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     if len(hosts) > _MAX_HOSTS:
         cut.append("hosts")
     summary = {
-        **_pick(result, "job_id", "profile", "target", "input_hash", "timestamp", "verdict", "incomplete"),
+        **_pick(result, "job_id", "profile", "target", "input_hash", "timestamp", "verdict", "incomplete", "first_look"),
         "triage": _pick(triage, "score", "band", "second_opinion") if triage else None,
         "title": dom.get("title"),
         "final_url": dom.get("final_url"),

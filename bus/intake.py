@@ -18,6 +18,7 @@ from bus.queue import Job, RedisJobQueue, owner_key
 
 _PENDING_KEY = "ocular:pending"
 _RECENT_PREFIX = "ocular:recent:"        # URL exacte -> dernière capture
+_RECENT_LIGHT_PREFIX = "ocular:recent-light:"    # idem, par le navigateur léger
 _HOSTILE_URL_PREFIX = "ocular:hostile-url:"    # URL exacte -> capture jugée malveillante
 _HOSTILE_PAGE_PREFIX = "ocular:hostile-page:"  # page (URL sans query) -> idem
 _WATCHERS_PREFIX = "ocular:watchers:"    # identités à prévenir en plus du demandeur
@@ -103,14 +104,15 @@ class Intake:
     def remember(self, job: Job, ttl: int) -> None:
         """Note qu'une capture de cette URL est demandée : la même demande, même
         avant sa fin, pourra s'y rattacher."""
-        self._r.set(_RECENT_PREFIX + _digest(job.url or ""),
+        self._r.set((_RECENT_LIGHT_PREFIX if job.light else _RECENT_PREFIX) + _digest(job.url or ""),
                     json.dumps([job.job_id, self._clock()]), ex=ttl)
 
     def forget(self, job: Job) -> None:
         """Une capture ratée ne se redonne pas."""
-        key = _RECENT_PREFIX + _digest(job.url or "")
-        if (self._read(key) or ("",))[0] == job.job_id:
-            self._r.delete(key)
+        for prefix in (_RECENT_PREFIX, _RECENT_LIGHT_PREFIX):
+            key = prefix + _digest(job.url or "")
+            if (self._read(key) or ("",))[0] == job.job_id:
+                self._r.delete(key)
 
     def remember_hostile(self, job: Job, ttl: int) -> None:
         entry, url = json.dumps([job.job_id, self._clock()]), job.url or ""
@@ -124,7 +126,8 @@ class Intake:
         job_id, at = json.loads(raw)
         return job_id, at
 
-    def find(self, url: str, max_age: int, same_page: bool, keep: int) -> Optional[Known]:
+    def find(self, url: str, max_age: int, same_page: bool, keep: int,
+             light: bool = False) -> Optional[Known]:
         """Capture de `url` vieille d'au plus `max_age` secondes, finie ou en cours.
 
         Une capture malveillante passe avant une plus récente qui ne l'est pas : un
@@ -133,14 +136,18 @@ class Intake:
         `same_page` accepte aussi celle d'un autre lien vers la même page, mais
         SEULEMENT si elle a été jugée malveillante : sinon il suffirait à un
         attaquant de faire capturer d'abord un lien anodin pour blanchir les
-        suivants."""
+        suivants.
+
+        `light` : un premier regard suffit, même non confirmé. Une demande complète, elle,
+        ne s'en contente jamais."""
         if max_age <= 0:
             return None
         known = self._usable(_HOSTILE_URL_PREFIX + _digest(url), max_age, keep)
         if known is None and same_page:
             known = self._usable(_HOSTILE_PAGE_PREFIX + _digest(page_of(url)), max_age, keep)
             known = known and known._replace(same_page=True)
-        return known or self._usable(_RECENT_PREFIX + _digest(url), max_age, keep)
+        known = known or self._usable(_RECENT_PREFIX + _digest(url), max_age, keep)
+        return known or (self._usable(_RECENT_LIGHT_PREFIX + _digest(url), max_age, keep) if light else None)
 
     def _usable(self, key: str, max_age: int, keep: int) -> Optional[Known]:
         entry = self._read(key)

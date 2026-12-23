@@ -8,10 +8,11 @@ import time as _time
 
 import redis
 
-from broker.capacity import Admission, batch_size, parallel_jobs
+from broker.capacity import Admission, batch_size, workers
 from broker.completion import finish
 from broker.gc import collect
 from broker.launcher import run_batch, run_job
+from broker.light import judge
 from broker.notify import start_webhook
 from broker.preflight import Preflight, Unreachable
 from broker.sessions import launch_session, purge_session_results, reap, stop_session, sweep_orphans
@@ -27,6 +28,7 @@ from ocular_settings import (
     job_ttl,
     reaper_interval,
     redis_url,
+    result_ttl,
     session_disconnect_grace,
     session_idle,
     session_ttl,
@@ -125,6 +127,32 @@ def process_batch(queue: RedisJobQueue, jobs: list[Job]) -> None:
             finish(queue, job, results[job.job_id])
         else:
             queue.requeue_alone(job)
+
+
+def process_light(queue: RedisJobQueue, jobs: list[Job]) -> None:
+    """Premier regard sous Chromium. Ce qu'il ne peut pas conclure, ou n'a pas pu voir,
+    repart en capture complète sous le même identifiant (cf. `broker.light`)."""
+    for job in jobs:
+        _mark_started(queue, job)
+    try:
+        results = run_batch(jobs, light=True)
+    except sandbox.SandboxUnavailable as exc:
+        log.error("light jobs requeued jobs=%d err=%s", len(jobs), exc)
+        for job in jobs:
+            queue.requeue_alone(job)
+        return
+    except Exception as exc:  # noqa: BLE001 - chacun sera revu en capture complète
+        log.error("light capture failed jobs=%d err=%s", len(jobs), str(exc)[:200])
+        results = {}
+    for job in jobs:
+        final, look = judge(results.get(job.job_id))
+        if final is not None:
+            finish(queue, job, final)
+            continue
+        log.info("full capture needed job_id=%s doubts=%s", job.job_id, ",".join(look.doubts))
+        full = job.model_copy(update={"light": False, "alone": False, "first_look": look})
+        Intake(queue).remember(full, result_ttl())     # les demandes complètes peuvent s'y joindre
+        queue.requeue(full)
 
 
 def process_session_cmd(cmd: dict, registry: SessionRegistry) -> None:
@@ -401,9 +429,9 @@ def run_forever() -> None:
     start_webhook(client)
     # Plusieurs travailleurs, identiques : l'un d'eux est ce thread-ci. Ils se
     # partagent la file Redis (`bzpopmin` ne rend un élément qu'à un seul).
-    workers, admission, preflight = parallel_jobs(), Admission(), Preflight()
-    log.info("job workers=%d pages_per_browser=%d", workers, batch_size())
-    for i in range(1, workers):
+    count, admission, preflight = workers(), Admission(), Preflight()
+    log.info("job workers=%d pages_per_browser=%d", count, batch_size())
+    for i in range(1, count):
         threading.Thread(target=_job_loop, args=(queue, admission, preflight), daemon=True,
                          name=f"ocular-job-{i}").start()
     _job_loop(queue, admission, preflight)
@@ -441,13 +469,15 @@ def _job_loop(queue: RedisJobQueue, admission: Admission, preflight: Preflight) 
         try:
             # On ne prend que ce qui attend DÉJÀ : un job isolé part tout de suite.
             if job.shareable and batch_size() > 1:
-                jobs += queue.dequeue_shareable(batch_size() - 1)
+                jobs += queue.dequeue_shareable(batch_size() - 1, light=job.light)
             # Avant l'admission : attendre un site muet ne coûte que du temps.
             jobs = _drop_dead(queue, jobs, preflight)
             if not jobs:
                 continue
-            with admission.slot(pages=len(jobs)):
-                if len(jobs) > 1:
+            with admission.slot(pages=len(jobs), light=job.light):
+                if job.light:
+                    process_light(queue, jobs)
+                elif len(jobs) > 1:
                     process_batch(queue, jobs)
                 else:
                     process_one(queue, jobs[0])

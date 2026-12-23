@@ -19,6 +19,8 @@ RUN apt-get update \
 
 COPY engine/ ./engine/
 COPY runner_analysis/ ./runner_analysis/
+# Capture légère (`runner_recon.light`) : les relevés de la capture, sous ce Chromium.
+COPY runner_recon/*.py ./runner_recon/
 COPY ocular_settings.py ocular_logging.py ./
 
 # Utilisateur non privilégié

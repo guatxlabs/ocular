@@ -64,13 +64,13 @@ def check_url(url: str, validate: Callable[[str], None] = validate_capture_url) 
 
 
 def reuse(queue: RedisJobQueue, url: str, owner: str, priority: Priority,
-          max_age: int, same_page: bool) -> Optional[JobResponse]:
+          max_age: int, same_page: bool, light: bool = False) -> Optional[JobResponse]:
     """Capture existante à rendre à la place d'une nouvelle, s'il y en a une."""
     intake = Intake(queue)
     # Deux tours : un job qui se termine pendant qu'on s'y rattache est cherché de
     # nouveau, car il a pu échouer.
     for _ in range(2):
-        known = intake.find(url, max_age, same_page, keep=result_ttl())
+        known = intake.find(url, max_age, same_page, keep=result_ttl(), light=light)
         if known is None:
             return None
         if not known.done:
@@ -138,19 +138,19 @@ def _batch_slot(owner: str) -> Iterator[None]:
 
 def submit_batch(queue: RedisJobQueue, urls: list[str], owner: str, priority: Priority,
                  max_age: int, same_page: bool,
-                 validate: Callable[[str], None] = validate_capture_url) -> list[BatchItem]:
+                 validate: Callable[[str], None] = validate_capture_url, light: bool = False) -> list[BatchItem]:
     """Une réponse par URL, dans l'ordre. Une URL refusée n'arrête pas les autres."""
     with _batch_slot(owner):
         pool = ThreadPoolExecutor(max_workers=_BATCH_DNS_THREADS, thread_name_prefix="ocular-batch-dns")
         try:
-            return _submit_all(queue, urls, owner, priority, max_age, same_page,
+            return _submit_all(queue, urls, owner, priority, max_age, same_page, light,
                                lambda url: pool.submit(check_url, url, validate))
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _submit_all(queue: RedisJobQueue, urls: list[str], owner: str, priority: Priority,
-                max_age: int, same_page: bool, check: Callable[[str], Future]) -> list[BatchItem]:
+                max_age: int, same_page: bool, light: bool, check: Callable[[str], Future]) -> list[BatchItem]:
     answers: dict[str, BatchItem] = {}          # par URL normalisée : un doublon ne coûte rien
     checks: dict[str, Future] = {}
     opened: list[str] = []
@@ -170,7 +170,7 @@ def _submit_all(queue: RedisJobQueue, urls: list[str], owner: str, priority: Pri
         opened.append(url)
         if url in answers or url in checks:
             continue
-        found = reuse(queue, url, owner, priority, max_age, same_page)
+        found = reuse(queue, url, owner, priority, max_age, same_page, light)
         if found:
             answers[url] = BatchItem(url=url, **found.model_dump())
         else:
@@ -180,7 +180,7 @@ def _submit_all(queue: RedisJobQueue, urls: list[str], owner: str, priority: Pri
         try:
             checked.result(timeout=max(0.0, deadline - time.monotonic()))
             accepted = enqueue(queue, Job(job_id=new_job_id(), profile="capture", url=url,
-                                          owner=owner, priority=priority))
+                                          owner=owner, priority=priority, light=light))
             answers[url] = BatchItem(url=url, **accepted.model_dump())
         except FutureTimeout:
             checked.cancel()

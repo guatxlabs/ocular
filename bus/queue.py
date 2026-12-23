@@ -10,6 +10,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel
 
+from engine.result import FirstLook
+
 Priority = Literal["high", "normal", "low"]
 
 # File ORDONNÉE (zset) : le score d'un job est l'heure virtuelle à laquelle son
@@ -25,6 +27,7 @@ _MEMBER_PREFIX = "ocular:queue:member:"    # job partageable en file -> son él�
 _INFLIGHT_KEY = "ocular:inflight"
 _FLOW_PREFIX = "ocular:queue:flow:"        # score du dernier job déposé, par (demandeur, priorité)
 _FLOW_TTL = 86400
+_LOOK_AHEAD = 64        # jobs de l'autre mode qu'un lot peut enjamber
 _COST: dict[str, int] = {"high": 1, "normal": 4, "low": 16}
 
 RESULT_PREFIX = "ocular:result:"
@@ -53,6 +56,10 @@ class Job(BaseModel):
     # À capturer dans un navigateur à lui, quel que soit le mode : le job a déjà
     # échoué dans un lot, ou sa page exige un clic à l'écran.
     alone: bool = False
+    # Premier regard sous Chromium. Un doute, et le même job repasse en capture complète avec
+    # ce que ce regard avait vu (cf. `broker.light`).
+    light: bool = False
+    first_look: Optional[FirstLook] = None
     owner: str = ""                 # demandeur, tel que résolu par le web
     priority: Priority = "normal"
 
@@ -194,31 +201,34 @@ class RedisJobQueue:
         if score > float(self._r.get(_CLOCK_KEY) or 0):
             self._r.set(_CLOCK_KEY, score)
 
-    def dequeue_shareable(self, limit: int) -> list[Job]:
+    def dequeue_shareable(self, limit: int, light: bool = False) -> list[Job]:
         """Jusqu'à `limit` jobs partageables pris en TÊTE de file, sans attendre.
-        S'arrête au premier qui ne l'est pas : l'ordre de service est respecté."""
+        S'arrête au premier qui ne l'est pas : l'ordre de service est respecté. Ceux de
+        l'autre mode gardent leur place : ils veulent un autre navigateur."""
         jobs: list[Job] = []
-        while len(jobs) < limit:
-            popped = self._r.zpopmin(_QUEUE_KEY)
-            if not popped:
+        for member, score in self._r.zrange(_QUEUE_KEY, 0, limit + _LOOK_AHEAD - 1, withscores=True):
+            if len(jobs) >= limit:
                 break
-            member, score = popped[0]
             try:
                 job = self._parse(member)
             except ValueError:
-                continue                     # illisible : consommé, comme dans `dequeue`
+                self._r.zrem(_QUEUE_KEY, member)     # illisible : consommé, comme dans `dequeue`
+                continue
             if not job.shareable:
-                self._r.zadd(_QUEUE_KEY, {member: score})
                 break
-            self._advance(score)
-            self._start(job)
-            jobs.append(job)
+            if job.light is light and self._r.zrem(_QUEUE_KEY, member):   # 0 : pris par un autre
+                self._advance(score)
+                self._start(job)
+                jobs.append(job)
         return jobs
 
     def requeue_alone(self, job: Job) -> None:
-        """Remet un job en TÊTE de file, à traiter seul : il a déjà attendu."""
-        alone = job.model_copy(update={"alone": True})
-        member = f"{self._r.incr(_SEQ_KEY):016d}|{alone.model_dump_json()}"
+        """Remet un job en TÊTE de file, à traiter seul."""
+        self.requeue(job.model_copy(update={"alone": True}))
+
+    def requeue(self, job: Job) -> None:
+        """Remet un job en TÊTE de file : il a déjà attendu."""
+        member = f"{self._r.incr(_SEQ_KEY):016d}|{job.model_dump_json()}"
         with self._r.pipeline() as pipe:
             pipe.zadd(_QUEUE_KEY, {member: 0})
             pipe.hdel(_INFLIGHT_KEY, job.job_id)

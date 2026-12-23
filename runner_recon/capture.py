@@ -11,7 +11,7 @@ import os
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Literal, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from ocular_logging import get_logger
@@ -60,6 +60,8 @@ from runner_recon.report import (  # noqa: E402
     with_dropped,
 )
 from runner_recon.steps_exec import run_steps  # noqa: E402
+
+Engine = Literal["camoufox", "chromium"]
 
 # Durée totale visée d'une capture one-shot, lancement compris, sous le timeout du
 # broker (`sandbox/containers.py:TIMEOUTS`, 90 s), et la part que
@@ -163,6 +165,7 @@ def build_result(
     browser_error: bool = False,
     unseen_hosts: Optional[list[str]] = None,
     incomplete: Optional[Incomplete] = None,
+    engine: Engine = "camoufox",
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance navigateur) : compose l'`OcularResult`
     profil `capture` à partir de données déjà capturées. Testable directement
@@ -186,7 +189,7 @@ def build_result(
         input_hash=url_input_hash(url),
         verdict=page_verdict(dom_html, scan, observed, browser_error or incomplete is not None),
         dom_info=dom_info(dom_html, title, final_url, redirect_chain, observed),
-        stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
+        stealth=StealthInfo(engine=engine, turnstile_solved=turnstile_solved),
         static_findings=scan,
         network=network,
         console=console,
@@ -552,7 +555,7 @@ class NeedsOwnBrowser(Exception):
 
 
 async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 45000,
-                      shared: bool = False) -> _Capture:
+                      shared: bool = False, engine: Engine = "camoufox") -> _Capture:
     """Pilote Camoufox (anti-detect Firefox headed, Xvfb) : navigue vers `url`,
     tente de résoudre un Turnstile interactif via la vision (template matching)
     + clic OS xdotool (cf. runner_recon/vision.py, porté d'un socle
@@ -651,11 +654,12 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=with_dropped(capture.truncation(), contacts.dropped),
         redirect_chain=capture.redirect_chain(), observed=observed, browser_error=browser_error,
-        unseen_hosts=contacts.absent_from(capture.network), incomplete=incomplete,
+        unseen_hosts=contacts.absent_from(capture.network), incomplete=incomplete, engine=engine,
     )
 
 
-async def capture_batch(jobs: list[dict[str, str]], emit: Any) -> None:
+async def capture_batch(jobs: list[dict[str, str]], emit: Any,
+                        session: Optional[Callable[[], Any]] = None, engine: Engine = "camoufox") -> None:
     """Captures de plusieurs URL dans UN navigateur, chacune dans son contexte.
 
     `emit(job_id, résultat, blobs)` est appelé dès qu'une capture aboutit. Un job
@@ -663,10 +667,10 @@ async def capture_batch(jobs: list[dict[str, str]], emit: Any) -> None:
     rejoue seul. Un résultat d'erreur ici mentirait — la panne peut venir d'une
     autre page du lot."""
     started = time.monotonic()
-    async with _camoufox_session() as browser:
+    async with (session or _camoufox_session)() as browser:
         async def one(job: dict[str, str]) -> None:
             try:
-                result, blobs = await _capture_in(browser, job["url"], started, shared=True)
+                result, blobs = await _capture_in(browser, job["url"], started, shared=True, engine=engine)
             except Exception as exc:  # noqa: BLE001 - rejoué seul par le broker
                 log.warning("job_id=%s shared capture abandoned err=%s", job["job_id"], type(exc).__name__)
                 return
@@ -951,15 +955,14 @@ def main() -> int:
     return _emit(args.url, lambda: capture_url(args.url))
 
 
-def run() -> None:
-    """`main`, puis sortie immédiate. Python attendrait sinon les threads encore
+def leave(code: int) -> None:
+    """Sortie immédiate. Python attendrait sinon les threads encore
     occupés, et une page peut en laisser derrière elle (noms que le DNS ne résout
     jamais) : le conteneur dépasserait son échéance, résultat écrit mais perdu."""
-    code = main()
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)
 
 
 if __name__ == "__main__":
-    run()
+    leave(main())

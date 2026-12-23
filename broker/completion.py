@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from broker.launcher import read_outcome
+from broker.light import with_first_look
 from bus.events import EventLog
 from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
@@ -20,6 +21,8 @@ log = get_logger("broker.completion")
 def finish(queue: RedisJobQueue, job: Job, result_json: str) -> None:
     """Enregistre le résultat d'un job. Seul cet enregistrement peut échouer
     bruyamment : le reste est un service rendu autour, pas une condition."""
+    if job.first_look:
+        result_json = with_first_look(result_json, job.first_look)
     intake = Intake(queue)
     outcome: dict[str, Any] = {"status": "error", "error": "résultat illisible", "code": "failed"}
     try:
@@ -28,8 +31,11 @@ def finish(queue: RedisJobQueue, job: Job, result_json: str) -> None:
         if job.profile == "capture":
             # AVANT que le résultat soit visible : un échec, une page qu'on n'a pas pu
             # juger, ou vue en partie seulement, ne doit être redonné à personne.
+            # Un regard non confirmé ne sert qu'aux demandes qui s'en contentent.
             verdict = outcome.get("verdict")
-            if verdict in (None, "unknown") or (outcome.get("incomplete") and verdict != "malicious"):
+            if outcome.get("incomplete") == "unconfirmed":
+                pass
+            elif verdict in (None, "unknown") or (outcome.get("incomplete") and verdict != "malicious"):
                 intake.forget(job)
             elif verdict == "malicious" and not job.steps:
                 intake.remember_hostile(job, result_ttl())

@@ -1,0 +1,114 @@
+# SPDX-FileCopyrightText: 2026 GuatX
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Capture légère contre l'image réelle : ce que Chromium voit des pages piégées du mode
+complet, et ce qu'il laisse paraître de lui-même."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+import broker.launcher as launcher
+import sandbox.containers as containers
+from broker.light import judge
+from bus.queue import Job
+from tests.test_capture_exhaustive_integration import _SITE
+
+pytestmark = pytest.mark.integration
+
+_ROOT = Path(__file__).resolve().parent.parent
+_IMAGE = "ocular-runner-analysis:latest"
+_MORE = r'''
+PAGES.update({
+    "/calme": b"<!doctype html><title>Calme</title><p>Une page ordinaire, avec assez de mots.</p>",
+    "/blanche": b"<!doctype html><title>Une page blanche, titre compris</title><div id=root></div>",
+    "/defi": b"<title>defi</title><div class='cf-turnstile' data-sitekey='x'></div>",
+    "/empreinte": b"""<!doctype html><title>?</title><p>Une page ordinaire, avec assez de mots.</p><script>
+const w = new Worker(URL.createObjectURL(new Blob(["postMessage(navigator.userAgent); fetch('" + location.origin + "/du-worker')"])));
+w.onmessage = (e) => { document.title = JSON.stringify({agent: navigator.userAgent, worker: e.data, pilote: navigator.webdriver,
+  marques: (navigator.userAgentData?.brands || []).map((b) => b.brand), wasm: typeof WebAssembly}); };
+</script>""",
+    "/perdue": b"<title>non</title><p>Une page ordinaire, avec assez de mots.</p>",
+})
+class H2(H):
+    def send_response(self, code, *a):
+        super().send_response(404 if self.path == "/perdue" else code, *a)
+    def do_GET(self):
+        print(self.path, dict(self.headers), flush=True)
+        super().do_GET()
+'''
+
+
+def _site_code():
+    head, _, tail = _SITE.partition("class H(")
+    klass, _, serve = tail.rpartition("\nhttp.server")
+    return head + "class H(" + klass + _MORE + "\nhttp.server" + serve.replace(", H)", ", H2)")
+
+
+@pytest.fixture(scope="module")
+def seen(tmp_path_factory):
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker CLI absent de l'hôte")
+    subprocess.run([docker, "build", "-f", "runner_analysis/Dockerfile", "-t", _IMAGE, "."],
+                   cwd=_ROOT, check=True, capture_output=True, timeout=900)
+    suffix = uuid.uuid4().hex[:8]
+    net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
+    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue"]
+    with pytest.MonkeyPatch.context() as mp:
+        # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
+        mp.setattr(containers, "isolated_egress", lambda: True)
+        mp.setattr(containers, "_network_args", lambda: ["--network", net])
+        mp.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path_factory.mktemp("artefacts")))
+        mp.setenv("OCULAR_EGRESS_GUARD", "0")
+        mp.setenv("OCULAR_DOMAIN_INTEL", "0")
+        for name in ("OCULAR_CAPTURE_OBSERVE_S", "OCULAR_CAPTURE_OBSERVE_MAX_S", "OCULAR_SANDBOX_SOCKET"):
+            mp.delenv(name, raising=False)
+        mp.chdir(_ROOT)
+        subprocess.run([docker, "network", "create", net], check=True, capture_output=True)
+        try:
+            subprocess.run([docker, "run", "-d", "--rm", "--name", site, "--network", net, "python:3.11-slim",
+                            "python3", "-c", _site_code()], check=True, capture_output=True)
+            time.sleep(1.5)
+            out = launcher.run_batch([Job(job_id=f"{n}-{suffix}", profile="capture", light=True,
+                                          url=f"http://{site}:9000/{n}") for n in names], light=True)
+            journal = subprocess.run([docker, "logs", site], capture_output=True, text=True).stdout
+        finally:
+            subprocess.run([docker, "rm", "-f", site], capture_output=True)
+            subprocess.run([docker, "network", "rm", net], capture_output=True)
+    return {n: out.get(f"{n}-{suffix}") for n in names}, journal
+
+
+def test_a_light_capture_sees_what_a_full_one_sees(seen):
+    page = json.loads(seen[0]["depart"])
+    assert page["stealth"]["engine"] == "chromium" and page["verdict"] == "malicious"
+    assert len(page["dom"]["redirect_chain"]) == 2 and page["screenshots"]
+    assert {d["filename"] for d in page["downloads"]} == {"facture.zip", "contrebande.exe"}
+    assert {"http://ombre.test/p", "http://cadre.test/p", "http://popup.test/p"} <= {
+        f["action"] for f in page["dom"]["forms"]}
+    assert [u.rsplit("/", 1)[-1] for u in page["dom"]["popups"]] == ["popup"]
+    assert any(s["url"].endswith("/ext.js") and s["rules"] for s in page["scripts"])
+    late = json.loads(seen[0]["tardive"])
+    assert late["dom"]["title"] == "Connexion"
+    urls = {n["url"].rsplit("/", 1)[-1] for n in json.loads(seen[0]["minuteur"])["network"]}
+    assert {"t500", "t2500", "t5000"} <= urls
+
+
+@pytest.mark.parametrize("name,doubts", [
+    ("calme", []), ("empreinte", []), ("blanche", ["no_text"]), ("perdue", ["http_error"]), ("defi", ["no_result"]),
+])
+def test_what_is_revisited(seen, name, doubts):
+    assert judge(seen[0][name])[1].doubts == doubts
+
+
+def test_the_browser_does_not_announce_itself(seen):
+    page = json.loads(seen[0]["empreinte"])
+    told = json.loads(page["dom"]["title"])
+    assert "Headless" not in seen[1] + json.dumps(told) and " Chrome/" in told["agent"]
+    assert told["agent"] == told["worker"] and told["pilote"] is False
+    assert any(n["url"].endswith("/du-worker") for n in page["network"])

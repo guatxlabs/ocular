@@ -37,6 +37,8 @@ autres :
   (`reused: "same_page"`, et le `target` du résultat est l'autre lien). Un verdict « benign » n'est
   jamais étendu à un autre lien. À éviter pour les sites où le paramètre choisit tout le contenu,
   comme les redirecteurs.
+- **`mode`** : `full` (défaut) ou `light`, un premier regard sous Chromium, trois fois moins cher
+  en calcul. Voir §5.
 - **`priority`** : `high`, `normal` (défaut de `POST /jobs`) ou `low` (défaut d'un lot).
 
 ## 2. Partage entre analystes
@@ -131,6 +133,7 @@ et son verdict n'est jamais `benign` :
 | `browser_failed` | navigateur arrêté, ou page qui s'est fermée, pendant la capture |
 | `page_unreadable` | page figée : le document final n'a pas pu être lu |
 | `no_egress` | service `egress` perdu pendant la capture |
+| `unconfirmed` | mode `light` : rien trouvé, mais rien de confirmé (§5) |
 
 Une page peut provoquer les deux premiers exprès, pour cacher la suite : à regarder en session
 interactive si cela se répète. Une capture incomplète n'est pas redonnée aux demandes suivantes, sauf si
@@ -144,3 +147,57 @@ Un résultat est gardé 24 h (`OCULAR_RESULT_TTL`), moins si les budgets `OCULAR
 Compter ~15 captures **neuves** par minute pour 4 vCPU, estimées à partir du CPU mesuré sur de vraies
 pages. Le reste du débit vient de ce qui n'est pas recapturé : URL répétées, campagnes, sites fermés.
 Si la file s'allonge, `GET /jobs/queue` le montre avant que les refus commencent.
+
+### Mode léger
+
+`"mode": "light"` ouvre l'URL dans un Chromium sans interface, avec les mêmes relevés. Un site peut
+**reconnaître** ce navigateur et lui montrer une page innocente. Ocular en tire trois règles :
+
+- le mode léger ne conclut **jamais `benign`**. S'il ne trouve rien, le verdict est `unknown` et
+  `incomplete` vaut `unconfirmed` : à traiter comme « non vérifié », pas comme « sain » ;
+- `malicious` est rendu tout de suite ;
+- au moindre doute, la page est recapturée d'office en mode complet, sous le **même** `job_id`, et
+  c'est ce second résultat qui est rendu.
+
+`first_look` dit ce que le premier regard avait vu (`verdict`, `rules`) et pourquoi il a fallu
+recommencer (`doubts`) :
+
+| `doubts` | |
+|---|---|
+| `suspicious`, `high_score` | contenu suspect, ou triage au-dessus de « faible » |
+| `password_field`, `download` | la page demande un mot de passe, ou remet un fichier |
+| `other_site` | la page finale est sur un autre domaine |
+| `http_error` | le site n'a pas répondu 200 : c'est aussi ainsi qu'il écarte un robot |
+| `no_text` | page blanche, ou faite d'images |
+| `unreadable`, `no_result` | page illisible, challenge, ou capture perdue |
+
+Un premier regard `suspicious` n'est jamais effacé par une capture complète plus rassurante : certains
+sites ne se montrent qu'une fois. Un résultat `unconfirmed` n'est redonné qu'aux demandes `light`.
+
+**Limite.** Un site qui reconnaît Chromium et lui sert une page ordinaire, avec du texte et sans
+formulaire, ne lève aucun doute : le résultat reste `unconfirmed`. Pour une URL signalée par une
+personne ou liée à une alerte, demander `full`. Le mode léger sert à trier un flux.
+
+**Coût mesuré** sur 8 sites publics, un conteneur par page, en moyenne :
+
+| | CPU par page | mémoire par page | durée |
+|---|---|---|---|
+| `light` | 3,3 s | 0,3 Gio | 10 s |
+| `full` | 9,9 s | 0,7 Gio | 13 s |
+
+À plusieurs pages par navigateur l'écart de calcul se réduit (environ 1,5 fois, sur 4 sites).
+
+**Débit mesuré** sur 32 sites publics, broker et navigateurs limités à 4 cœurs, 3 à 4,5 Gio de mémoire
+libre :
+
+| | premiers regards par minute | tout compris, 4 pages sur 32 reprises en complet |
+|---|---|---|
+| un conteneur par page (défaut) | ~33 | ~25 |
+| quatre pages par navigateur | ~40 | ~33 |
+
+Les cœurs n'étaient occupés qu'à un tiers : la mémoire limitait. Avec plus de mémoire libre le débit
+devrait monter, ce qui n'a **pas** été mesuré. Il baisse quand plus de pages sont douteuses : une
+file faite surtout d'hameçonnage revient au débit du mode complet, plus le premier regard.
+
+Le mode léger exige le filtre `egress` de la pile fournie. Sans lui, chaque demande `light` finit en
+capture complète.

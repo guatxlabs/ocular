@@ -12,10 +12,15 @@ import pytest
 import broker.capacity as capacity
 import broker.launcher as launcher
 import broker.main as main
-from broker.capacity import Admission, batch_size, parallel_jobs
+from broker.capacity import Admission, batch_size, parallel_jobs, workers
 from broker.preflight import Preflight
 from bus.queue import Job, RedisJobQueue
 from engine.result import OcularResult
+
+
+@pytest.fixture(autouse=True)
+def _several_captures(monkeypatch):
+    monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "16")
 
 
 def _job(job_id, **kw):
@@ -42,6 +47,28 @@ def test_workers_are_derived_from_the_host(monkeypatch, cores, total_gib, expect
 def test_configured_workers_win(monkeypatch):
     monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "3")
     assert parallel_jobs() == 3
+
+
+@pytest.mark.parametrize("cores,total_gib,expected", [
+    (4, 8, 16), (2, 32, 8), (2, 4, 5), (1, 2, 1), (64, 512, 32), (4, None, 1),
+])
+def test_light_captures_get_workers_of_their_own(monkeypatch, cores, total_gib, expected):
+    """Ils attendent plus qu'ils ne calculent : 14 s par page, dont 3 à 5 de processeur."""
+    monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "0")
+    monkeypatch.setattr(capacity.os, "cpu_count", lambda: cores)
+    monkeypatch.setattr(capacity, "_meminfo", lambda f: total_gib and total_gib * 1024)
+    assert workers() == expected
+    monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "3")
+    assert workers() == 3
+
+
+def test_extra_workers_never_mean_more_full_captures(monkeypatch):
+    monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "2")
+    adm = _Host(free=100_000).admission()
+    assert [adm._admit(i, 1024) for i in range(3)] == [True, True, False]
+    assert adm._admit("léger", 350, light=True)
+    del adm._running[0]
+    assert adm._admit(2, 1024)
 
 
 @pytest.mark.parametrize("configured,cores,expected", [("8", 4, 8), ("8", 1, 4), ("50", 16, 8), ("0", 4, 1)])
@@ -346,3 +373,20 @@ def test_a_result_far_over_its_budget_is_refused(monkeypatch, tmp_path):
     _fake_container(monkeypatch, tmp_path, [{"result": fat, "blobs": {}}])
     with pytest.raises(RuntimeError, match="hors plafond"):
         launcher.run_job(_job("a"))
+
+
+def test_a_light_browser_needs_less_room(monkeypatch):
+    monkeypatch.setenv("OCULAR_MIN_FREE_MEMORY_MIB", "0")
+    adm = _Host(free=3000).admission()
+    with adm.slot(pages=8, light=True):
+        assert adm._admit("autre", 1024)
+
+
+def test_a_light_page_alone_cannot_take_the_whole_host(monkeypatch):
+    from sandbox.containers import job_args
+    monkeypatch.setattr("sandbox.containers.isolated_egress", lambda: True)
+    monkeypatch.setenv("OCULAR_EGRESS_VOLUME", "v")
+    for pages, memory, cores in (("1", "2g", "2"), ("8", "3g", "4")):
+        monkeypatch.setenv("OCULAR_PAGES_PER_BROWSER", pages)
+        args = job_args("light", "j", "https://a.example/")
+        assert args[args.index("--memory") + 1] == memory and args[args.index("--cpus") + 1] == cores

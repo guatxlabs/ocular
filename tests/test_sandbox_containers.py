@@ -30,6 +30,24 @@ def isolated(monkeypatch):
     monkeypatch.setenv("OCULAR_EGRESS_VOLUME", "ocular-egress")
 
 
+def test_the_light_browser_runs_only_behind_the_outside_filter(isolated, monkeypatch):
+    """Chromium n'a pas ici son propre bac à sable : sans filtre extérieur, une page qui le
+    compromet serait sur le réseau de l'hôte."""
+    args = job_args("light", "j", _URL)
+    assert _after(args, "--network") == ["none"] and _after(args, "--user")[0].startswith("10001:")
+    assert _after(args, "--cap-drop") == ["ALL"] and "--read-only" in args and "--rm" in args and "-i" in args
+    assert "seccomp=schemas/seccomp-recon.json" in _after(args, "--security-opt")
+    assert _after(args, "--memory") == _after(args, "--memory-swap") == ["2g"]
+    image = args.index("ocular-runner-analysis:latest")
+    assert _after(args, "--entrypoint") == ["python"] and args[image + 1:] == ["-m", "runner_recon.light"]
+    assert _URL not in args
+    for name, value in (("OCULAR_EGRESS_GUARD", "0"), ("OCULAR_EGRESS_VOLUME", "")):
+        with monkeypatch.context() as m:
+            m.setenv(name, value)
+            with pytest.raises(ValueError, match="filtre"):
+                job_args("light", "j", _URL)
+
+
 def _after(args, flag):
     return [args[i + 1] for i, a in enumerate(args) if a == flag]
 

@@ -92,6 +92,11 @@ Soit, à la louche, **15 captures par minute pour 4 vCPU** par défaut, et une v
 est celui du site visité : aucun réglage ne le fait disparaître. Le mode lot **affaiblit l'isolation**
 entre les pages — lire [`docs/DEPLOY-SECURITY.md`](docs/DEPLOY-SECURITY.md) §1 avant de l'activer.
 
+**Mode léger** (`"mode": "light"` dans l'API) : un premier regard sous Chromium, ~3 s de CPU et
+~0,3 Gio par page ordinaire, trois fois moins de calcul que le mode complet. Un site peut reconnaître ce navigateur : le mode léger ne rend donc
+jamais « benign », et toute page douteuse est recapturée d'office par Camoufox. Fait pour trier un flux,
+pas pour innocenter une URL ([`docs/SIEM.md`](docs/SIEM.md) §5).
+
 Si aucun document n'a pu être lu (navigateur mort, connexion refusée, URL qui livre directement un
 fichier), le verdict est `unknown`, jamais `benign` : rien n'a été jugé. Une page qui
 fait tomber son navigateur, se ferme ou se fige n'efface pas ses traces : ce qui a été vu est rendu, et

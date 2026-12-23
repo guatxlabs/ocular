@@ -13,6 +13,11 @@ MAX_URL_CHARS = 2048
 _MAX_AGE = 7 * 86400
 
 
+# `light` : premier regard sous Chromium, trois fois moins cher. Une page douteuse est revue
+# d'office en capture complète ; sinon le résultat reste « unknown », non confirmé.
+Mode = Literal["full", "light"]
+
+
 class JobRequest(BaseModel):
     profile: Literal["analysis", "capture"] = "analysis"
     html: Optional[str] = None
@@ -23,6 +28,7 @@ class JobRequest(BaseModel):
     # une capture neuve : la page a pu changer, et c'est ce qu'attend un clic.
     max_age: int = Field(default=0, ge=0, le=_MAX_AGE)
     same_page: bool = False
+    mode: Mode = "full"
 
 
 class JobResponse(BaseModel):
@@ -40,6 +46,7 @@ class BatchRequest(BaseModel):
     priority: Priority = "low"
     max_age: Optional[int] = Field(default=None, ge=0, le=_MAX_AGE)   # None : OCULAR_REUSE_SECONDS
     same_page: bool = False
+    mode: Mode = "full"
 
 
 class BatchItem(BaseModel):

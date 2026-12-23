@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from itertools import zip_longest
 from pathlib import Path
 from typing import IO, Any, Optional
@@ -143,16 +143,29 @@ def enrich_domains(result_json: str, lookup_chain=domain_intel.lookup_chain) -> 
         return result_json
     # Plusieurs secondes de réseau : ni verrou, ni résultat désérialisé en mémoire.
     domains = lookup_chain(urls)
+
+    def identify(result: OcularResult) -> bool:
+        result.dom.domains = domains
+        retriage(result)
+        return True
+    return edit_result(result_json, identify) or result_json
+
+
+def retriage(result: OcularResult) -> None:
+    """Refait le triage après un changement de ce qu'il lit."""
+    result.triage = compute_triage(
+        result.static_findings, verdict=result.verdict,
+        network=[n.model_dump() for n in result.network],
+        console=[c.model_dump() for c in result.console],
+        dom=result.dom, downloads=result.downloads,
+    )
+
+
+def edit_result(result_json: str, change: Callable[[OcularResult], bool]) -> Optional[str]:
+    """Résultat modifié par `change`, ou `None` si elle répond non."""
     with _PARSE_LOCK:
         result = OcularResult.model_validate_json(result_json)
-        result.dom.domains = domains
-        result.triage = compute_triage(
-            result.static_findings, verdict=result.verdict,
-            network=[n.model_dump() for n in result.network],
-            console=[c.model_dump() for c in result.console],
-            dom=result.dom, downloads=result.downloads,
-        )
-        return result.model_dump_json()
+        return result.model_dump_json() if change(result) else None
 
 
 def scripted_stdin(job: Job) -> bytes:
@@ -262,20 +275,20 @@ def _run_container(kind: str, job_id: str, url: str, stdin: bytes | None,
         return returncode, err.read(4096)
 
 
-def run_batch(jobs: list[Job]) -> dict[str, str]:
+def run_batch(jobs: list[Job], light: bool = False) -> dict[str, str]:
     """Captures de plusieurs jobs dans UN navigateur : `{job_id: résultat}`.
 
-    Un job ABSENT du retour n'a pas de résultat fiable (page qui exige son propre
+    `light` : sous Chromium. Un job ABSENT du retour n'a pas de résultat fiable (page qui exige son propre
     navigateur, navigateur tombé, délai dépassé) : à l'appelant de le rejouer seul.
     Les résultats sortis avant une panne sont gardés."""
     urls = {job.job_id: job.url or "" for job in jobs}
     stdin = json.dumps({"jobs": [{"job_id": j, "url": u} for j, u in urls.items()]}).encode()
-    log.info("runner batch launch jobs=%d", len(jobs))
+    log.info("runner batch launch jobs=%d light=%s", len(jobs), light)
     started = time.monotonic()
     with tempfile.TemporaryFile(dir=_spool_dir()) as out:
-        returncode, _ = _run_container("batch", f"lot-{jobs[0].job_id}", "", stdin, out, jobs=len(jobs))
+        returncode, _ = _run_container("light" if light else "batch", f"lot-{jobs[0].job_id}", "", stdin, out, jobs=len(jobs))
         results = dict(_read_output(out, urls))
-    log.info("runner batch done jobs=%d results=%d rc=%s duration_ms=%d", len(jobs), len(results),
+    log.info("runner batch done light=%s jobs=%d results=%d rc=%s duration_ms=%d", light, len(jobs), len(results),
              returncode, int((time.monotonic() - started) * 1000))
     if domain_intel_enabled():
         results = {job_id: enrich_domains(result) for job_id, result in results.items()}

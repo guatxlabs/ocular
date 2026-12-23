@@ -39,12 +39,11 @@ def test_a_capture_that_saw_nothing_is_a_failure_not_a_result(monkeypatch, capsy
     assert capsys.readouterr().out == ""
 
 
-def test_the_process_exits_with_what_main_says(monkeypatch):
+def test_the_process_leaves_at_once_with_its_code(monkeypatch):
     codes = []
     monkeypatch.setattr(cap.os, "_exit", codes.append)
     for code in (EXIT_FILTER_UNREACHABLE, 0):
-        monkeypatch.setattr(cap, "main", lambda code=code: code)
-        cap.run()
+        cap.leave(code)
     assert codes == [EXIT_FILTER_UNREACHABLE, 0]
 
 

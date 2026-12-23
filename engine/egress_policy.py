@@ -58,8 +58,10 @@ class RoutedBrowser:
     """Navigateur dont chaque page sort par SON relais. Le proxy du navigateur reste en
     place pour ses propres requêtes, qu'on n'attribue ainsi à aucune page."""
 
-    def __init__(self, browser: Any, proxy_kwargs: dict[str, Any]) -> None:
+    def __init__(self, browser: Any, proxy_kwargs: dict[str, Any],
+                 page_options: Optional[dict[str, Any]] = None) -> None:
         self._browser = browser
+        self._page_options = page_options or {}
         self._upstream: str | int | None = None
         if proxy_kwargs:
             self._upstream = egress_socket() or int(proxy_kwargs["proxy"]["server"].rsplit(":", 1)[1])
@@ -69,11 +71,12 @@ class RoutedBrowser:
         """Page dans son propre contexte. Sans filtre de sortie, il n'y a pas de proxy
         et `contacts` reste vide."""
         if self._upstream is None:
-            return await self._browser.new_page()
+            return await self._browser.new_page(**self._page_options)
         relay = EgressRelay(self._upstream, contacts)
         self._relays.append(relay)
         port = await relay.start()
-        return await self._browser.new_page(proxy={"server": f"http://127.0.0.1:{port}"})
+        return await self._browser.new_page(
+            **self._page_options, proxy={"server": f"http://127.0.0.1:{port}"})
 
     async def stop(self) -> None:
         for relay in self._relays:

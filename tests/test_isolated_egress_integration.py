@@ -105,10 +105,11 @@ def egress(monkeypatch):
         subprocess.run([docker, "rmi", "-f", f"{name}:test"], capture_output=True)
 
 
-def test_a_compromised_capture_container_reaches_only_the_filter(egress):
-    args = job_args("capture", f"attaque-{uuid.uuid4().hex[:8]}", "https://example.com/")
-    image = args.index(_IMAGE)
-    proc = subprocess.run([*args[:image], "--entrypoint", "python3", _IMAGE, "-c", _ATTACK],
+@pytest.mark.parametrize("kind,runs_in", [("capture", _IMAGE), ("light", "ocular-runner-analysis:latest")])
+def test_a_compromised_capture_container_reaches_only_the_filter(egress, kind, runs_in):
+    args = job_args(kind, f"attaque-{uuid.uuid4().hex[:8]}", "https://example.com/")
+    image = args.index(runs_in)
+    proc = subprocess.run([*args[:image], "--entrypoint", "python3", runs_in, "-c", _ATTACK],
                           capture_output=True, text=True, timeout=90)
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert json.loads(proc.stdout) == {
@@ -126,6 +127,17 @@ def test_a_page_still_opens_through_the_filter(egress, monkeypatch, tmp_path):
                                           url="https://example.com/")))
     assert out["dom"]["final_url"] == "https://example.com/"
     assert [n for n in out["network"] if n.get("status") == 200]
+
+
+def test_a_light_capture_goes_through_the_filter_even_to_itself(egress, monkeypatch, tmp_path):
+    """Chromium n'enverrait pas de lui-même la boucle locale au filtre."""
+    monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
+    monkeypatch.setenv("OCULAR_DOMAIN_INTEL", "0")
+    urls = {"dehors": "https://example.com/", "dedans": "http://127.0.0.1:9009/", "local": "http://localhost:9009/"}
+    out = launcher.run_batch([Job(job_id=j, profile="capture", url=u, light=True) for j, u in urls.items()], light=True)
+    pages = {j: json.loads(out[j]) for j in urls}
+    assert pages["dehors"]["network"][0]["status"] == 200 and pages["dehors"]["verdict"] == "benign"
+    assert [pages[j]["network"][0]["status"] for j in ("dedans", "local")] == [403, 403]
 
 
 def test_a_script_still_changes_page_without_any_dns(egress, monkeypatch, tmp_path):
@@ -156,7 +168,7 @@ def test_a_filter_lost_after_the_first_check_fails_the_capture_too(egress, url):
     blind = ("Xvfb :99 >/dev/null 2>&1 & sleep 1; DISPLAY=:99 exec python -c '"
              "import runner_recon.capture as c, sys; from engine.egress_relay import EgressRelay\n"
              "async def yes(self): return True\n"
-             f"EgressRelay.reachable = yes; sys.argv = [\"c\", \"--url\", \"{url}\"]; c.run()'")
+             f"EgressRelay.reachable = yes; sys.argv = [\"c\", \"--url\", \"{url}\"]; c.leave(c.main())'")
     proc = subprocess.run([*args[:image], "--entrypoint", "sh", _IMAGE, "-c", blind], capture_output=True,
                           text=True, timeout=90)
     assert proc.returncode == EXIT_FILTER_UNREACHABLE, proc.stderr[-2000:]

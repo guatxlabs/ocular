@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 GuatX
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Que faire d'un premier regard sous Chromium.
+
+Chromium coûte trois fois moins cher que Camoufox, et se reconnaît : un site piégé peut lui
+montrer une page innocente. Son regard peut donc accuser, jamais blanchir. Au moindre doute la
+page est revue par Camoufox ; sans aucun doute, le résultat dit que rien n'a été trouvé, et que
+rien n'est confirmé."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Optional
+from urllib.parse import urldefrag, urlsplit
+
+from broker.launcher import edit_result, retriage
+from engine.domain_intel import registrable_domain
+from engine.result import Doubt, FirstLook, OcularResult
+
+_PASSWORD_RULES = {"Password input field", "Password field (name)"}
+
+
+def _site(url: str) -> str:
+    return registrable_domain(url) or urlsplit(url).netloc
+
+
+def _doubts(result: OcularResult) -> list[Doubt]:
+    """Ce qui empêche de s'en tenir à ce premier regard."""
+    arrived = urldefrag(result.dom.final_url)[0]
+    signs: dict[Doubt, bool] = {
+        "suspicious": result.verdict == "suspicious",
+        "unreadable": result.verdict == "unknown" or result.incomplete is not None,
+        # Refus, page absente, défi (202) : ce que répond aussi un site qui a reconnu le navigateur.
+        "http_error": any(entry.status not in (None, 200) for entry in result.network
+                          if entry.resource_type == "document" and urldefrag(entry.url)[0] == arrived),
+        "password_field": any(f.rule in _PASSWORD_RULES for f in result.static_findings),
+        "download": bool(result.downloads),
+        # Un visiteur indésirable est souvent renvoyé vers un site connu.
+        "other_site": _site(result.dom.final_url) != _site(result.target),
+        "high_score": result.triage is not None and result.triage.band != "low",
+    }
+    already = result.first_look.doubts if result.first_look else []
+    return [*already, *(doubt for doubt, present in signs.items() if present)]
+
+
+def judge(result_json: Optional[str]) -> tuple[Optional[str], FirstLook]:
+    """`(résultat à rendre, premier regard)`. Sans résultat à rendre, il faut une capture
+    complète."""
+    look = FirstLook(verdict="unknown", doubts=["no_result"])
+    if result_json is None:
+        return None, look
+
+    def settle(result: OcularResult) -> bool:
+        nonlocal look
+        look = FirstLook(verdict=result.verdict, doubts=_doubts(result),
+                         rules=sorted({f.rule for f in result.static_findings if f.severity != "low"}))
+        if result.verdict == "malicious":
+            result.first_look = look
+            return True
+        if look.doubts:
+            return False
+        result.verdict, result.incomplete, result.first_look = "unknown", "unconfirmed", look
+        retriage(result)
+        return True
+
+    return _edited(result_json, settle), look
+
+
+def with_first_look(result_json: str, look: FirstLook) -> str:
+    """Résultat de la capture complète, avec ce que le premier regard avait vu. Un site qui
+    ne se montre qu'une fois ne doit pas effacer ce qu'il a montré."""
+    def recall(result: OcularResult) -> bool:
+        result.first_look = look
+        if look.verdict == "suspicious" and result.verdict in ("benign", "unknown"):
+            result.verdict = "suspicious"
+            retriage(result)
+        return True
+
+    return _edited(result_json, recall) or result_json
+
+
+def _edited(result_json: str, change: Callable[[OcularResult], bool]) -> Optional[str]:
+    try:
+        return edit_result(result_json, change)
+    except ValueError:              # erreur, ou résultat hors schéma
+        return None

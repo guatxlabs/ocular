@@ -26,6 +26,9 @@ log = get_logger("broker.capacity")
 # 2,1 Gio pour huit pages de sites publics courants).
 _BROWSER_MIB = 1024
 _EXTRA_PAGE_MIB = 220
+# Navigateur léger (mesuré : 190 Mio pour une page, 1,2 Gio pour huit).
+_LIGHT_BROWSER_MIB = 350
+_LIGHT_EXTRA_PAGE_MIB = 140
 # Un conteneur tout juste lancé n'a pas encore pris sa mémoire : `MemAvailable`
 # l'ignore. Sans réserve, dix lancements simultanés verraient tous la même place
 # libre et la prendraient tous.
@@ -53,7 +56,7 @@ def _meminfo(field: str) -> Optional[int]:
 
 
 def parallel_jobs() -> int:
-    """Nombre de travailleurs : `OCULAR_MAX_PARALLEL_JOBS`, ou déduit de l'hôte.
+    """Captures complètes de front : `OCULAR_MAX_PARALLEL_JOBS`, ou déduit de l'hôte.
 
     Deux par cœur (l'attente est gratuite, pas le démarrage), et un par Gio en en
     laissant deux au système. 4 vCPU / 8 Gio -> 6."""
@@ -65,6 +68,16 @@ def parallel_jobs() -> int:
     return max(1, min(2 * (os.cpu_count() or 1), by_memory, 32))
 
 
+def workers() -> int:
+    """Nombre de travailleurs. Une page légère tient sa place 14 s pour 3 à 5 s de calcul :
+    il en faut quatre par cœur pour l'occuper. Le surplus ne sert qu'à elles, `Admission`
+    retient les captures complètes à `parallel_jobs`. 4 vCPU / 8 Gio -> 16."""
+    if max_parallel_jobs():
+        return parallel_jobs()
+    by_memory = ((_meminfo("MemTotal") or 0) - 2048) // _LIGHT_BROWSER_MIB
+    return max(parallel_jobs(), min(4 * (os.cpu_count() or 1), by_memory, 32))
+
+
 class Admission:
     """Laisse passer un lancement quand l'hôte a la place."""
 
@@ -73,27 +86,31 @@ class Admission:
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self._available, self._clock, self._sleep = available, clock, sleep
         self._lock = threading.Lock()
-        self._running: dict[object, tuple[float, int]] = {}   # jeton -> (départ, Mio prévus)
+        self._running: dict[object, tuple[float, int, bool]] = {}   # jeton -> (départ, Mio prévus, léger)
 
-    def _admit(self, token: object, need: int) -> bool:
+    def _admit(self, token: object, need: int, light: bool = False) -> bool:
         with self._lock:
+            if not light and sum(not other for *_, other in self._running.values()) >= parallel_jobs():
+                return False
             free = self._available()
             now = self._clock()
-            ramping = sum(mib for start, mib in self._running.values() if now - start < _RAMP_UP_S)
+            ramping = sum(mib for start, mib, _ in self._running.values() if now - start < _RAMP_UP_S)
             # Rien en cours -> on passe TOUJOURS : un hôte durablement chargé
             # ralentit Ocular, il ne l'arrête pas.
             if self._running and free is not None and free - ramping - need < min_free_memory_mib():
                 return False
-            self._running[token] = (now, need)
+            self._running[token] = (now, need, light)
             return True
 
     @contextlib.contextmanager
-    def slot(self, pages: int = 1) -> Iterator[None]:
+    def slot(self, pages: int = 1, light: bool = False) -> Iterator[None]:
         token = object()
-        need = _BROWSER_MIB + _EXTRA_PAGE_MIB * (pages - 1)
-        if not self._admit(token, need):
-            log.warning("mémoire hôte insuffisante : lancement retardé (%d Mio prévus)", need)
-            while not self._admit(token, need):
+        browser, page = ((_LIGHT_BROWSER_MIB, _LIGHT_EXTRA_PAGE_MIB) if light
+                         else (_BROWSER_MIB, _EXTRA_PAGE_MIB))
+        need = browser + page * (pages - 1)
+        if not self._admit(token, need, light):
+            log.warning("hôte occupé : lancement retardé (%d Mio prévus)", need)
+            while not self._admit(token, need, light):
                 self._sleep(_POLL_S)
         try:
             yield

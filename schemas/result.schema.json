@@ -356,6 +356,51 @@
       "title": "DynamicStep",
       "type": "object"
     },
+    "FirstLook": {
+      "description": "Ce que le navigateur léger avait vu, avant l'éventuelle capture complète.",
+      "properties": {
+        "verdict": {
+          "enum": [
+            "benign",
+            "suspicious",
+            "malicious",
+            "unknown"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "doubts": {
+          "items": {
+            "enum": [
+              "no_result",
+              "no_text",
+              "suspicious",
+              "unreadable",
+              "http_error",
+              "password_field",
+              "download",
+              "other_site",
+              "high_score"
+            ],
+            "type": "string"
+          },
+          "title": "Doubts",
+          "type": "array"
+        },
+        "rules": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "required": [
+        "verdict"
+      ],
+      "title": "FirstLook",
+      "type": "object"
+    },
     "NetworkEntry": {
       "properties": {
         "truncated_fields": {
@@ -810,7 +855,8 @@
           "enum": [
             "browser_failed",
             "no_egress",
-            "page_unreadable"
+            "page_unreadable",
+            "unconfirmed"
           ],
           "type": "string"
         },
@@ -820,6 +866,17 @@
       ],
       "default": null,
       "title": "Incomplete"
+    },
+    "first_look": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FirstLook"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "screenshots": {
       "items": {

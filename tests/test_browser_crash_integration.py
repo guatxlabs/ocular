@@ -69,7 +69,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 9000), Site)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-capture.run()
+capture.leave(capture.main())
 '''
 
 

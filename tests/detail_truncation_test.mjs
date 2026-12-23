@@ -100,9 +100,17 @@ assert.match(shown, /5 champs texte coupés/);
 
 // 5. une capture interrompue le dit en clair, et une cause inconnue de l'UI aussi.
 assert.match(shown, /navigateur s'est arrêté/, 'capture interrompue rendue comme une capture entière');
-const { incompleteNotice } = await import(UI + 'filter.js');
+const { incompleteNotice, firstLookNotice } = await import(UI + 'filter.js');
 assert.equal(incompleteNotice(null), null);
 assert.match(incompleteNotice('cause_du_futur'), /cause_du_futur/);
+
+// 6. un premier regard non confirmé n'est ni un « benign », ni une panne.
+assert.match(incompleteNotice('unconfirmed'), /Premier regard seulement/);
+assert.doesNotMatch(incompleteNotice('unconfirmed'), /incomplète/);
+assert.equal(firstLookNotice(null), null);
+assert.equal(firstLookNotice({ verdict: 'benign', doubts: [], rules: [] }), null);
+assert.match(firstLookNotice({ doubts: ['suspicious', 'doute_du_futur'], rules: ['Règle A'] }),
+  /contenu suspect, doute_du_futur\. Détections de ce premier regard : Règle A\./);
 
 console.log('detail_truncation_test OK');
 process.exit(0);

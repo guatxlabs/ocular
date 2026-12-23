@@ -13,7 +13,7 @@ import threading
 from typing import Optional
 
 from ocular_logging import get_logger
-from ocular_settings import egress_guard_enabled, egress_volume, max_parallel_jobs, runner_runtime
+from ocular_settings import egress_guard_enabled, egress_volume, max_parallel_jobs, pages_per_browser, runner_runtime
 
 log = get_logger("sandbox.containers")
 
@@ -26,7 +26,7 @@ RECON_SECCOMP = "schemas/seccomp-recon.json"
 # Échéance de chaque type de job, en secondes. `scripted` : le runner s'arrête de
 # lui-même à 120 s et rend un résultat PARTIEL ; tué avant, il ne rendrait rien. La
 # marge couvre le démarrage du navigateur et la lecture finale du DOM.
-TIMEOUTS = {"analysis": 60, "capture": 90, "scripted": 180, "batch": 100}
+TIMEOUTS = {"analysis": 60, "capture": 90, "scripted": 180, "batch": 100, "light": 100}
 
 _ANALYSIS_MEMORY = "2g"
 _ANALYSIS_PIDS_LIMIT = "256"
@@ -123,7 +123,8 @@ def base_hardening(name: str, rm: bool = True) -> list[str]:
     ]
 
 
-def recon_args(name: str, memory: str, pids: str, cores: int = 2) -> list[str]:
+def recon_args(name: str, memory: str, pids: str, cores: int = 2,
+               image: tuple[str, ...] = (_RECON_IMAGE,)) -> list[str]:
     """Options d'un conteneur de capture jetable, image comprise."""
     return [
         *base_hardening(name),
@@ -136,7 +137,7 @@ def recon_args(name: str, memory: str, pids: str, cores: int = 2) -> list[str]:
         "--pids-limit", pids,
         *egress_policy_env(),
         *_observe_env(),
-        _RECON_IMAGE,
+        *image,
     ]
 
 
@@ -160,6 +161,15 @@ def job_args(kind: str, job_id: str, url: str = "") -> list[str]:
     if kind == "batch":
         return ["docker", "run", "-i",
                 *recon_args(name, _BATCH_MEMORY, _BATCH_PIDS_LIMIT, cores=4), "--batch"]
+    if kind == "light":
+        if not isolated_egress():
+            # Chromium n'a pas ici son propre bac à sable (cf. `runner_recon.light`) :
+            # compromis, il ne doit trouver aucun réseau.
+            raise ValueError("le mode léger exige le filtre de sortie extérieur")
+        memory, cores = ("3g", 4) if pages_per_browser() > 1 else ("2g", 2)
+        return ["docker", "run", "-i",
+                *recon_args(name, memory, _BATCH_PIDS_LIMIT, cores=cores,
+                            image=("--entrypoint", "python", _ANALYSIS_IMAGE)), "-m", "runner_recon.light"]
     if kind in ("capture", "scripted"):
         # `-i` : le conteneur ne lit son entrée que si elle est attachée, et c'est là
         # qu'un job scripté trouve ses étapes.

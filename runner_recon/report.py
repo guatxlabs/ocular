@@ -21,7 +21,8 @@ from runner_recon.observe import Observed
 # fichier, ou la page est partie ailleurs avant d'avoir fini de charger. Rejouer
 # en http redemanderait le fichier, ou ramènerait au point de départ une page qui
 # vient justement de rediriger.
-GOTO_LEFT_THE_PAGE = ("ownload is starting", "interrupted by another navigation", "NS_BINDING_ABORTED")
+GOTO_LEFT_THE_PAGE = ("ownload is starting", "interrupted by another navigation", "NS_BINDING_ABORTED",
+                      "net::ERR_ABORTED")
 
 NOTHING_OBSERVED = Observed(downloads=[], scripts=[], popups=[], documents=[], dropped=0)
 
@@ -111,7 +112,7 @@ async def is_browser_error_page(page: Any, timeout: float) -> bool:
     site qui imiterait cet état n'efface aucun indice."""
     with contextlib.suppress(Exception):
         uri = await asyncio.wait_for(page.evaluate("document.documentURI"), timeout)
-        return str(uri).startswith(("about:neterror", "about:certerror"))
+        return str(uri).startswith(("about:neterror", "about:certerror", "chrome-error:"))
     return False
 
 

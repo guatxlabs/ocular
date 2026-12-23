@@ -11,8 +11,12 @@ from pydantic import BaseModel, Field, model_validator
 Severity = Literal["critical", "high", "medium", "low"]
 Verdict = Literal["benign", "suspicious", "malicious", "unknown"]
 # Pourquoi une capture n'est pas allée au bout : navigateur mort ou page fermée, filtre de
-# sortie perdu, ou page figée dont le document final n'a pas pu être lu.
-Incomplete = Literal["browser_failed", "no_egress", "page_unreadable"]
+# sortie perdu, ou page figée dont le document final n'a pas pu être lu. `unconfirmed` : le
+# navigateur léger n'a rien trouvé, mais un site peut le reconnaître (cf. `broker.light`).
+Incomplete = Literal["browser_failed", "no_egress", "page_unreadable", "unconfirmed"]
+# Pourquoi une page vue par le navigateur léger mérite une capture complète.
+Doubt = Literal["no_result", "no_text", "suspicious", "unreadable", "http_error", "password_field",
+                "download", "other_site", "high_score"]
 Profile = Literal["capture", "analysis"]
 
 
@@ -242,6 +246,13 @@ class Truncation(BaseModel):
     over_cap_bytes: int = 0
 
 
+class FirstLook(BaseModel):
+    """Ce que le navigateur léger avait vu, avant l'éventuelle capture complète."""
+    verdict: Verdict
+    doubts: list[Doubt] = Field(default_factory=list)
+    rules: list[str] = Field(default_factory=list)     # détections autres que mineures
+
+
 class OcularResult(BaseModel):
     schema_version: Literal["1.0"] = "1.0"
     job_id: str
@@ -252,6 +263,7 @@ class OcularResult(BaseModel):
     verdict: Verdict = "unknown"
     # Ce que le résultat contient a été vu, mais il en manque : jamais « benign » alors.
     incomplete: Optional[Incomplete] = None
+    first_look: Optional[FirstLook] = None
     screenshots: list[Screenshot] = Field(default_factory=list)
     network: list[NetworkEntry] = Field(default_factory=list)
     console: list[ConsoleEntry] = Field(default_factory=list)
@@ -426,6 +438,8 @@ FIELD_VOLUME: dict[str, Decl] = {
     "DomainInfo.registrar":                 Decl(_R),
     "DomainInfo.error":                     Decl(_F),   # nom d'exception ou libellé du dépôt
     # -- reste
+    "FirstLook.doubts":                     Decl(_F),   # valeurs écrites dans le type
+    "FirstLook.rules":                      Decl(_F),   # sous-ensemble de la table des motifs
     "StealthInfo.challenge":                Decl(_R),
     "TriageSignal.key":                     Decl(_F),
     "TriageSignal.label":                   Decl(_F),   # libellé du jeu de poids, pas de la page

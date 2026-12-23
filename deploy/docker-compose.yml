@@ -242,6 +242,8 @@ services:
       # Mêmes plafonds que le web et le broker, imposés ici à un broker compromis.
       OCULAR_MAX_SESSIONS: "${OCULAR_MAX_SESSIONS:-25}"
       OCULAR_MAX_PARALLEL_JOBS: "${OCULAR_MAX_PARALLEL_JOBS:-0}"
+      # Un navigateur léger partagé entre pages reçoit plus de mémoire et de cœurs.
+      OCULAR_PAGES_PER_BROWSER: "${OCULAR_PAGES_PER_BROWSER:-1}"
       # Conteneur web, à attacher au réseau de chaque session.
       OCULAR_WEB_CONTAINER: "${OCULAR_WEB_CONTAINER:-ocular-web}"
     read_only: true

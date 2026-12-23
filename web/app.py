@@ -276,6 +276,9 @@ def submit_job(req: JobRequest, request: Request, queue: RedisJobQueue = Depends
         raise HTTPException(status_code=422, detail="html trop volumineux")
     if req.steps is not None and req.profile != "capture":
         raise HTTPException(status_code=422, detail="steps réservé au profil capture")
+    light = req.mode == "light"
+    if light and (req.profile != "capture" or req.steps is not None):
+        raise HTTPException(status_code=422, detail="mode light réservé à la capture simple d'une URL")
     owner = getattr(request.state, "identity", None) or ""
     steps = None
     if req.profile == "capture":
@@ -283,7 +286,7 @@ def submit_job(req: JobRequest, request: Request, queue: RedisJobQueue = Depends
             raise HTTPException(status_code=422, detail="url requis pour capture")
         req.url = _checked_url(req.url)
         if req.steps is None:
-            found = reuse(queue, req.url, owner, req.priority, req.max_age, req.same_page)
+            found = reuse(queue, req.url, owner, req.priority, req.max_age, req.same_page, light)
             if found:
                 return found
     elif not req.html:
@@ -295,7 +298,7 @@ def submit_job(req: JobRequest, request: Request, queue: RedisJobQueue = Depends
             raise HTTPException(status_code=422, detail=str(e))
     try:
         return enqueue(queue, Job(job_id=new_job_id(), profile=req.profile, html=req.html, url=req.url,
-                                  steps=steps, owner=owner, priority=req.priority))
+                                  steps=steps, owner=owner, priority=req.priority, light=light))
     except Refused as exc:
         raise _http_error(exc) from None
 
@@ -307,7 +310,8 @@ def submit_jobs(req: BatchRequest, request: Request, queue: RedisJobQueue = Depe
     try:
         return BatchResponse(items=submit_batch(
             queue, req.urls, getattr(request.state, "identity", None) or "", req.priority,
-            reuse_seconds() if req.max_age is None else req.max_age, req.same_page, validate_capture_url))
+            reuse_seconds() if req.max_age is None else req.max_age, req.same_page, validate_capture_url,
+            light=req.mode == "light"))
     except Refused as exc:
         raise _http_error(exc) from None
 

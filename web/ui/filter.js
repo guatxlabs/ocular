@@ -333,7 +333,30 @@ const INCOMPLETE_LABELS = new Map([
 // Phrase d'une capture interrompue, ou null. Une cause inconnue est dite quand même.
 export function incompleteNotice(cause) {
   if (!cause) return null;
+  if (cause === 'unconfirmed') {
+    return 'Premier regard seulement : le navigateur léger n\'a rien trouvé, mais un site peut le reconnaître et lui cacher son contenu. Relancer l\'analyse de cette URL pour un avis complet.';
+  }
   return `Capture incomplète : ${INCOMPLETE_LABELS.get(cause) || cause}. Ce qui suit a été vu avant.`;
+}
+
+const DOUBT_LABELS = new Map([
+  ['no_result', 'il n\'a pas pu capturer la page'],
+  ['no_text', 'page sans texte'],
+  ['suspicious', 'contenu suspect'],
+  ['unreadable', 'page illisible'],
+  ['http_error', 'le site a répondu par une erreur'],
+  ['password_field', 'champ de mot de passe'],
+  ['download', 'téléchargement'],
+  ['other_site', 'renvoi vers un autre site'],
+  ['high_score', 'score de triage élevé'],
+]);
+
+// Ce que le navigateur léger avait vu avant la capture complète, ou null s'il n'y a rien à dire.
+export function firstLookNotice(look) {
+  if (!look || !(look.doubts || []).length) return null;
+  const why = look.doubts.map((d) => DOUBT_LABELS.get(d) || d).join(', ');
+  const rules = (look.rules || []).length ? ` Détections de ce premier regard : ${look.rules.join(', ')}.` : '';
+  return `Un premier regard léger avait relevé : ${why}.${rules}`;
 }
 
 export function matchChip(entry, chip) {
