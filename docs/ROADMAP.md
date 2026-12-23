@@ -62,7 +62,8 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   joints. En-têtes de réponse, adresses IP des serveurs et messages WebSocket reçus ne sont pas
   relevés. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
 - **Noyau partagé avec l'hôte** — `OCULAR_RUNNER_RUNTIME` accepte un moteur qui interpose son propre
-  noyau (gVisor, Kata), mais aucun n'a encore été éprouvé avec Ocular.
+  noyau. gVisor a été essayé : mêmes relevés, environ trois fois moins de captures par minute. Restent
+  son mode KVM, les sites en HTTPS et Kata.
 - **Reprise après un arrêt du broker** — les captures en cours sont marquées interrompues, pas relancées.
 - **Navigateurs à maintenir** — Camoufox et Chromium sont épinglés par empreinte ; leur montée est un
   geste manuel, à faire à chaque publication de sécurité.

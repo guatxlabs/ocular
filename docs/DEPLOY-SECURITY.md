@@ -468,7 +468,17 @@ Les cinq ont `read_only`, `cap_drop: ALL` et `no-new-privileges`.
 
 **⚠️ Ce que ça ne fait PAS.** Quiconque atteint le socket Docker peut lancer `docker run -v /:/host --privileged` et devenir **root sur l'hôte**. Aucun durcissement de `sandbox` ne ferme ce chemin. Ce qui le protège, c'est ce qu'il ne fait pas : il n'a pas de réseau, il ne lit ni page, ni résultat, ni redis, et il refuse toute demande hors d'un contrat de quelques champs. Un `broker` compromis peut donc lancer et arrêter des captures et des sessions Ocular, dans la limite des plafonds que `sandbox` impose, **pas** choisir une image, un montage ou une option.
 
-**Le noyau reste commun.** Une faille du noyau accessible depuis un navigateur donnerait l'hôte. `OCULAR_RUNNER_RUNTIME` choisit le moteur d'exécution des runners, pour un moteur qui interpose son propre noyau (gVisor, Kata). **Non éprouvé avec Ocular :** avec gVisor, il faut au moins autoriser les sockets Unix de l'hôte (`--host-uds=open`), par lesquels passe le service `egress`, et mesurer le coût. À valider sur votre hôte avant de compter dessus.
+**Le noyau reste commun.** Une faille du noyau accessible depuis un navigateur donnerait l'hôte. `OCULAR_RUNNER_RUNTIME` choisit le moteur d'exécution des runners, pour un moteur qui interpose son propre noyau (gVisor, Kata).
+
+**gVisor, essayé** sur 4 vCPU et 16 Gio, sans KVM, sur des pages de test en HTTP. Les captures relèvent la même chose. Le déclarer avec `"runtimeArgs": ["--host-uds=open"]` : c'est par un socket Unix de l'hôte que passe le service `egress`, et sans cette option chaque capture échoue avec `code: "no_egress"`. Cette option laisse les runners ouvrir les sockets Unix qu'on leur monte ; ils ne reçoivent que celui-là.
+
+| | sans gVisor | avec gVisor |
+| --- | --- | --- |
+| captures par minute, page lourde | 20,5 | 6,7 |
+| captures par minute, page simple | 24,7 | 9,6 |
+| 4 sessions ouvertes ensemble, prêtes en | 7,1 s | 17,7 s |
+
+Sur une machine de cette taille, fixer `OCULAR_MAX_PARALLEL_JOBS=4` et `OCULAR_SESSION_READY_TIMEOUT=120`, et ne pas dépasser 4 sessions à la fois. **Non essayés :** gVisor avec KVM, les sites en HTTPS, Kata. À valider sur votre hôte avant de compter dessus.
 
 **GID du socket Docker — action opérateur REQUISE.** `sandbox` étant non-root, il obtient l'accès au socket (`srw-rw---- root:docker`) via `group_add`. Ce GID est **spécifique à l'hôte** ; il est donc paramétré, avec `999` (Debian/Ubuntu standard) pour défaut :
 

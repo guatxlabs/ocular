@@ -74,7 +74,7 @@ de sécurité.
 - **Le noyau est partagé.** Un conteneur n'est pas une machine virtuelle : une faille
   du noyau Linux accessible au navigateur ouvre l'hôte. Le profil seccomp réduit cette
   surface sans l'annuler ; `OCULAR_RUNNER_RUNTIME` permet de choisir un autre moteur
-  d'exécution (gVisor, Kata), non éprouvé avec Ocular à ce jour.
+  d'exécution. gVisor a été essayé, au prix d'environ deux tiers du débit ; Kata non.
 - **Une session interactive peut joindre l'API d'Ocular** : le `web` est sur son
   réseau pour relayer les pixels. Il exige un jeton sur chaque route sensible.
 - **Une page peut faire sortir des données par les noms qu'elle demande.** Le service
