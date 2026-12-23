@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import NamedTuple, Optional
+from collections.abc import Iterator
+from typing import Any, NamedTuple, Optional
 
 from engine.result import Severity, StaticFinding
 
@@ -305,7 +306,78 @@ def _compile_bounded(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern, re.IGNORECASE)
 
 
-_COMPILED = [(_compile_bounded(p), d, s) for p, d, s in PATTERNS]
+# --- Où un motif peut commencer --------------------------------------------------
+# Insensible à la casse, `re` essaie chaque motif à CHAQUE caractère : ~1,4 s de CPU par
+# Mio pour les 64, sur chaque document et chaque script d'une page. Or tous débutent par
+# un texte fixe (`eval`, `<form`, `konto`…), que `str.find` localise presque gratuitement.
+# On n'essaie donc le motif que là ; le résultat est le même, au match près
+# (tests/test_static_anchors.py).
+_MAX_ANCHORS = 16
+
+
+def _anchors(pattern: str) -> tuple[str, ...]:
+    """Débuts possibles de `pattern`, en minuscules : tout match commence par l'un d'eux.
+    Vide s'il n'y en a pas ; le motif est alors essayé partout."""
+    from re import _parser                     # le découpage même que fait `re.compile`
+
+    def begin(items: Any) -> tuple[set[str], bool]:
+        """Débuts d'une suite d'éléments, et si elle s'y réduit tout entière."""
+        out = {""}
+        for op, arg in items:
+            name, whole = str(op), True
+            if name == "LITERAL":
+                heads = {chr(arg)}
+            elif name == "IN" and all(str(kind) == "LITERAL" for kind, _ in arg):
+                heads = {chr(code) for _, code in arg}
+            elif name == "SUBPATTERN":
+                heads, whole = begin(arg[-1])
+            elif name == "BRANCH":
+                parts = [begin(alternative) for alternative in arg[1]]
+                heads, whole = set().union(*(h for h, _ in parts)), all(w for _, w in parts)
+            else:
+                return out, False
+            if len(out) * len(heads) > _MAX_ANCHORS:
+                return out, False
+            out = {a + b for a in out for b in heads}
+            if not whole:
+                return out, False
+        return out, True
+
+    found = {_fold(a) for a in begin(_parser.parse(pattern))[0]}
+    return () if "" in found else tuple(sorted(found))
+
+
+def _fold(text: str) -> str:
+    """`text` en minuscules, SANS changer de longueur, au sens de `re.IGNORECASE` : pour
+    lui, quatre caractères hors ASCII valent aussi un `i`, un `s` ou un `k`."""
+    if not text.isascii():
+        for odd, plain in (("\u0130", "i"), ("\u0131", "i"), ("\u017f", "s"), ("\u212a", "k")):
+            text = text.replace(odd, plain)
+    return text.lower()
+
+
+def _occurrences(rx: re.Pattern[str], anchors: tuple[str, ...], text: str, folded: str) -> Iterator[re.Match[str]]:
+    """`rx.finditer(text)`, en n'essayant que là où un début apparaît."""
+    if not anchors:
+        yield from rx.finditer(text)
+        return
+    ahead = {anchor: folded.find(anchor) for anchor in anchors}
+    ahead = {anchor: at for anchor, at in ahead.items() if at >= 0}
+    while ahead:
+        at = min(ahead.values())
+        found = rx.match(text, at)
+        if found:
+            yield found
+        # Un match consomme ce qu'il couvre, comme dans `finditer`.
+        resume = max(at + 1, found.end()) if found else at + 1
+        for anchor, seen in list(ahead.items()):
+            if seen < resume:
+                ahead[anchor] = folded.find(anchor, resume)
+                if ahead[anchor] < 0:
+                    del ahead[anchor]
+
+
+_COMPILED = [(_compile_bounded(p), d, s, _anchors(p)) for p, d, s in PATTERNS]
 
 # --- Fenêtre d'analyse ---------------------------------------------------------
 # Deuxième borne, INDÉPENDANTE de la forme du contenu. Les motifs bornés ci-dessus
@@ -403,10 +475,11 @@ def scan_html(html: str) -> HtmlScan:
     recomptage naïf dans tests/test_static_linear.py)."""
     html, dropped = analysis_window(html)
     findings: list[StaticFinding] = []
-    for rx, description, severity in _COMPILED:
+    folded = _fold(html)
+    for rx, description, severity, anchors in _COMPILED:
         cursor = 0     # fin de l'intervalle déjà compté pour ce motif
         line = 1       # numéro de ligne à la position `cursor`
-        for m in rx.finditer(html):
+        for m in _occurrences(rx, anchors, html, folded):
             line += html.count("\n", cursor, m.start())
             cursor = m.start()
             start = max(0, m.start() - 30)
