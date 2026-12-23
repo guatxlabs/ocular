@@ -15,7 +15,7 @@ import {
 import {
   buildFilterBar, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
-  networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice,
+  networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice, incompleteNotice,
   truncationMarks, downloadRow, scriptRow, unseenHosts,
 } from '../filter.js';
 import { triageBadgeText, triageDiverges, triageSignalRows, TRIAGE_BAND_LABEL } from '../triage.js';
@@ -148,6 +148,10 @@ function mount(app, id, src) {
       ]),
       el('div.finding-count', {}, [el('b', {}, String(findings.length)), 'détections']),
     ]));
+
+    // ---- capture interrompue : à lire AVEC le verdict, qui n'a jugé qu'une partie ----
+    const interrupted = incompleteNotice(r.incomplete);
+    if (interrupted) frag.appendChild(el('div.card.trunc-notice', {}, [el('p', {}, interrupted)]));
 
     // ---- panneau TRIAGE (2e avis IA/ML) : priorité/100 + bande + divergence +
     // décomposition des signaux. Absent gracieusement sur une analyse antérieure

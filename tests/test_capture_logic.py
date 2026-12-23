@@ -445,6 +445,9 @@ async def test_capture_scripted_finalization_timeout_still_returns_partial_resul
     import types
 
     class FakePage:
+        def is_closed(self):
+            return False
+
         url = "https://example.com/"
 
         async def goto(self, url, **k):
@@ -543,6 +546,9 @@ async def test_capture_scripted_dom_extraction_raises_final_url_falls_back_to_ur
     # page hostile), `_capture_dom` absorbe l'exception mais `dom.final_url`
     # DOIT retomber sur l'URL cible (pas ""), comme avant le refactor.
     class FakePage:
+        def is_closed(self):
+            return False
+
         url = "https://target.example/x"
 
         async def goto(self, url, **k):
@@ -573,6 +579,9 @@ async def test_capture_url_dom_extraction_raises_final_url_falls_back_to_url(mon
     # Même garantie côté chemin 3a (`capture_url`) : extraction DOM en échec
     # -> `dom.final_url` = URL cible, jamais "".
     class FakePage:
+        def is_closed(self):
+            return False
+
         url = "https://target.example/y"
 
         async def goto(self, url, **k):
@@ -634,6 +643,9 @@ class _FakeGuardPage:
 
     def on(self, event, handler):
         pass
+
+    def is_closed(self):
+        return False
 
 
 class _FakeEgressGuard:

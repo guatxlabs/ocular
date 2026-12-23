@@ -179,6 +179,14 @@ def test_a_capture_that_proves_nothing_is_not_given_again(queue, result):
     assert queue.get_result("j1") == result and _find(queue) is None
 
 
+@pytest.mark.parametrize("verdict,given", [("benign", False), ("suspicious", False), ("malicious", True)])
+def test_an_incomplete_capture_is_given_again_only_if_malicious(queue, verdict, given):
+    """Redemandée, la page aura peut-être le temps d'en montrer plus."""
+    Intake(queue).remember(_job("j1"), 3600)
+    finish(queue, _job("j1"), json.dumps({**json.loads(_result("j1", verdict)), "incomplete": "browser_failed"}))
+    assert (_find(queue) is not None) is given
+
+
 def test_a_failure_does_not_erase_a_newer_capture(queue):
     Intake(queue).remember(_job("vieux"), 3600)
     _done(queue, _job("neuf"))
@@ -254,7 +262,7 @@ def test_finish_frees_the_place_and_tells_everyone_waiting(queue):
     [event] = EventLog(queue.client).after("0", 10)
     assert event.data.pop("finished_at").endswith("+00:00")
     assert event.data == {"job_id": "j1", "profile": "capture", "target": KIT, "status": "done",
-                          "verdict": "malicious", "score": 7, "band": "low", "final_url": None,
+                          "verdict": "malicious", "incomplete": None, "score": 7, "band": "low", "final_url": None,
                           "scripted": False, "requested_by": ["alice", "bob"]}
 
 

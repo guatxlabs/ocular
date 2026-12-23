@@ -93,7 +93,9 @@ est celui du site visité : aucun réglage ne le fait disparaître. Le mode lot 
 entre les pages — lire [`docs/DEPLOY-SECURITY.md`](docs/DEPLOY-SECURITY.md) §1 avant de l'activer.
 
 Si aucun document n'a pu être lu (navigateur mort, connexion refusée, URL qui livre directement un
-fichier), le verdict est `unknown`, jamais `benign` : rien n'a été jugé.
+fichier), le verdict est `unknown`, jamais `benign` : rien n'a été jugé. Une page qui
+fait tomber son navigateur, se ferme ou se fige n'efface pas ses traces : ce qui a été vu est rendu, et
+`incomplete` dit pourquoi la suite manque ([`docs/SIEM.md`](docs/SIEM.md)).
 
 **Auto-résolution Turnstile.** Repose sur un rendu headed réel dans le Xvfb du conteneur
 (`runner_recon/vision.py` + `xdotool`) : template matching sur le screenshot pour localiser la

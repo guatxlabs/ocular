@@ -26,11 +26,12 @@ def finish(queue: RedisJobQueue, job: Job, result_json: str) -> None:
         with contextlib.suppress(ValueError, AttributeError):
             outcome = read_outcome(result_json)
         if job.profile == "capture":
-            # AVANT que le résultat soit visible : un échec, ou une page qu'on n'a
-            # pas pu juger, ne doit être redonné à personne.
-            if outcome.get("verdict") in (None, "unknown"):
+            # AVANT que le résultat soit visible : un échec, une page qu'on n'a pas pu
+            # juger, ou vue en partie seulement, ne doit être redonné à personne.
+            verdict = outcome.get("verdict")
+            if verdict in (None, "unknown") or (outcome.get("incomplete") and verdict != "malicious"):
                 intake.forget(job)
-            elif outcome["verdict"] == "malicious" and not job.steps:
+            elif verdict == "malicious" and not job.steps:
                 intake.remember_hostile(job, result_ttl())
     except Exception as exc:  # noqa: BLE001 - cf. docstring
         log.error("completion error job_id=%s err=%s", job.job_id, str(exc)[:200])

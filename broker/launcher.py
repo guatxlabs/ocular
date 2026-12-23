@@ -20,6 +20,7 @@ from engine import domain_intel
 from engine.egress_relay import EXIT_FILTER_UNREACHABLE, FilterUnreachable
 from engine.result import OcularResult
 from engine.triage import compute_triage
+from engine.wrapper import EXIT_BROWSER_FAILED, BrowserFailed
 from ocular_logging import get_logger
 from ocular_settings import artifacts_dir, domain_intel_enabled
 from sandbox import client as sandbox
@@ -93,6 +94,7 @@ def read_outcome(result_json: str) -> dict[str, Any]:
         triage = result.get("triage") or {}
         score = triage.get("score")
         return {"status": "done", "verdict": _text(result.get("verdict")),
+                "incomplete": _text(result.get("incomplete")),
                 "score": score if isinstance(score, (int, float)) else None, "band": _text(triage.get("band")),
                 "final_url": _text((result.get("dom") or {}).get("final_url"))}
 
@@ -182,6 +184,10 @@ def run_job(job: Job) -> str:
             log.error("egress filter unreachable job_id=%s duration_ms=%d", job.job_id, duration_ms)
             raise FilterUnreachable("filtre de sortie injoignable depuis le conteneur de capture : service "
                                     "egress arrêté, ou moteur d'exécution qui bloque son socket")
+        if returncode == EXIT_BROWSER_FAILED:
+            log.error("browser failed job_id=%s duration_ms=%d err=%s", job.job_id, duration_ms,
+                      stderr.decode(errors="replace").strip()[-300:])
+            raise BrowserFailed("le navigateur ne s'est pas ouvert, ou s'est arrêté avant toute réponse du site")
         if returncode != 0:
             log.error("runner failed job_id=%s duration_ms=%d", job.job_id, duration_ms)
             raise RuntimeError(f"runner a échoué: {stderr.decode(errors='replace')[:500]}")

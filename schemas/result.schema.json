@@ -804,6 +804,23 @@
       "title": "Verdict",
       "type": "string"
     },
+    "incomplete": {
+      "anyOf": [
+        {
+          "enum": [
+            "browser_failed",
+            "no_egress",
+            "page_unreadable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Incomplete"
+    },
     "screenshots": {
       "items": {
         "$ref": "#/$defs/Screenshot"

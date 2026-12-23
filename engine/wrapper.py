@@ -30,6 +30,7 @@ from engine.result import (
     DomInfo,
     Download,
     DynamicStep,
+    Incomplete,
     NetworkEntry,
     OcularResult,
     Screenshot,
@@ -966,6 +967,7 @@ class ResultBuilder:
         downloads: Optional[list[Download]] = None,
         scripts: Optional[list[ScriptInfo]] = None,
         unseen_hosts: Optional[list[str]] = None,
+        incomplete: Optional[Incomplete] = None,
     ) -> tuple[OcularResult, dict[str, bytes]]:
         # Les détections et LA PART DE DOCUMENT QU'ON N'A PAS REGARDÉE voyagent
         # dans le MÊME objet (`HtmlScan`) : un appelant ne peut pas transmettre
@@ -1053,6 +1055,7 @@ class ResultBuilder:
             input_hash=input_hash,
             timestamp=datetime.now(timezone.utc).isoformat(),
             verdict=verdict,
+            incomplete=incomplete,
             screenshots=self.screenshots,
             network=[NetworkEntry(**n) for n in _kept_network],
             console=[ConsoleEntry(**c) for c in _kept_console],
@@ -1121,6 +1124,14 @@ def wrapper_payload(result: OcularResult, blobs: dict[str, bytes]) -> dict:
         "result": result.model_dump(mode="json"),
         "blobs": {ref: base64.b64encode(data).decode() for ref, data in blobs.items()},
     }
+
+
+# Code de sortie d'un conteneur de capture dont le navigateur n'a rien rendu (`EX_SOFTWARE`).
+EXIT_BROWSER_FAILED = 70
+
+
+class BrowserFailed(RuntimeError):
+    """Navigateur qui ne s'ouvre pas, ou qui meurt avant que le site ait répondu."""
 
 
 def emit_wrapper(result: OcularResult, blobs: dict[str, bytes]) -> None:

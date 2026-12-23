@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field, model_validator
 
 Severity = Literal["critical", "high", "medium", "low"]
 Verdict = Literal["benign", "suspicious", "malicious", "unknown"]
+# Pourquoi une capture n'est pas allée au bout : navigateur mort ou page fermée, filtre de
+# sortie perdu, ou page figée dont le document final n'a pas pu être lu.
+Incomplete = Literal["browser_failed", "no_egress", "page_unreadable"]
 Profile = Literal["capture", "analysis"]
 
 
@@ -247,6 +250,8 @@ class OcularResult(BaseModel):
     input_hash: Optional[str] = None
     timestamp: str
     verdict: Verdict = "unknown"
+    # Ce que le résultat contient a été vu, mais il en manque : jamais « benign » alors.
+    incomplete: Optional[Incomplete] = None
     screenshots: list[Screenshot] = Field(default_factory=list)
     network: list[NetworkEntry] = Field(default_factory=list)
     console: list[ConsoleEntry] = Field(default_factory=list)

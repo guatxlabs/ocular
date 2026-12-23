@@ -48,6 +48,7 @@ const RESULT = {
     forms: [], mailtos: [], links: [],
     truncated_fields: ['title', 'final_url', 'champ_du_futur'],
   },
+  incomplete: 'browser_failed',
   static_findings: [],
   dynamic_steps: [],
   artifacts: {},
@@ -96,6 +97,12 @@ assert.match(shown, /✂ coupé : location/, 'coupe de `location` invisible dans
 assert.match(shown, /2 cibles mailto non conservées/,
   'compteur de troncature inconnu de l\'UI : passé sous silence');
 assert.match(shown, /5 champs texte coupés/);
+
+// 5. une capture interrompue le dit en clair, et une cause inconnue de l'UI aussi.
+assert.match(shown, /navigateur s'est arrêté/, 'capture interrompue rendue comme une capture entière');
+const { incompleteNotice } = await import(UI + 'filter.js');
+assert.equal(incompleteNotice(null), null);
+assert.match(incompleteNotice('cause_du_futur'), /cause_du_futur/);
 
 console.log('detail_truncation_test OK');
 process.exit(0);

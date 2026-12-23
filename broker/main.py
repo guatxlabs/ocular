@@ -20,6 +20,7 @@ from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
 from engine.egress_relay import FilterUnreachable
+from engine.wrapper import BrowserFailed
 from ocular_logging import get_logger
 from ocular_settings import (
     artifacts_dir,
@@ -55,7 +56,7 @@ class Interrupted(Exception):
 
 
 _CODES: dict[type, str] = {Unreachable: "unreachable", Interrupted: "interrupted",
-                           FilterUnreachable: "no_egress"}
+                           FilterUnreachable: "no_egress", BrowserFailed: "browser_failed"}
 
 
 def error_result(job_id: str, exc: Exception) -> str:

@@ -52,6 +52,9 @@ async def test_capture_scripted_passes_deadline_to_run_steps(monkeypatch):
     import types
 
     class FakePage:
+        def is_closed(self):
+            return False
+
         def __init__(self):
             self.url = "https://example.com/"
 
@@ -121,6 +124,9 @@ async def test_capture_scripted_solves_turnstile_before_steps(monkeypatch):
     import types
 
     class FakePage:
+        def is_closed(self):
+            return False
+
         def __init__(self):
             self.url = "https://example.com/"
         async def goto(self, url, **k):
@@ -260,6 +266,9 @@ async def test_journal_to_dynamic_steps_end_to_end_with_run_steps():
     consommé par le mapping — pas seulement un journal fabriqué à la main."""
 
     class FakePage:
+        def is_closed(self):
+            return False
+
         def __init__(self):
             self.calls = []
             self.keyboard = self
@@ -400,26 +409,6 @@ def test_main_dispatches_to_capture_scripted_when_stdin_has_job(monkeypatch, cap
     assert d["result"]["target"] == "https://x/"
 
 
-def test_main_scripted_failure_still_emits_valid_wrapper(monkeypatch, capsys):
-    async def boom(url, steps):
-        raise RuntimeError("Connection closed")
-
-    monkeypatch.setattr(cap, "capture_scripted", boom)
-    monkeypatch.setattr(
-        cap.sys, "stdin",
-        io.StringIO(json.dumps({"url": "https://x/", "steps": [{"click": "#a"}]})),
-    )
-    monkeypatch.setattr("sys.argv", ["capture"])
-
-    cap.main()
-
-    out = capsys.readouterr().out
-    d = json.loads(out)
-    assert d["result"]["profile"] == "capture"
-    assert d["result"]["target"] == "https://x/"
-    assert any("capture failed" in c["text"] for c in d["result"]["console"])
-
-
 def test_main_empty_stdin_falls_back_to_3a_url_path_unchanged(monkeypatch, capsys):
     """Chemin 3a strictement inchangé : sans job scripté sur stdin, `--url`
     déclenche toujours `capture_url` (jamais `capture_scripted`)."""
@@ -454,83 +443,19 @@ def test_main_empty_stdin_falls_back_to_3a_url_path_unchanged(monkeypatch, capsy
     assert d["result"]["target"] == "https://example.com"
 
 
-# --- anti double-fault : payload scripté malformé -> wrapper valide, jamais 0 octet ---
-
-
-@pytest.mark.parametrize("bad_url", [None, 123, ["x"], {"a": 1}])
-def test_main_scripted_malformed_url_emits_valid_wrapper(monkeypatch, capsys, bad_url):
-    # Régression : `{"url": null/123/..., "steps": []}` faisait crasher le
-    # fallback résilient (`url_input_hash(None)` -> AttributeError) => zéro
-    # octet stdout, le broker perdait tout résultat. Doit émettre un wrapper
-    # OcularResult VALIDE sur stdout.
-    monkeypatch.setattr(
-        cap.sys, "stdin", io.StringIO(json.dumps({"url": bad_url, "steps": []}))
-    )
+@pytest.mark.parametrize("order", [
+    {"url": "https://x.test/", "steps": "nope"},
+    *({"url": url, "steps": []} for url in (None, 123, ["x"], {"a": 1})),
+    {"url": "https://x.test/", "steps": [{"evil": "x"}]},
+    {"url": "https://x.test/", "steps": [{"goto": "http://127.0.0.1/"}]},
+])
+def test_main_refuses_an_invalid_script_without_giving_a_result(monkeypatch, capsys, order):
+    """Le web l'a déjà refusé ; ici, un résultat se lirait comme un avis sur le site. Refusé
+    AVANT le navigateur : camoufox n'est pas installé ici."""
+    monkeypatch.setattr(cap.sys, "stdin", io.StringIO(json.dumps(order)))
     monkeypatch.setattr("sys.argv", ["capture"])
-
-    cap.main()
-
-    out = capsys.readouterr().out
-    assert out.strip(), "stdout ne doit JAMAIS être vide (contrat runner)"
-    d = json.loads(out)
-    assert d["result"]["profile"] == "capture"
-    assert d["result"]["schema_version"] == "1.0"
-
-
-def test_main_scripted_non_list_steps_emits_valid_wrapper(monkeypatch, capsys):
-    monkeypatch.setattr(
-        cap.sys, "stdin", io.StringIO(json.dumps({"url": "https://x/", "steps": "nope"}))
-    )
-    monkeypatch.setattr("sys.argv", ["capture"])
-
-    cap.main()
-
-    out = capsys.readouterr().out
-    assert out.strip()
-    d = json.loads(out)
-    assert d["result"]["profile"] == "capture"
-
-
-def test_main_scripted_invalid_step_emits_valid_wrapper(monkeypatch, capsys):
-    # Défense en profondeur : un verbe hors allowlist doit être capturé par
-    # `capture_scripted` (via validate_steps) et produire un wrapper valide,
-    # jamais un crash. (camoufox n'est pas installé dans le venv de test :
-    # validate_steps DOIT donc s'exécuter AVANT tout import/lancement du
-    # navigateur pour que ce chemin soit atteint sans navigateur.)
-    monkeypatch.setattr(
-        cap.sys, "stdin",
-        io.StringIO(json.dumps({"url": "https://example.com/", "steps": [{"evil": "x"}]})),
-    )
-    monkeypatch.setattr("sys.argv", ["capture"])
-
-    cap.main()
-
-    out = capsys.readouterr().out
-    assert out.strip()
-    d = json.loads(out)
-    assert d["result"]["profile"] == "capture"
-    assert d["result"]["target"] == "https://example.com/"
-    assert any("capture failed" in c["text"] for c in d["result"]["console"])
-
-
-def test_main_scripted_ssrf_goto_emits_valid_wrapper(monkeypatch, capsys):
-    # Défense en profondeur SSRF : un `goto` interne (validate_steps le rejette)
-    # ne doit pas crasher le runner — wrapper valide émis.
-    monkeypatch.setattr(
-        cap.sys, "stdin",
-        io.StringIO(json.dumps(
-            {"url": "https://example.com/", "steps": [{"goto": "http://127.0.0.1/"}]}
-        )),
-    )
-    monkeypatch.setattr("sys.argv", ["capture"])
-
-    cap.main()
-
-    out = capsys.readouterr().out
-    assert out.strip()
-    d = json.loads(out)
-    assert d["result"]["profile"] == "capture"
-    assert d["result"]["target"] == "https://example.com/"
+    assert cap.main() == 1
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.asyncio

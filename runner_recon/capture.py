@@ -10,6 +10,7 @@ import re
 import os
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any, AsyncIterator, Optional
 from urllib.parse import urlsplit, urlunsplit
 
@@ -36,10 +37,17 @@ log = get_logger("runner-recon")
 from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS  # noqa: E402
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard  # noqa: E402
 from engine.egress_relay import EXIT_FILTER_UNREACHABLE, ContactedHosts, FilterUnreachable  # noqa: E402
-from engine.result import DynamicStep, OcularResult, StealthInfo, Truncation  # noqa: E402
-from engine.steps import validate_steps  # noqa: E402
+from engine.result import DynamicStep, Incomplete, OcularResult, StealthInfo, Truncation  # noqa: E402
+from engine.steps import StepValidationError, validate_steps  # noqa: E402
 from engine.urlnorm import url_input_hash  # noqa: E402
-from engine.wrapper import NetworkCapture, ResultBuilder, emit_job, emit_wrapper  # noqa: E402
+from engine.wrapper import (  # noqa: E402
+    EXIT_BROWSER_FAILED,
+    BrowserFailed,
+    NetworkCapture,
+    ResultBuilder,
+    emit_job,
+    emit_wrapper,
+)
 from ocular_settings import capture_observe_seconds, egress_socket  # noqa: E402
 from runner_recon.observe import Observed, PageObserver  # noqa: E402
 from runner_recon.report import (  # noqa: E402
@@ -59,6 +67,11 @@ _CAPTURE_BUDGET_S = 75.0
 _AFTER_OBSERVATION_S = 30.0
 _FINISH_TIMEOUT_S = 18.0         # un téléchargement en cours a 15 s
 _SCREENSHOT_TIMEOUT_S = 5.0
+# Une page figée ne répond plus à rien. Playwright borne ses écrans, pas ses lectures.
+_FIRST_SCREENSHOT_TIMEOUT_S = 30.0
+_FIRST_DOM_TIMEOUT_S = 5.0
+_TURNSTILE_TIMEOUT_S = 40.0      # résolution normale : moins de 20 s
+_ANSWER_TIMEOUT_S = 2.0
 
 
 # Budget wall-clock TOTAL de l'exécution des steps scriptés (3c Global
@@ -148,6 +161,7 @@ def build_result(
     observed: Observed = NOTHING_OBSERVED,
     browser_error: bool = False,
     unseen_hosts: Optional[list[str]] = None,
+    incomplete: Optional[Incomplete] = None,
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance navigateur) : compose l'`OcularResult`
     profil `capture` à partir de données déjà capturées. Testable directement
@@ -169,7 +183,7 @@ def build_result(
         profile="capture",
         target=url,
         input_hash=url_input_hash(url),
-        verdict=page_verdict(dom_html, scan, observed, browser_error),
+        verdict=page_verdict(dom_html, scan, observed, browser_error or incomplete is not None),
         dom_info=dom_info(dom_html, title, final_url, redirect_chain, observed),
         stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
         static_findings=scan,
@@ -179,6 +193,7 @@ def build_result(
         downloads=observed.downloads,
         scripts=observed.scripts,
         unseen_hosts=unseen_hosts,
+        incomplete=incomplete,
     )
 
 
@@ -349,11 +364,41 @@ async def _open_page(page: Any, url: str, timeout_ms: int, console: list[dict],
         raise FilterUnreachable("filtre de sortie perdu avant l'ouverture de la page")
 
 
-def _note_lost_filter(contacts: ContactedHosts, console: list[dict]) -> None:
-    """Filtre perdu EN COURS de capture : on garde ce qu'on a vu, sans le dire complet.
-    En faire un échec laisserait une page saturer le filtre pour effacer ses traces."""
-    if contacts.filter_lost:
-        console.append({"level": "error", "text": "filtre de sortie perdu pendant la capture : résultat incomplet"})
+async def _is_lost(page: Any, unread: bool) -> bool:
+    """La page a-t-elle disparu : navigateur ou onglet mort, ou `window.close()` ? La mort du
+    pilote Playwright, elle, ne se découvre qu'en l'interrogeant."""
+    if page.is_closed():
+        return True
+    if not unread:
+        return False
+    try:
+        await asyncio.wait_for(page.evaluate("0"), _ANSWER_TIMEOUT_S)
+    except asyncio.TimeoutError:                 # figée, donc vivante
+        return False
+    except Exception as exc:  # noqa: BLE001 - le type ne distingue pas les causes
+        return page.is_closed() or "onnection closed" in str(exc)
+    return False
+
+
+_MISSING: dict[Incomplete, str] = {
+    "browser_failed": "navigateur arrêté ou page fermée pendant la capture",
+    "no_egress": "filtre de sortie perdu pendant la capture",
+    "page_unreadable": "page figée, document final illisible",
+}
+
+
+def _what_is_missing(capture: NetworkCapture, contacts: ContactedHosts, lost: bool,
+                     unread: bool) -> Optional[Incomplete]:
+    """Capture interrompue EN COURS de route : on garde ce qu'on a vu, sans le dire complet.
+    En faire un échec laisserait une page tuer son navigateur, ou saturer le filtre, pour
+    effacer ses traces. Rien vu du tout : `BrowserFailed`."""
+    cause: Optional[Incomplete] = ("browser_failed" if lost else "no_egress" if contacts.filter_lost
+                                   else "page_unreadable" if unread else None)
+    if lost and not any(entry.get("status") for entry in capture.network):
+        raise BrowserFailed("navigateur arrêté avant toute réponse du site")
+    if cause:
+        capture.console.append({"level": "error", "text": f"{_MISSING[cause]} : résultat incomplet"})
+    return cause
 
 
 # Budget de finalisation DOM (phase3f-F1c) : appliqué UNIQUEMENT au chemin
@@ -370,7 +415,7 @@ async def _is_browser_error_page(page: Any) -> bool:
     jamais répondu était jugé « benign ». Ne sert qu'à retirer un « benign » : un
     site qui imiterait cet état n'efface aucun indice."""
     with contextlib.suppress(Exception):
-        uri = await asyncio.wait_for(page.evaluate("document.documentURI"), 2)
+        uri = await asyncio.wait_for(page.evaluate("document.documentURI"), _ANSWER_TIMEOUT_S)
         return str(uri).startswith(("about:neterror", "about:certerror"))
     return False
 
@@ -388,8 +433,7 @@ async def _capture_dom(page: Any, url: str) -> tuple[bytes, str, str]:
     partiel plutôt qu'un crash qui priverait le broker de tout résultat).
     `final_url` retombe sur `url` (l'URL cible), PAS sur `""` : avant le
     refactor les appelants prédéclaraient `final_url = url` et ne l'écrasaient
-    qu'en cas de succès -> même comportement ici, cohérent avec
-    `_error_wrapper` (qui restaure aussi `final_url=url`)."""
+    qu'en cas de succès -> même comportement ici."""
     try:
         dom_html = (await page.content()).encode()
         title = await page.title()
@@ -459,9 +503,8 @@ async def _camoufox_session() -> AsyncIterator[Any]:
     lancement Camoufox sans proxy (ce serait un fetch direct non filtré,
     silencieusement moins sûr que ce que `egress_guard_enabled()` a demandé).
     Les appelants (`capture_url`/`capture_scripted`, via `main()`) traitent
-    déjà toute exception de ce type comme un échec propre (`_error_wrapper`,
-    wrapper `OcularResult` valide sur stdout) — pas de crash silencieux, pas
-    de bypass silencieux.
+    déjà toute exception de ce type comme un échec (code de sortie, aucun
+    résultat) — pas de crash silencieux, pas de bypass silencieux.
 
     Le garde est arrêté en `finally`, que la session Camoufox se termine
     normalement ou lève."""
@@ -491,11 +534,27 @@ async def _camoufox_session() -> AsyncIterator[Any]:
             await guard.stop()
 
 
-async def capture_url(url: str, timeout_ms: int = 45000) -> tuple[OcularResult, dict[str, bytes]]:
+_Capture = tuple[OcularResult, dict[str, bytes]]
+
+
+async def _in_own_browser(work: Callable[[Any], Awaitable[_Capture]]) -> _Capture:
+    """`work(navigateur)`. Un navigateur mort peut échouer à se FERMER : ce qu'il a déjà
+    rendu n'est pas perdu pour autant."""
+    done: Optional[_Capture] = None
+    try:
+        async with _camoufox_session() as browser:
+            done = await work(browser)
+    except Exception as exc:  # noqa: BLE001 - relancée si elle a coûté le résultat
+        if done is None:
+            raise
+        log.warning("browser close failed err=%s", type(exc).__name__)
+    return done
+
+
+async def capture_url(url: str, timeout_ms: int = 45000) -> _Capture:
     """Capture dans un navigateur À ELLE : lancé pour cette URL, jeté après."""
     started = time.monotonic()
-    async with _camoufox_session() as browser:
-        return await _capture_in(browser, url, started, timeout_ms)
+    return await _in_own_browser(lambda browser: _capture_in(browser, url, started, timeout_ms))
 
 
 class NeedsOwnBrowser(Exception):
@@ -503,7 +562,7 @@ class NeedsOwnBrowser(Exception):
 
 
 async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 45000,
-                      shared: bool = False) -> tuple[OcularResult, dict[str, bytes]]:
+                      shared: bool = False) -> _Capture:
     """Pilote Camoufox (anti-detect Firefox headed, Xvfb) : navigue vers `url`,
     tente de résoudre un Turnstile interactif via la vision (template matching)
     + clic OS xdotool (cf. runner_recon/vision.py, porté d'un socle
@@ -512,7 +571,8 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
 
     `shared` : d'autres pages sont ouvertes dans ce navigateur. Un challenge y
     lève `NeedsOwnBrowser` — sa résolution clique À L'ÉCRAN, où les fenêtres se
-    recouvrent : le clic irait à une autre page."""
+    recouvrent : le clic irait à une autre page. Une page perdue ou illisible le lève
+    aussi : la faute est peut-être celle d'une voisine."""
     capture = NetworkCapture()
     screenshots: list[tuple[int, str, bytes]] = []
     turnstile_solved = None   # tri-état : None = aucun challenge (défaut), True/False sinon
@@ -526,31 +586,46 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         await _open_page(page, url, timeout_ms, capture.console, contacts)
         loaded = time.monotonic()
 
-        png0 = await page.screenshot(full_page=False)
-        screenshots.append((0, "initial", png0))
+        # UNE échéance pour tout ce qui suit : le broker tue le conteneur à 90 s,
+        # et le résultat avec. Une page lente est observée moins longtemps, pas
+        # perdue ; une page qui fait traîner une étape n'en paie pas une seconde.
+        def left(reserve: float = 0.0) -> float:
+            return max(1.0, started + _CAPTURE_BUDGET_S - reserve - time.monotonic())
+
+        # Document lu dès maintenant, au cas où la page ne se laisserait plus lire à la fin.
+        first = (b"", "", url)
+
+        async def read_now() -> tuple[bytes, str, str]:
+            return await _bounded_dom(page, url, [], min(_FIRST_DOM_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
+
+        try:
+            png0 = await page.screenshot(full_page=False, timeout=1000 * min(
+                _FIRST_SCREENSHOT_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
+            screenshots.append((0, "initial", png0))
+            first = await read_now()
+        except Exception as exc:  # noqa: BLE001 - page morte ou figée : le trafic reste
+            if shared:
+                raise
+            capture.console.append({"level": "warning", "text": f"écran initial: {type(exc).__name__}"})
 
         # Turnstile : détection vision (template matching, retry le temps du
         # rendu async du widget) + mapping viewport->écran + clic OS xdotool +
         # vérif post-clic (cf. solve_turnstile, cause racine détaillée là-bas).
         try:
             if shared:
-                if await _challenge_present(page):
+                if await asyncio.wait_for(_challenge_present(page), _TURNSTILE_TIMEOUT_S):
                     raise NeedsOwnBrowser(url)
             else:
                 import vision  # copié dans runner_recon/, sur le PYTHONPATH du conteneur
-                turnstile_solved = await solve_turnstile(
-                    page, screenshots, capture.console, vision, next_index=len(screenshots)
-                )
+                turnstile_solved = await asyncio.wait_for(
+                    solve_turnstile(page, screenshots, capture.console, vision, next_index=len(screenshots)),
+                    min(_TURNSTILE_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
+                if turnstile_solved:
+                    first = await read_now()
         except NeedsOwnBrowser:
             raise
         except Exception as exc:
             capture.console.append({"level": "warning", "text": f"turnstile: {type(exc).__name__}"})
-
-        # UNE échéance pour tout ce qui suit : le broker tue le conteneur à 90 s,
-        # et le résultat avec. Une page lente est observée moins longtemps, pas
-        # perdue ; une page qui fait traîner une étape n'en paie pas une seconde.
-        def left(reserve: float = 0.0) -> float:
-            return max(1.0, started + _CAPTURE_BUDGET_S - reserve - time.monotonic())
 
         # Un challenge résolu amène une AUTRE page : l'observation repart de zéro.
         # Le temps passé à en chercher un compte, mais pas au-delà de sa durée normale :
@@ -558,29 +633,35 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         since = max(loaded, time.monotonic() - _CF_SEARCH_S) if turnstile_solved is None else None
         spent = time.monotonic() - since if since is not None else 0.0
         low, high = capture_observe_seconds()
-        await observer.settle(min(low, spent + left(_AFTER_OBSERVATION_S)),
-                              min(high, spent + left(_AFTER_OBSERVATION_S)),
-                              expects_redirect=lambda: _announces_redirect(page), since=since)
+        if not page.is_closed():
+            await observer.settle(min(low, spent + left(_AFTER_OBSERVATION_S)),
+                                  min(high, spent + left(_AFTER_OBSERVATION_S)),
+                                  expects_redirect=lambda: _announces_redirect(page), since=since)
 
-        dom_html, title, final_url = await _bounded_dom(
+        last = await _bounded_dom(
             page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
+        unread = not last[0]
+        dom_html, title, final_url = first if unread else last
         browser_error = await _is_browser_error_page(page)
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(_final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
+        lost = await _is_lost(page, unread)
+        if shared and (lost or unread):
+            raise NeedsOwnBrowser(url)
     finally:
         if shared:
             # Ferme le CONTEXTE (cookies, stockage, popups), pas seulement la page.
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(page.context.close(), 5)
 
-    _note_lost_filter(contacts, capture.console)
+    incomplete = _what_is_missing(capture, contacts, lost, unread)
     return build_result(
         url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=with_dropped(capture.truncation(), contacts.dropped),
         redirect_chain=capture.redirect_chain(), observed=observed, browser_error=browser_error,
-        unseen_hosts=contacts.absent_from(capture.network),
+        unseen_hosts=contacts.absent_from(capture.network), incomplete=incomplete,
     )
 
 
@@ -635,7 +716,7 @@ async def _final_screenshots(page: Any, observer: PageObserver,
 
 async def capture_scripted(
     url: str, steps: list, timeout_ms: int = 45000
-) -> tuple[OcularResult, dict[str, bytes]]:
+) -> _Capture:
     """Mode scripté (3c) : rejoue `steps` sur `url` (même pilotage Camoufox
     headed que `capture_url`, NetworkCapture armé de la même façon) pour
     révéler les appels réseau post-interaction (ex. un `fetch` déclenché par
@@ -676,7 +757,7 @@ async def capture_scripted(
     capture_refs: list[str] = []
     shot_idx = 0
     turnstile_solved = None   # tri-état : None = aucun challenge (défaut), True/False sinon
-    page = None  # affecté dans le `async with` ci-dessous, capturé par le closure
+    page = None  # affecté dans `play` ci-dessous, capturé par le closure
 
     async def screenshot_cb(label: str, *, selector: str | None = None, full_page: bool = False) -> None:
         nonlocal shot_idx
@@ -697,7 +778,9 @@ async def capture_scripted(
         shot_idx += 1
 
     contacts = ContactedHosts()
-    async with _camoufox_session() as browser:
+
+    async def play(browser: Any) -> _Capture:
+        nonlocal page, turnstile_solved
         page = await browser.new_page(contacts)
         observer = PageObserver(capture)
         observer.attach(page)
@@ -718,9 +801,8 @@ async def capture_scripted(
         ts_shots: list[tuple[int, str, bytes]] = []
         try:
             import vision  # copié dans runner_recon/, sur le PYTHONPATH du conteneur
-            turnstile_solved = await solve_turnstile(
-                page, ts_shots, capture.console, vision, next_index=0
-            )
+            turnstile_solved = await asyncio.wait_for(
+                solve_turnstile(page, ts_shots, capture.console, vision, next_index=0), _TURNSTILE_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001 - la résolution ne doit jamais casser le scripté
             capture.console.append({"level": "warning", "text": f"turnstile: {type(exc).__name__}"})
 
@@ -758,28 +840,30 @@ async def capture_scripted(
         dom_html, title, final_url = await _bounded_dom(page, url, capture.console)
         browser_error = await _is_browser_error_page(page)
         observed = await observer.finish(_FINISH_TIMEOUT_S)
+        incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 
-    _note_lost_filter(contacts, capture.console)
-    builder.set_dom(dom_html)
-    scan = scan_page(dom_html, observed.documents)
+        builder.set_dom(dom_html)
+        scan = scan_page(dom_html, observed.documents)
+        return builder.build(
+            job_id="",
+            profile="capture",
+            target=url,
+            input_hash=url_input_hash(url),
+            verdict=page_verdict(dom_html, scan, observed, browser_error or incomplete is not None),
+            dom_info=dom_info(dom_html, title, final_url, redirect_chain, observed),
+            stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
+            static_findings=scan,
+            network=capture.network,
+            console=capture.console,
+            dynamic_steps=journal_to_dynamic_steps(journal, capture_refs),
+            truncation=with_dropped(capture.truncation(), observed.dropped + contacts.dropped),
+            downloads=observed.downloads,
+            scripts=observed.scripts,
+            unseen_hosts=contacts.absent_from(capture.network),
+            incomplete=incomplete,
+        )
 
-    return builder.build(
-        job_id="",
-        profile="capture",
-        target=url,
-        input_hash=url_input_hash(url),
-        verdict=page_verdict(dom_html, scan, observed, browser_error),
-        dom_info=dom_info(dom_html, title, final_url, redirect_chain, observed),
-        stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
-        static_findings=scan,
-        network=capture.network,
-        console=capture.console,
-        dynamic_steps=journal_to_dynamic_steps(journal, capture_refs),
-        truncation=with_dropped(capture.truncation(), observed.dropped + contacts.dropped),
-        downloads=observed.downloads,
-        scripts=observed.scripts,
-        unseen_hosts=contacts.absent_from(capture.network),
-    )
+    return await _in_own_browser(play)
 
 
 def _read_stdin_payload() -> Optional[dict[str, Any]]:
@@ -797,12 +881,8 @@ def _read_stdin_payload() -> Optional[dict[str, Any]]:
 
     LÈVE `ValueError` (anti double-fault) quand stdin porte CLAIREMENT un job
     scripté (dict avec les clés `url` ET `steps`) mais avec des TYPES
-    invalides (`url` non-str, `steps` non-list). Garantit ainsi que si cette
-    fonction RETOURNE un payload, `url` est TOUJOURS un str et `steps` une
-    list — le fallback résilient de `main()` (`build_result(url=...)`) ne peut
-    donc plus re-crasher sur un `url` None (double-fault -> zéro octet stdout,
-    interdit par le contrat runner). `main()` traite ce `ValueError` comme un
-    payload scripté invalide et émet quand même un wrapper valide."""
+    invalides (`url` non-str, `steps` non-list) : si cette fonction RETOURNE un
+    payload, `url` est TOUJOURS un str et `steps` une list."""
     try:
         if sys.stdin.isatty():
             return None
@@ -827,29 +907,25 @@ def _read_stdin_payload() -> Optional[dict[str, Any]]:
     return payload
 
 
-def _error_wrapper(url: str, text: str) -> tuple[OcularResult, dict[str, bytes]]:
-    """Wrapper `OcularResult` minimal mais VALIDE, émis quand la capture ne
-    peut pas produire de résultat exploitable (page hostile, driver Camoufox
-    mort, payload scripté malformé, steps invalides). Contrat runner : stdout
-    ne doit JAMAIS être vide, sinon broker/launcher.py perd tout résultat.
-    `url` DOIT être un str (garanti par les appelants ; `""` si inconnu)."""
-    return build_result(
-        url=url,
-        screenshots=[],
-        network=[],
-        console=[{"level": "error", "text": text}],
-        dom_html=b"",
-        title="",
-        final_url=url,
-        turnstile_solved=False,
-    )
-
-
-def _without_filter(url: str) -> int:
-    """La seule panne SANS résultat sur stdout : elle ne dit rien du site, et le broker la
-    rend en erreur au lieu d'un « unknown » qu'on prendrait pour un avis."""
-    log.error("url=%s egress filter unreachable", url)
-    return EXIT_FILTER_UNREACHABLE
+def _emit(url: str, capture: Callable[[], Awaitable[_Capture]]) -> int:
+    """Joue `capture`, écrit son résultat, rend le code de sortie. Une panne n'écrit RIEN :
+    elle ne dit rien du site, et le broker la rend en erreur au lieu d'un « unknown » qu'on
+    prendrait pour un avis."""
+    async def run() -> _Capture:
+        return await capture()
+    try:
+        result, blobs = asyncio.run(run())
+    except FilterUnreachable:
+        log.error("url=%s egress filter unreachable", url)
+        return EXIT_FILTER_UNREACHABLE
+    except StepValidationError as exc:
+        log.error("url=%s invalid script err=%s", url, exc)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - navigateur absent, mort, ou jamais ouvert
+        log.error("url=%s capture failed err=%s %s", url, type(exc).__name__, str(exc)[:200])
+        return EXIT_BROWSER_FAILED
+    emit_wrapper(result, blobs)
+    return 0
 
 
 def main() -> int:
@@ -871,52 +947,18 @@ def main() -> int:
     try:
         payload = _read_stdin_payload()
     except ValueError as exc:
-        # stdin porte un job scripté mais malformé (types url/steps invalides).
-        # Résilience : émettre quand même un wrapper valide (jamais zéro octet,
-        # jamais de bascule à tort sur le chemin 3a). `url` inconnu -> "".
-        log.warning("scripted payload invalide err=%s", exc)
-        emit_wrapper(*_error_wrapper("", f"scripted payload invalide: {exc}"))
-        return 0
+        # Job scripté malformé : jamais de bascule à tort sur le chemin 3a.
+        log.error("invalid script err=%s", exc)
+        return 1
 
     if payload is not None:
         # `url` garanti str, `steps` garanti list par `_read_stdin_payload`.
-        url = payload["url"]
-        steps = payload["steps"]
-        # CRITIQUE (résilience, même contrat que le chemin 3a ci-dessous) :
-        # toute exception (page hostile, driver Camoufox mort en cours de
-        # route, steps invalides détectés par validate_steps en défense en
-        # profondeur, ...) doit quand même produire un wrapper `OcularResult`
-        # valide sur stdout.
-        try:
-            result, blobs = asyncio.run(capture_scripted(url, steps))
-        except FilterUnreachable:
-            return _without_filter(url)
-        except Exception as exc:
-            log.warning("url=%s scripted capture failed err=%s", url, type(exc).__name__)
-            result, blobs = _error_wrapper(url, f"capture failed: {type(exc).__name__}")
-        emit_wrapper(result, blobs)
-        return 0
+        return _emit(payload["url"], lambda: capture_scripted(payload["url"], payload["steps"]))
 
-    # Chemin 3a strictement inchangé : sans job scripté valide sur stdin,
-    # --url reste requis (comme avant l'introduction du mode scripté).
+    # Chemin 3a : sans job scripté sur stdin, --url reste requis.
     if args.url is None:
         ap.error("--url requis (aucun job scripté valide reçu sur stdin)")
-
-    # CRITIQUE (résilience) : les pages visitées sont hostiles (Cloudflare/Auth0)
-    # et peuvent faire mourir le driver/navigateur Camoufox en cours de capture
-    # (ex. "Connection closed"). On n'a plus de patch driver pour absorber ça
-    # (cf. Dockerfile) : toute exception non catchée par `capture_url` doit
-    # quand même produire un wrapper `OcularResult` valide sur stdout, sinon le
-    # broker/launcher.py qui lit stdout reste sans résultat exploitable.
-    try:
-        result, blobs = asyncio.run(capture_url(args.url))
-    except FilterUnreachable:
-        return _without_filter(args.url)
-    except Exception as exc:
-        log.warning("url=%s capture failed err=%s", args.url, type(exc).__name__)
-        result, blobs = _error_wrapper(args.url, f"capture failed: {type(exc).__name__}")
-    emit_wrapper(result, blobs)
-    return 0
+    return _emit(args.url, lambda: capture_url(args.url))
 
 
 def run() -> None:

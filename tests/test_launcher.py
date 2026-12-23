@@ -12,6 +12,7 @@ import pytest
 import broker.launcher as launcher
 from bus.queue import Job
 from engine.egress_relay import EXIT_FILTER_UNREACHABLE, FilterUnreachable
+from engine.wrapper import EXIT_BROWSER_FAILED, BrowserFailed
 
 _STEPS = [{"click": "#a"}, {"capture": "final"}]
 
@@ -71,6 +72,18 @@ def test_a_container_without_its_filter_says_why(container):
     container.returncode, container.output = EXIT_FILTER_UNREACHABLE, ""
     with pytest.raises(FilterUnreachable, match="egress"):
         launcher.run_job(Job(job_id="c", profile="capture", url="https://a.test/"))
+
+
+def test_a_container_whose_browser_failed_says_so(container):
+    container.returncode, container.output = EXIT_BROWSER_FAILED, ""
+    with pytest.raises(BrowserFailed, match="navigateur"):
+        launcher.run_job(Job(job_id="c", profile="capture", url="https://a.test/"))
+
+
+@pytest.mark.parametrize("given,told", [("browser_failed", "browser_failed"), (None, None), (["x"], None)])
+def test_an_event_says_what_a_result_lacks(given, told):
+    outcome = launcher.read_outcome(json.dumps({"verdict": "unknown", "incomplete": given}))
+    assert outcome["incomplete"] == told
 
 
 def test_what_a_job_reads_never_touches_the_disk(container, monkeypatch):

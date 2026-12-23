@@ -324,6 +324,18 @@ export function truncationNotice(truncation) {
   return `Résultat incomplet : ${parts.join(', ')} — les plafonds anti-OOM ont mordu.`;
 }
 
+const INCOMPLETE_LABELS = new Map([
+  ['browser_failed', 'le navigateur s\'est arrêté, ou la page s\'est fermée, pendant la capture'],
+  ['no_egress', 'le filtre de sortie a été perdu pendant la capture'],
+  ['page_unreadable', 'la page s\'est figée, son document final n\'a pas pu être lu'],
+]);
+
+// Phrase d'une capture interrompue, ou null. Une cause inconnue est dite quand même.
+export function incompleteNotice(cause) {
+  if (!cause) return null;
+  return `Capture incomplète : ${INCOMPLETE_LABELS.get(cause) || cause}. Ce qui suit a été vu avant.`;
+}
+
 export function matchChip(entry, chip) {
   if (!chip) return false;
   const val = fieldValue(entry, chip.field);

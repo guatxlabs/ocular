@@ -46,3 +46,8 @@ def test_long_strings_are_cut_and_said():
 
 def test_a_bare_result_is_summarized_too():
     assert summarize({"job_id": "j"})["verdict"] is None
+
+
+def test_the_summary_says_why_a_capture_is_incomplete():
+    assert summarize(_result(incomplete="browser_failed"))["incomplete"] == "browser_failed"
+    assert summarize(_result())["incomplete"] is None

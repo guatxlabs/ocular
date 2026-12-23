@@ -34,6 +34,9 @@ class _Page:
     async def close(self):
         self.closed = True
 
+    def is_closed(self):
+        return self.closed
+
 
 class _Request:
     post_data = None

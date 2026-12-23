@@ -65,7 +65,7 @@ même temps ; le suivant reçoit aussi `429`.
 ```sh
 curl "$API/jobs/events?after=0&wait=25" -H "$AUTH"
 # {"events": [{"id": "1766400000000-0", "job_id": "job-…", "profile": "capture", "target": "https://…",
-#              "scripted": false, "status": "done", "verdict": "malicious", "score": 82, "band": "high",
+#              "scripted": false, "status": "done", "verdict": "malicious", "incomplete": null, "score": 82, "band": "high",
 #              "final_url": "https://…", "finished_at": "…"}],
 #  "next": "1766400000000-0", "gap": false}
 ```
@@ -119,6 +119,22 @@ n'acceptait de connexion : aucun navigateur n'a été ouvert (`OCULAR_PREFLIGHT=
 même). `code: "interrupted"` : le broker a redémarré pendant la capture, soumettre l'URL de nouveau.
 `code: "no_egress"` : la capture n'a pas pu joindre le service `egress`, rien n'a été demandé au site.
 C'est une panne d'Ocular (`docker compose logs egress`), à corriger avant de soumettre de nouveau.
+`code: "browser_failed"` : le navigateur ne s'est pas ouvert, ou s'est arrêté avant toute réponse du
+site. Soumettre de nouveau ; si toutes les captures finissent ainsi, voir `docker compose logs broker`.
+
+`incomplete` dit qu'un résultat `done` n'a vu qu'une partie de la page. Ce qu'il contient reste valable,
+et son verdict n'est jamais `benign` :
+
+| `incomplete` | |
+|---|---|
+| `null` | la capture est allée au bout |
+| `browser_failed` | navigateur arrêté, ou page qui s'est fermée, pendant la capture |
+| `page_unreadable` | page figée : le document final n'a pas pu être lu |
+| `no_egress` | service `egress` perdu pendant la capture |
+
+Une page peut provoquer les deux premiers exprès, pour cacher la suite : à regarder en session
+interactive si cela se répète. Une capture incomplète n'est pas redonnée aux demandes suivantes, sauf si
+elle est malveillante.
 
 Un résultat est gardé 24 h (`OCULAR_RESULT_TTL`), moins si les budgets `OCULAR_MAX_RESULTS_MIB` et
 `OCULAR_MAX_ARTIFACTS_MIB` sont atteints. Pour le conserver, `POST /saved`.
