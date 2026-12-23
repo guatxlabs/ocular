@@ -74,10 +74,28 @@ si elle reste active ou annonce une redirection (`OCULAR_CAPTURE_OBSERVE_S`,
 | téléchargements | nom, empreinte sha256, taille, type d'après la **signature**, déclenché avec ou sans clic, fabriqué dans la page (HTML smuggling) ou non. Le fichier n'est **jamais conservé** |
 | formulaires | document principal, iframes, popups et shadow DOM, ouverts ou fermés, avec leur origine |
 | scripts externes | URL, empreinte, taille, motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
+| règles YARA | documents, scripts et fichiers sont comparés à des règles qui reconnaissent des contenus malveillants connus (voir plus bas) |
 | Web Workers | code (empreinte, taille, motifs) et URL demandées. C'est le worker qui les déclare : un worker hostile peut mentir ou se taire |
 | WebSocket | adresse et messages **envoyés** par la page |
 | hôtes demandés en coulisse | vus du proxy de sortie, par lequel tout passe : Web Worker, Service Worker, SharedWorker, icône du site. L'hôte seulement, et seulement s'il n'apparaît pas déjà dans la liste réseau |
 | écran | à l'arrivée, puis après observation si l'image a changé, et les deux premières popups |
+
+**Règles YARA.** Ocular livre une vingtaine de règles à lui (`engine/yara/`) : faux « captcha » qui
+fait coller une commande, programme caché dans la page, mots de passe envoyés à un robot Telegram ou un
+salon Discord, raccourci ou script Windows piégé, macro qui démarre seule, `facture.pdf.exe` dans une
+archive… Pour ajouter les vôtres, ou un jeu public :
+
+```bash
+make yara-rules DIR=chemin/vers/regles   # fichiers .yar et .yara, sous-dossiers compris
+```
+
+La commande vérifie les règles, dit lesquelles sont refusées et pourquoi, puis **remplace** les
+précédentes ; les captures suivantes s'en servent, sans redémarrage. Une règle pèse sur le verdict selon
+sa ligne `meta: verdict = "info"`, `"suspicious"` ou `"malicious"` ; sans cette ligne, `suspicious`.
+`content` y vaut `"document"`, `"script"` ou `"download"` ; `filename`, `filepath` et `extension` sont
+aussi définis. Un jeu public vient avec sa licence et ses faux positifs : l'essayer sur vos propres
+sites avant de s'y fier. Les règles YARA ne remplacent pas un antivirus : elles ne reconnaissent que ce
+qu'elles décrivent.
 
 **Débit.** Le broker mène plusieurs captures de front, autant que la mémoire de l'hôte le permet
 (`OCULAR_MAX_PARALLEL_JOBS`, `OCULAR_MIN_FREE_MEMORY_MIB`). Ordres de grandeur mesurés sur des sites

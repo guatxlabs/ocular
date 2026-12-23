@@ -39,6 +39,8 @@ const LIVE_OK = {
   }],
   console: [{ level: 'error', text: 'boum', truncated_fields: ['text'] }],
   findings: [], forms: [], mailtos: [],
+  yara: [{ rule: 'Lanceur_vu_en_session', ruleset: 'ocular', level: 'malicious', description: 'd', content: 'download',
+    source: 'facture.exe', truncated_fields: [] }],
   downloads: [{ url: 'blob:x', filename: 'facture.exe', kind: 'pe', size: 5, sha256: 'sha256:ab',
     executable: true, smuggled: true, trigger: 'session', truncated_fields: [] }],
   unseen_hosts: ['cache.test'],
@@ -110,6 +112,7 @@ assert.match(shown, /✂ coupé : headers/,
 assert.match(shown, /3 formulaires non conservés/,
   'un compteur de troncature absent des modèles doit être annoncé quand même');
 assert.match(shown, /facture\.exe/, 'un fichier remis en session doit se voir en direct');
+assert.match(screen(), /malveillant.*Lanceur_vu_en_session/s);
 assert.match(shown, /pendant la session/);
 assert.match(shown, /cache\.test/, 'hôte joint sans requête visible');
 assert.match(shown, /tour précédent/,

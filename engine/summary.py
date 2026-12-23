@@ -62,6 +62,8 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "popups": dom.get("popups") or [],
         "downloads": [_pick(d, "url", "filename", "sha256", "size", "kind", "executable", "smuggled")
                       for d in _dicts(result.get("downloads"))],
+        "yara": [_pick(m, "rule", "ruleset", "level", "description", "content", "source", "sha256")
+                 for m in _dicts((result.get("yara") or {}).get("matches"))],
     }
     findings = Counter((f.get("rule"), f.get("severity")) for f in _dicts(result.get("static_findings")))
     cut = [name for name, items in lists.items() if len(items) > _MAX_ITEMS]

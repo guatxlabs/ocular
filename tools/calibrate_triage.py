@@ -17,7 +17,7 @@ from typing import Optional
 import numpy as np
 
 import saved_store
-from engine.result import DomInfo, Download, StaticFinding
+from engine.result import DomInfo, Download, StaticFinding, YaraReport
 from engine.triage import extract_signals
 from engine.triage_weights import BUILTIN
 
@@ -30,7 +30,8 @@ def _signal_vector(result: dict) -> list[int]:
     findings = [StaticFinding(**f) for f in result.get("static_findings", [])]
     dom = DomInfo(**(result.get("dom") or {}))
     downloads = [Download(**d) for d in result.get("downloads", [])]
-    sig = extract_signals(findings, result.get("network", []), result.get("console", []), dom, downloads)
+    sig = extract_signals(findings, result.get("network", []), result.get("console", []), dom, downloads,
+                          YaraReport.model_validate(result.get("yara") or {}).matches)
     return [1 if sig[k][0] else 0 for k in _FEATURE_KEYS]
 
 

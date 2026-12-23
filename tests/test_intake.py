@@ -262,7 +262,7 @@ def test_finish_frees_the_place_and_tells_everyone_waiting(queue):
     [event] = EventLog(queue.client).after("0", 10)
     assert event.data.pop("finished_at").endswith("+00:00")
     assert event.data == {"job_id": "j1", "profile": "capture", "target": KIT, "status": "done",
-                          "verdict": "malicious", "incomplete": None, "score": 7, "band": "low", "final_url": None,
+                          "verdict": "malicious", "incomplete": None, "score": 7, "band": "low", "final_url": None, "yara": [],
                           "scripted": False, "requested_by": ["alice", "bob"]}
 
 
@@ -398,3 +398,23 @@ def test_the_memory_budget_counts_too(queue, tmp_path, monkeypatch):
         queue.set_result(f"j{i}", json.dumps(os.urandom(400_000).hex()), ttl=100 + i)
     gc.collect(str(tmp_path), queue.client)
     assert [i for i in range(3) if queue.get_result(f"j{i}")] == [1, 2]
+
+
+@pytest.mark.parametrize("result", ['{"dom": 1}', '{"triage": [1]}', '{"dom": "x", "verdict": "benign"}', "[]"])
+def test_an_unreadable_result_is_not_handed_to_the_next_request(queue, monkeypatch, result):
+    forgotten = []
+    monkeypatch.setattr(Intake, "forget", lambda self, job: forgotten.append(job.job_id))
+    finish(queue, Job(job_id="j1", profile="capture", url=KIT), result)
+    assert forgotten == ["j1"]
+
+
+def test_any_reading_error_counts_as_a_failure(queue, monkeypatch):
+    import broker.completion as completion
+    forgotten = []
+    monkeypatch.setattr(Intake, "forget", lambda self, job: forgotten.append(job.job_id))
+    for error in (KeyError, TypeError):
+        def fail(_, error=error):
+            raise error("x")
+        monkeypatch.setattr(completion, "read_outcome", fail)
+        finish(queue, Job(job_id="j1", profile="capture", url=KIT), "{}")
+    assert forgotten == ["j1", "j1"]

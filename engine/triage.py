@@ -9,7 +9,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from engine.domain_intel import chain_domains
-from engine.result import DomInfo, Download, StaticFinding, Triage, TriageSignal, Verdict
+from engine.result import DomInfo, Download, StaticFinding, Triage, TriageSignal, Verdict, YaraMatch
 from engine.triage_weights import BUILTIN, MANY_THIRD_PARTIES_THRESHOLD, YOUNG_DOMAIN_DAYS
 from engine.verdict import _CRED, _OBF, _URGENCY, rules_by_document
 
@@ -61,12 +61,23 @@ def _download_signals(downloads: Sequence[Download]) -> dict[str, tuple[bool, st
     }
 
 
+def _yara_signals(matches: Sequence[YaraMatch]) -> dict[str, tuple[bool, str]]:
+    # Un compte, pas les noms : ce détail part aussi au résumé LLM (web/llm.py), et les
+    # règles de l'exploitant peuvent être confidentielles.
+    malicious, suspicious = (sum(m.level == level for m in matches) for level in ("malicious", "suspicious"))
+    return {
+        "yara_malicious":  (bool(malicious), f"{malicious} règle(s)" if malicious else ""),
+        "yara_suspicious": (bool(suspicious and not malicious), f"{suspicious} règle(s)" if suspicious else ""),
+    }
+
+
 def extract_signals(
     findings: list[StaticFinding],
     network: list[dict[str, Any]],
     console: list[dict[str, Any]],
     dom: DomInfo,
     downloads: Sequence[Download] = (),
+    yara: Sequence[YaraMatch] = (),
 ) -> dict[str, tuple[bool, str]]:
     """Un signal par clé -> (présent, detail). Source unique des features,
     rejouée à l'identique par la calibration (pas de dérive train/serve)."""
@@ -96,6 +107,7 @@ def extract_signals(
         "redirect_chain":        (n_redir > 1, f"{n_redir} sauts" if n_redir > 1 else ""),
         **_domain_signals(dom),
         **_download_signals(downloads),
+        **_yara_signals(yara),
     }
 
 
@@ -167,13 +179,14 @@ def compute_triage(
     console: Optional[list[dict[str, Any]]] = None,
     dom: Optional[DomInfo] = None,
     downloads: Sequence[Download] = (),
+    yara: Sequence[YaraMatch] = (),
     weights: Optional[dict] = None,
 ) -> Triage:
     load_err = None
     if weights is None:
         weights, load_err = load_weights()
     dom = dom or DomInfo()
-    signals_present = extract_signals(findings, network or [], console or [], dom, downloads)
+    signals_present = extract_signals(findings, network or [], console or [], dom, downloads, yara)
 
     sig_weights = weights["signals"]
     base = float(weights["base"])

@@ -13,7 +13,14 @@ import threading
 from typing import Optional
 
 from ocular_logging import get_logger
-from ocular_settings import egress_guard_enabled, egress_volume, max_parallel_jobs, pages_per_browser, runner_runtime
+from ocular_settings import (
+    egress_guard_enabled,
+    egress_volume,
+    max_parallel_jobs,
+    pages_per_browser,
+    runner_runtime,
+    yara_volume,
+)
 
 log = get_logger("sandbox.containers")
 
@@ -43,6 +50,7 @@ _BATCH_PIDS_LIMIT = "2048"
 _RUNNER_UID = 10001
 # Où le conteneur trouve le filtre de sortie (cf. `engine.egress_service`).
 _EGRESS_DIR = "/run/ocular-egress"
+_YARA_DIR = "/yara-rules"         # lu par `engine.yara_scan`
 _TIMEOUT_CLEANUP = 30.0
 
 
@@ -120,6 +128,8 @@ def base_hardening(name: str, rm: bool = True) -> list[str]:
         "--security-opt", "no-new-privileges:true",
         "--read-only",
         "--user", f"{_RUNNER_UID}:{gid}",
+        *(["--mount", f"type=volume,src={yara_volume()},dst={_YARA_DIR},readonly,volume-nocopy"]
+          if yara_volume() else []),
     ]
 
 

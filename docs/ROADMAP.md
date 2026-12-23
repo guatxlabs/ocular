@@ -47,6 +47,8 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   équitable entre analystes avec priorités et limites, journal des jobs terminés lu par curseur ou
   envoyé par webhook signé, résumé pour machine ([`SIEM.md`](SIEM.md)). Une vraie page coûte 12 à
   28 s de CPU : au-delà de quelques dizaines par minute, le gain vient des captures évitées.
+- **Règles YARA** — documents, scripts et fichiers remis sont comparés à un jeu livré et à celui de
+  l'exploitant, dans le conteneur jetable ; une page qui épuise cette analyse n'est jamais « benign ».
 - **Verdict** — calculé à partir des détecteurs, corroboré plutôt que déclenché par un signal isolé,
   et **jamais écrasé** par la révision d'un analyste, qui est enregistrée à côté avec son auteur.
 - **Sauvegardes** — SQLite auto-contenu, dédup par empreinte du contenu, provenance (qui, quand,

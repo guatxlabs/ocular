@@ -1,8 +1,17 @@
-.PHONY: build-runner up down analyze script test test-int smoke-ui calibrate gc clean hooks
+.PHONY: build-runner yara-rules up down analyze script test test-int smoke-ui calibrate gc clean hooks
 build-runner:
 	docker build -f runner_analysis/Dockerfile -t ocular-runner-analysis:latest .
 	docker build -f runner_recon/Dockerfile -t ocular-runner-recon:latest .
 	docker build -f runner_recon_vnc/Dockerfile -t ocular-runner-recon-vnc:latest .
+# Règles YARA de l'exploitant : vérifiées, puis posées dans le volume que lit chaque capture.
+# Remplace les précédentes. usage : make yara-rules DIR=chemin/vers/regles
+YARA_VOLUME ?= ocular-yara
+yara-rules:
+	@test -d "$(DIR)" || { echo "usage : make yara-rules DIR=chemin/vers/regles"; exit 1; }
+	docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --user 0 \
+	  --security-opt no-new-privileges:true --memory 1g \
+	  --mount "type=bind,src=$(abspath $(DIR)),dst=/regles,readonly" -v $(YARA_VOLUME):/installees \
+	  --entrypoint python ocular-runner-analysis:latest -m engine.yara_scan /regles /installees
 up: build-runner
 	docker compose -f deploy/docker-compose.yml up -d --build
 down:

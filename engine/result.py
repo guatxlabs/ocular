@@ -161,6 +161,33 @@ class ScriptInfo(TruncatableEntry):
     worker: bool = False
 
 
+YaraLevel = Literal["info", "suspicious", "malicious"]
+
+
+class YaraMatch(TruncatableEntry):
+    """Règle YARA reconnue dans un contenu (cf. `engine.yara_scan`)."""
+    rule: str
+    ruleset: Literal["ocular", "local"]     # livrée avec Ocular, ou posée par l'exploitant
+    level: YaraLevel                        # poids que la règle se donne
+    description: str = ""
+    content: Literal["document", "script", "download"]
+    source: str = ""                        # adresse ou nom du fichier ; vide = document principal
+    sha256: Optional[str] = None
+
+
+class YaraReport(BaseModel):
+    """`rules` = 0 : rien n'a été cherché. `unscanned` : contenus non examinés en entier.
+    `ignored` : règles que le moteur a refusées. `exhausted` : les règles d'Ocular
+    n'ont pas pu lire un contenu en entier, trop long à examiner ou trop gros. Il a pu être
+    fait pour cela : la page n'est jamais « benign »."""
+    rules: int = 0
+    ignored: int = 0
+    unscanned: int = 0
+    exhausted: bool = False
+    dropped: int = 0
+    matches: list[YaraMatch] = Field(default_factory=list)
+
+
 class DomInfo(TruncatableEntry):
     title: str = ""
     final_url: str = ""
@@ -272,6 +299,7 @@ class OcularResult(BaseModel):
     dynamic_steps: list[DynamicStep] = Field(default_factory=list)
     downloads: list[Download] = Field(default_factory=list)
     scripts: list[ScriptInfo] = Field(default_factory=list)
+    yara: Optional[YaraReport] = None
     # Hôtes que la page a joints sans qu'aucune requête vers eux ne figure dans
     # `network` : Service Worker, SharedWorker, icône du site, entrées écartées par un
     # plafond. Vus du proxy de sortie (`engine.egress_relay.ContactedHosts`).
@@ -438,8 +466,13 @@ FIELD_VOLUME: dict[str, Decl] = {
     "DomainInfo.registrar":                 Decl(_R),
     "DomainInfo.error":                     Decl(_F),   # nom d'exception ou libellé du dépôt
     # -- reste
+    "YaraReport.matches":                   Decl(_K),   # ≤ MAX_MATCHES (engine.yara_scan)
+    "YaraMatch.rule":                       Decl(_F),   # nom et texte écrits dans la règle
+    "YaraMatch.description":                Decl(_F),
+    "YaraMatch.source":                     Decl(_C, budget="url"),
+    "YaraMatch.sha256":                     Decl(_F),
     "FirstLook.doubts":                     Decl(_F),   # valeurs écrites dans le type
-    "FirstLook.rules":                      Decl(_F),   # sous-ensemble de la table des motifs
+    "FirstLook.rules":                      Decl(_F),   # motifs du dépôt et règles YARA
     "StealthInfo.challenge":                Decl(_R),
     "TriageSignal.key":                     Decl(_F),
     "TriageSignal.label":                   Decl(_F),   # libellé du jeu de poids, pas de la page

@@ -26,6 +26,11 @@ const RESULT = {
     { url: 'https://cible.test/lent.zip', filename: 'lent.zip', sha256: null, size: null, kind: 'unknown',
       executable: false, smuggled: false, trigger: 'steps', error: 'non terminé après 15 s', truncated_fields: [] },
   ],
+  yara: { rules: 30, ignored: 0, unscanned: 2, dropped: 0, matches: [
+    { rule: 'Archive_piegee', ruleset: 'local', level: 'malicious', description: 'Leurre <b>connu</b>', content: 'download',
+      source: 'facture<img src=x>.exe', sha256: 'sha256:' + 'ab'.repeat(32), truncated_fields: [] },
+    { rule: 'Rien_de_grave', ruleset: 'ocular', level: 'info', description: '', content: 'document', source: '', truncated_fields: [] },
+  ] },
   unseen_hosts: ['cache.test'],
   scripts: [{ url: 'https://cdn.test/a.js', sha256: 'sha256:' + 'cd'.repeat(32), size: 10,
     rules: ['Dynamic code evaluation'], worker: true, truncated_fields: [] }],
@@ -58,6 +63,10 @@ assert.match(shown, /exécutable/);
 assert.match(shown, /fabriqué dans la page/);
 assert.match(shown, /sans clic/);
 assert.match(shown, /taille inconnue · non terminé après 15 s/, 'un échec de lecture doit se voir');
+assert.match(shown, /Règles YARA/);
+assert.match(shown, /malveillant.*Archive_piegee.*Leurre <b>connu<\/b>.*fichier · facture<img src=x>\.exe.*règle locale/s);
+assert.match(shown, /à noter.*Rien_de_grave/s);
+assert.match(shown, /2 contenu\(s\) non examiné/);
 assert.match(shown, /pendant le script/);
 assert.match(shown, /https:\/\/popup\.test\//);
 assert.match(shown, /Scripts externes/);

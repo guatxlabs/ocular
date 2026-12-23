@@ -16,7 +16,7 @@ import {
   buildFilterBar, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
   networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice, incompleteNotice, firstLookNotice,
-  truncationMarks, downloadRow, scriptRow, unseenHosts,
+  truncationMarks, downloadRow, scriptRow, unseenHosts, yaraMatches, yaraGaps,
 } from '../filter.js';
 import { triageBadgeText, triageDiverges, triageSignalRows, TRIAGE_BAND_LABEL } from '../triage.js';
 
@@ -196,6 +196,9 @@ function mount(app, id, src) {
 
     // ---- détections statiques groupées par sévérité ----
     frag.appendChild(buildFindings(findings));
+
+    const yara = buildYara(r.yara);
+    if (yara) frag.appendChild(yara);
 
     // ---- fichiers remis par la page : ce qu'elle a FAIT, avant ce qu'elle contient ----
     const downloads = buildDownloads(r.downloads);
@@ -570,6 +573,18 @@ function mount(app, id, src) {
 
     sec.appendChild(card);
     return sec;
+  }
+
+  // `null` pour un résultat d'avant YARA, et quand il n'y a rien à dire.
+  function buildYara(report) {
+    if (!report) return null;
+    const matches = yaraMatches(el, report.matches);
+    const gaps = yaraGaps(report);
+    if (!matches && !gaps.length) return null;
+    return el('div.detsec', {}, [
+      el('h3', {}, ['Règles YARA ', el('span.cnt', {}, String((report.matches || []).length))]),
+      el('div.card', {}, [matches, ...gaps.map((g) => el('p.muted', {}, g))]),
+    ]);
   }
 
   // Fichiers téléchargés. Ocular n'en garde que l'empreinte : aucun lien de

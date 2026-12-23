@@ -978,9 +978,11 @@ class ResultBuilder:
         if isinstance(static_findings, HtmlScan):
             _findings = list(static_findings.findings)
             _html_chars_dropped = static_findings.chars_dropped
+            _yara = static_findings.yara
         else:
             _findings = list(static_findings or [])
             _html_chars_dropped = 0
+            _yara = None
         _dom = dom_info or DomInfo()
         # Choke-point des plafonds, symétrique de celui des artefacts
         # (`add_screenshot`/`set_dom`). Trois familles, toutes dictées par la page
@@ -1046,7 +1048,7 @@ class ResultBuilder:
         triage = compute_triage(
             _findings, verdict=verdict,
             network=_kept_network, console=_kept_console, dom=_dom,
-            downloads=downloads or [],
+            downloads=downloads or [], yara=_yara.matches if _yara else (),
         )
         result = OcularResult(
             job_id=job_id,
@@ -1070,6 +1072,7 @@ class ResultBuilder:
             ],
             downloads=downloads or [],
             scripts=scripts or [],
+            yara=_yara,
             unseen_hosts=unseen_hosts or [],
             stealth=stealth,
             triage=triage,

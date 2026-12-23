@@ -221,6 +221,40 @@ export function downloadRow(el, d) {
   ]);
 }
 
+const YARA_LEVEL = { malicious: 'malveillant', suspicious: 'suspect', info: 'à noter' };
+const YARA_CONTENT = { document: 'page', script: 'script', download: 'fichier' };
+
+// Règles YARA reconnues. Nom et texte viennent de la règle, l'origine vient de la page :
+// textNode partout. `null` si aucune.
+export function yaraMatches(el, matches) {
+  const items = Array.isArray(matches) ? matches : [];
+  if (!items.length) return null;
+  return el('div.exfil-list', {}, items.map((m) => {
+    const marks = truncationMarks(m);
+    const where = [YARA_CONTENT[m.content] || String(m.content), m.source || ''].filter(Boolean).join(' · ');
+    return el('div', { class: 'exfil-row' + (m.level === 'info' ? '' : ' exfil-risk') }, [
+      el('span.exfil-tag', {}, YARA_LEVEL[m.level] || String(m.level)),
+      el('span.exfil-method', {}, String(m.rule)),
+      el('span.exfil-dest', { title: m.description || '' }, m.description || ''),
+      el('span.exfil-tag', { title: m.sha256 || '' }, where),
+      m.ruleset === 'local' ? el('span.exfil-tag', {}, 'règle locale') : null,
+      marks.rest(el),
+    ]);
+  }));
+}
+
+// Ce que l'analyse YARA n'a pas pu faire ; vide si tout a été examiné.
+export function yaraGaps(report) {
+  const r = report || {};
+  return [
+    !r.rules ? 'Aucune règle YARA chargée.' : '',
+    r.exhausted ? 'Un contenu était trop gros ou trop long à examiner, peut-être exprès : la page ne peut pas être dite « benign ».' : '',
+    r.unscanned ? `${r.unscanned} contenu(s) non examiné(s) en entier.` : '',
+    r.ignored ? `${r.ignored} erreur(s) dans les règles installées.` : '',
+    r.dropped ? `${r.dropped} reconnaissance(s) de plus, non listée(s).` : '',
+  ].filter(Boolean);
+}
+
 // Hôtes que la page a demandés sans que le navigateur en signale la requête. Le
 // texte dit pourquoi c'est possible : l'icône d'un site en fait partie, ce n'est
 // pas une accusation. `null` si la liste est vide.

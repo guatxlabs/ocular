@@ -10,8 +10,9 @@ from playwright.sync_api import sync_playwright
 
 from engine.result import DomInfo, OcularResult, StealthInfo
 from engine.static import extract_forms, extract_mailtos, scan_html
-from engine.verdict import compute_verdict
+from engine.verdict import compute_capture_verdict
 from engine.wrapper import NetworkCapture, ResultBuilder, emit_wrapper, sha256_ref
+from engine.yara_scan import YaraScan
 from ocular_logging import get_logger
 
 # CRITIQUE : stdout du runner = wrapper JSON pur consommé par broker/launcher.py.
@@ -27,6 +28,8 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
     # L'analyse static ne dépend PAS du navigateur : toujours disponible, même si le rendu échoue.
     scan = scan_html(html)
     static_findings = scan.findings
+    yara = YaraScan()
+    yara.read(html.encode("utf-8", "replace"), content="document", source="")
     capture = NetworkCapture()
     builder = ResultBuilder()
     dom = DomInfo()
@@ -54,6 +57,7 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
             try:
                 dom_html = page.content().encode()
                 builder.set_dom(dom_html)
+                yara.read(dom_html, content="document", source="")     # ce que ses scripts ont écrit
                 dom_str = dom_html.decode("utf-8", "replace")
                 dom = DomInfo(
                     title=page.title(), final_url=page.url,
@@ -69,15 +73,16 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
     if render_error:
         capture.console.append({"level": "error", "text": render_error, "location": "ocular-runner"})
 
+    found = yara.report()
     result, blobs = builder.build(
         job_id=job_id,
         profile="analysis",
         target="inline-html",
         input_hash=sha256_ref(html.encode()),
-        verdict=compute_verdict(static_findings),
+        verdict=compute_capture_verdict(static_findings, yara=found),
         dom_info=dom,
         stealth=StealthInfo(engine="chromium"),
-        static_findings=scan,
+        static_findings=scan._replace(yara=found),
         network=capture.network,
         console=capture.console,
         truncation=capture.truncation(),

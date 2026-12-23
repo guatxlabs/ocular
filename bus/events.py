@@ -32,6 +32,8 @@ def _readable(value: Any) -> Any:
         return value[:_MAX_CHARS].encode("utf-8", "replace").decode()
     if isinstance(value, float) and not math.isfinite(value):
         return None
+    if isinstance(value, list):
+        return [_readable(item) for item in value]
     return value
 
 

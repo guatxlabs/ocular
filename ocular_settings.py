@@ -462,6 +462,11 @@ def egress_volume() -> str:
     return _docker_name("OCULAR_EGRESS_VOLUME")
 
 
+def yara_volume() -> str:
+    """Volume Docker des règles YARA de l'exploitant, monté en lecture seule."""
+    return _docker_name("OCULAR_YARA_VOLUME")
+
+
 def runner_runtime() -> str:
     """Runtime Docker des runners (`runsc` pour gVisor), déclaré au préalable dans
     `/etc/docker/daemon.json`. Vide : celui de Docker par défaut."""

@@ -20,7 +20,7 @@ _URL = "https://a.test/"
 
 @pytest.fixture(autouse=True)
 def _clean_environment(monkeypatch):
-    for name in ("OCULAR_EGRESS_VOLUME", "OCULAR_EGRESS_GUARD", "OCULAR_RUNNER_RUNTIME",
+    for name in ("OCULAR_EGRESS_VOLUME", "OCULAR_EGRESS_GUARD", "OCULAR_RUNNER_RUNTIME", "OCULAR_YARA_VOLUME",
                  "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
         monkeypatch.delenv(name, raising=False)
 

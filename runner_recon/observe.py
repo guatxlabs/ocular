@@ -30,6 +30,7 @@ from engine.result import Download, ScriptInfo
 from engine.static import analyze_html
 from engine.verdict import _OBF, SHADOW_SOURCE
 from engine.wrapper import NetworkCapture
+from engine.yara_scan import YaraScan
 
 MAX_DOWNLOADS = 20
 _MAX_READING = 2 * MAX_DOWNLOADS
@@ -88,6 +89,7 @@ class Observed(NamedTuple):
     popups: list[str]
     documents: list[tuple[str, str]]   # (source, html) hors document principal
     dropped: int
+    yara: Optional[YaraScan] = None    # ce que les scripts et les fichiers ont déjà donné
 
 
 class PageObserver:
@@ -130,6 +132,7 @@ class PageObserver:
         # simple lien vers un fichier.
         self._displayed = False
         self.dropped = 0
+        self.yara = YaraScan()
 
     def attach(self, page: Any, popup: bool = False) -> None:
         if not popup:
@@ -172,6 +175,7 @@ class PageObserver:
         if not self._interactive or now - self._budget_start < _BUDGET_PERIOD_S:
             return
         self._budget_start = now
+        self.yara.renew()
         self._script_bytes = self._worker_script_bytes = 0
         self._analyzed = {False: 0, True: 0}
         self._worker_urls.clear()
@@ -409,6 +413,7 @@ class PageObserver:
             self._analyzed[info.worker] += len(text)
             found = await self._run(analyze_html, text)
             info.rules = sorted({f.rule for f in found} & _OBF)
+        await self._run(self.yara.read, body, content="script", source=info.url, sha256=info.sha256)
 
     @staticmethod
     def _affordable(headers: dict[str, str]) -> bool:
@@ -427,6 +432,8 @@ class PageObserver:
             path = await asyncio.wait_for(download.path(), self._download_timeout)
             info.sha256, info.size, (info.kind, info.executable) = await asyncio.to_thread(
                 fingerprint, str(path), info.filename)
+            await self._run(self.yara.read_file, str(path), filename=info.filename,
+                            source=info.filename or info.url, sha256=info.sha256)
             info.error = None
             # Écarté sur son nom, avant ou pendant sa lecture : son contenu lui rend sa place.
             if info.executable and not known and all(d is not info for d, _ in self._downloads) \
@@ -577,6 +584,7 @@ class PageObserver:
             popups=[*self._closed_popups, *map(_address, self._popups)],
             documents=documents,
             dropped=self.dropped + missing,
+            yara=self.yara,
         )
 
     @property

@@ -797,6 +797,117 @@
       },
       "title": "Truncation",
       "type": "object"
+    },
+    "YaraMatch": {
+      "description": "Règle YARA reconnue dans un contenu (cf. `engine.yara_scan`).",
+      "properties": {
+        "truncated_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Truncated Fields",
+          "type": "array"
+        },
+        "rule": {
+          "title": "Rule",
+          "type": "string"
+        },
+        "ruleset": {
+          "enum": [
+            "ocular",
+            "local"
+          ],
+          "title": "Ruleset",
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "info",
+            "suspicious",
+            "malicious"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "content": {
+          "enum": [
+            "document",
+            "script",
+            "download"
+          ],
+          "title": "Content",
+          "type": "string"
+        },
+        "source": {
+          "default": "",
+          "title": "Source",
+          "type": "string"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        }
+      },
+      "required": [
+        "rule",
+        "ruleset",
+        "level",
+        "content"
+      ],
+      "title": "YaraMatch",
+      "type": "object"
+    },
+    "YaraReport": {
+      "description": "`rules` = 0 : rien n'a été cherché. `unscanned` : contenus non examinés en entier.\n`ignored` : règles que le moteur a refusées. `exhausted` : les règles d'Ocular\nn'ont pas pu lire un contenu en entier, trop long à examiner ou trop gros. Il a pu être\nfait pour cela : la page n'est jamais « benign ».",
+      "properties": {
+        "rules": {
+          "default": 0,
+          "title": "Rules",
+          "type": "integer"
+        },
+        "ignored": {
+          "default": 0,
+          "title": "Ignored",
+          "type": "integer"
+        },
+        "unscanned": {
+          "default": 0,
+          "title": "Unscanned",
+          "type": "integer"
+        },
+        "exhausted": {
+          "default": false,
+          "title": "Exhausted",
+          "type": "boolean"
+        },
+        "dropped": {
+          "default": 0,
+          "title": "Dropped",
+          "type": "integer"
+        },
+        "matches": {
+          "items": {
+            "$ref": "#/$defs/YaraMatch"
+          },
+          "title": "Matches",
+          "type": "array"
+        }
+      },
+      "title": "YaraReport",
+      "type": "object"
     }
   },
   "properties": {
@@ -929,6 +1040,17 @@
       },
       "title": "Scripts",
       "type": "array"
+    },
+    "yara": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/YaraReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "unseen_hosts": {
       "items": {

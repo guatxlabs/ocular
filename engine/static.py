@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterator
 from typing import Any, NamedTuple, Optional
 
-from engine.result import Severity, StaticFinding
+from engine.result import Severity, StaticFinding, YaraReport
 
 # --- Budgets de balayage -------------------------------------------------------
 # Le document balayé est HOSTILE par définition : sa TAILLE, sa FORME et la
@@ -451,6 +451,7 @@ class HtmlScan(NamedTuple):
     tu — cf. `OcularResult.truncation.html_chars_dropped`."""
     findings: list[StaticFinding]
     chars_dropped: int
+    yara: Optional[YaraReport] = None     # posé par qui balaye aussi avec `engine.yara_scan`
 
 
 def scan_html(html: str) -> HtmlScan:

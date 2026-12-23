@@ -58,6 +58,8 @@ RUN python3 /tmp/install_camoufox.py "$CAMOUFOX_VERSION" "$CAMOUFOX_RELEASE" "$C
     && rm /tmp/install_camoufox.py \
     && chown -R 10001:10001 /opt/camoufox
 
+# À part : changer de moteur YARA ne fait pas retélécharger le navigateur.
+RUN pip install --no-cache-dir yara-x==1.25.0
 COPY engine/ ./engine/
 COPY ocular_settings.py ocular_logging.py ./
 COPY runner_recon/ ./runner_recon/

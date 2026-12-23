@@ -40,10 +40,11 @@ from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS, SHADOW_HTML_JS
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard
 from engine.egress_relay import ContactedHosts, FilterUnreachable
 from engine.limits import source_budget
-from engine.result import Download, Incomplete, OcularResult, StealthInfo, Truncation
+from engine.result import Download, Incomplete, OcularResult, StealthInfo, Truncation, YaraReport
 from engine.static import extract_forms, extract_mailtos, max_analyzed_html_chars, scan_html
 from engine.urlnorm import url_input_hash
-from engine.verdict import compute_capture_verdict, compute_verdict, worst_verdict
+from engine.verdict import compute_capture_verdict, compute_verdict, worst_verdict, yara_verdict
+from engine.yara_scan import YaraScan
 from engine.wrapper import NetworkCapture, ResultBuilder, _max_findings, wrapper_payload
 from runner_recon.observe import Observed, PageObserver
 from runner_recon.report import (
@@ -194,7 +195,7 @@ def build_capture_result(
         builder.add_screenshot(0, "interactive", png)
     builder.set_dom(dom)
 
-    scan = scan_page(dom, observed.documents)
+    scan = scan_page(dom, observed)
 
     if kind == "url":
         profile = "capture"
@@ -449,13 +450,18 @@ def _analyze_dom(dom: str) -> dict[str, Any]:
     scan = scan_html(dom)
     cap = _max_findings()
     kept = scan.findings[:cap]
+    yara = YaraScan()
+    yara.read(dom.encode("utf-8", "replace"), content="document", source="")
+    read = yara.report()
     return {
         "findings": [f.model_dump(mode="json") for f in kept],
         "findings_dropped": len(scan.findings) - len(kept),
         "html_chars_dropped": scan.chars_dropped,
         "forms": extract_forms(dom),
         "mailtos": extract_mailtos(dom),
-        "verdict": compute_verdict(kept),
+        "yara": [m.model_dump(mode="json") for m in read.matches],
+        "exhausted": read.exhausted,
+        "verdict": worst_verdict(compute_verdict(kept), yara_verdict(read.matches)),
     }
 
 
@@ -517,7 +523,7 @@ def _no_analysis() -> dict[str, Any]:
     ne montre pas le DOM de ce tour, au lieu d'attendre son tour et de franchir
     l'échéance du client."""
     return {"findings": [], "findings_dropped": 0, "html_chars_dropped": 0,
-            "forms": [], "mailtos": [], "verdict": compute_verdict([])}
+            "forms": [], "mailtos": [], "yara": [], "exhausted": False, "verdict": compute_verdict([])}
 
 
 async def _live_analysis(dom: str) -> tuple[dict[str, Any], bool]:
@@ -818,6 +824,7 @@ async def live() -> dict[str, Any]:
     dom, unread = await _live_dom(page)
     observer = _state.get("observer")
     downloads: list[Download] = observer.downloads if observer else []
+    seen = observer.yara.report() if observer else YaraReport()      # scripts et fichiers
 
     analysis, stale = await _live_analysis(dom)
     network = cap.network if cap else []
@@ -840,9 +847,9 @@ async def live() -> dict[str, Any]:
     truncation["html_chars_dropped"] += analysis["html_chars_dropped"]
     truncation["other_dropped"] += (observer.dropped if observer else 0) + _forgotten_hosts() + unread
     incomplete = _what_is_missing(page)
-    verdict = worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads))
+    verdict = worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads), yara_verdict(seen.matches))
     # Même règle que `page_verdict` : ce qui n'a pas été lu n'est jamais « benign ».
-    if verdict == "benign" and (incomplete or is_empty_document(dom)
+    if verdict == "benign" and (incomplete or seen.exhausted or analysis["exhausted"] or is_empty_document(dom)
                                 or await is_browser_error_page(page, _ANSWER_TIMEOUT_S)):
         verdict = "unknown"
     payload = {
@@ -852,6 +859,7 @@ async def live() -> dict[str, Any]:
         "forms": forms,
         "mailtos": mailtos,
         "downloads": [d.model_dump(mode="json") for d in downloads],
+        "yara": analysis["yara"] + [m.model_dump(mode="json") for m in seen.matches],
         "unseen_hosts": _unseen_hosts(),
         # Compte TOTAL émis depuis le début de la session : le tampon est borné,
         # pas le compteur.

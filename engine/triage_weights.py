@@ -18,6 +18,9 @@ BUILTIN = {
         # liberté de diverger sur les signaux plus faibles. Poids provisoire (la
         # calibration l'ajustera avec les données).
         "obfuscation_cluster":   (65.0, "Cluster d'obfuscation/exécution"),
+        # Le 2e avis suit le poids que la règle YARA se donne : 5+65 -> high, 5+35 -> medium.
+        "yara_malicious":        (65.0, "Règle YARA : malveillant"),
+        "yara_suspicious":       (35.0, "Règle YARA : suspect"),
         "obfuscation_single":    (18.0, "Obfuscation isolée"),
         "cred_and_urgency":      (25.0, "Identifiants + langage d'urgence"),
         "cred_external_form":    (22.0, "Identifiants postés vers un domaine externe"),

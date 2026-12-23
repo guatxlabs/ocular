@@ -4,7 +4,7 @@ WORKDIR /app
 # La version de playwright FIXE celle de Chromium. C'est un navigateur qui ouvre du HTML
 # hostile : à monter à chaque correctif de sécurité de Chromium
 # (cf. docs/DEPLOY-SECURITY.md §2.6).
-RUN pip install --no-cache-dir playwright==1.66.1 "pydantic>=2.13.4"
+RUN pip install --no-cache-dir playwright==1.66.1 "pydantic>=2.13.4" yara-x==1.25.0
 
 # Le seul Chromium sans interface : ni Firefox, ni WebKit, ni outils de développement.
 # playwright télécharge sans vérifier d'empreinte ; on contrôle donc le binaire installé.

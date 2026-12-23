@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 from engine.result import DomInfo, Truncation, Verdict
 from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
 from engine.verdict import compute_capture_verdict
+from engine.yara_scan import YaraScan
 from runner_recon.observe import Observed
 
 # Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
@@ -74,17 +75,20 @@ def dom_info(
     )
 
 
-def scan_page(dom_html: bytes, documents: list[tuple[str, str]]) -> HtmlScan:
+def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
     """Balayage du document principal ET de ceux qu'il embarque ou ouvre. Chaque
     détection secondaire NOMME son document : le verdict ne corrobore qu'à
     l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`)."""
     main = _scan(dom_html)
     findings, dropped = list(main.findings), main.chars_dropped
-    for source, html in documents:
+    yara = observed.yara.fork() if observed.yara else YaraScan()
+    yara.read(dom_html, content="document", source="")
+    for source, html in observed.documents:
+        yara.read(html.encode("utf-8", "replace"), content="document", source=source)
         scan = scan_html(html)
         findings += [f.model_copy(update={"source": source}) for f in scan.findings]
         dropped += scan.chars_dropped
-    return HtmlScan(findings, dropped)
+    return HtmlScan(findings, dropped, yara.report())
 
 
 def page_verdict(dom_html: bytes, scan: HtmlScan, observed: Observed, browser_error: bool = False) -> Verdict:
@@ -92,7 +96,7 @@ def page_verdict(dom_html: bytes, scan: HtmlScan, observed: Observed, browser_er
     connexion refusée, page qui retient sa propre lecture, URL qui livre un
     fichier. Sans cela, faire ÉCHOUER la capture suffisait à passer — ou ouvrir
     une popup anodine à côté. Ce qui a été vu ailleurs garde son poids."""
-    verdict = compute_capture_verdict(scan.findings, observed.downloads)
+    verdict = compute_capture_verdict(scan.findings, observed.downloads, scan.yara)
     unread = is_empty_document(dom_html.decode("utf-8", "replace"))
     return "unknown" if (unread or browser_error) and verdict == "benign" else verdict
 

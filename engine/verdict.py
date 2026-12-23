@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Optional
 
-from engine.result import Download, StaticFinding, Verdict
+from engine.result import Download, StaticFinding, Verdict, YaraMatch, YaraReport
 
 # clusters de règles (par `rule`)
 # _OBF inclut les exécutions de code par chaîne (setTimeout/setInterval string),
@@ -84,8 +85,15 @@ def worst_verdict(*verdicts: Verdict) -> Verdict:
     return max(verdicts, key=_RANK.index)
 
 
-def compute_capture_verdict(findings: Sequence[StaticFinding],
-                            downloads: Sequence[Download] = ()) -> Verdict:
+def yara_verdict(matches: Sequence[YaraMatch]) -> Verdict:
+    """Le poids le plus lourd que se donnent les règles reconnues. Une règle vise un
+    contenu précis : contrairement aux motifs, elle compte où qu'elle soit trouvée."""
+    levels = {m.level for m in matches}
+    return "malicious" if "malicious" in levels else "suspicious" if "suspicious" in levels else "benign"
+
+
+def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequence[Download] = (),
+                            yara: Optional[YaraReport] = None) -> Verdict:
     """Verdict d'une page OUVERTE : le pire des verdicts de ses documents, plus
     ce qu'elle a fait. Un fichier fabriqué dans la page, ou un exécutable, que la
     page télécharge SEULE (sans clic) est au moins `suspicious` ; un exécutable
@@ -97,8 +105,10 @@ def compute_capture_verdict(findings: Sequence[StaticFinding],
         document = _document(f)
         if document is None or f.rule in _COLLECTION:
             by_source.setdefault(document, []).append(f)
-    verdicts: list[Verdict] = [compute_verdict(group) for group in by_source.values()]
+    verdicts = [compute_verdict(group) for group in by_source.values()]
+    verdicts.append(yara_verdict(yara.matches if yara else ()))
     if any((d.trigger == "page" and (d.smuggled or d.executable)) or (d.executable and (d.smuggled or d.trigger == "session"))
            for d in downloads):
         verdicts.append("suspicious")
-    return max(verdicts, key=_RANK.index, default="benign")
+    verdict = worst_verdict(*verdicts)
+    return "unknown" if verdict == "benign" and yara and yara.exhausted else verdict

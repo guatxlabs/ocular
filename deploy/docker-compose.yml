@@ -217,6 +217,8 @@ services:
       # Volume du filtre de sortie, monté dans chaque capture et chaque session : elles
       # n'ont pas d'autre chemin vers Internet. Même nom que sous `volumes:`.
       OCULAR_EGRESS_VOLUME: "ocular-egress"
+      # Règles YARA de l'exploitant (`make yara-rules DIR=…`), en lecture seule.
+      OCULAR_YARA_VOLUME: "ocular-yara"
       # Runtime Docker des conteneurs qui ouvrent les pages. Vide = celui de l'hôte ;
       # "runsc" = gVisor, à installer d'abord (docs/DEPLOY-SECURITY.md §2.8).
       OCULAR_RUNNER_RUNTIME: "${OCULAR_RUNNER_RUNTIME:-}"
@@ -298,6 +300,9 @@ volumes:
     name: ocular-sandbox
   ocular-egress:
     name: ocular-egress
+  # Monté par `sandbox` dans les runners ; aucun service ne le lit.
+  ocular-yara:
+    name: ocular-yara
 
 networks:
   default: {}

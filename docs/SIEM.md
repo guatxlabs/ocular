@@ -68,7 +68,7 @@ même temps ; le suivant reçoit aussi `429`.
 curl "$API/jobs/events?after=0&wait=25" -H "$AUTH"
 # {"events": [{"id": "1766400000000-0", "job_id": "job-…", "profile": "capture", "target": "https://…",
 #              "scripted": false, "status": "done", "verdict": "malicious", "incomplete": null, "score": 82, "band": "high",
-#              "final_url": "https://…", "finished_at": "…"}],
+#              "final_url": "https://…", "yara": ["Archive_fausse_extension"], "finished_at": "…"}],
 #  "next": "1766400000000-0", "gap": false}
 ```
 
@@ -110,11 +110,18 @@ HTTPS est exigé ; `OCULAR_WEBHOOK_ALLOW_INSECURE=1` accepte `http://` sur un r�
 ## 4. Lire le résultat
 
 `GET /jobs/{id}/summary` : verdict, triage, URL finale, redirections, hôtes contactés, âge des
-domaines, formulaires, téléchargements (sha256) et détections, en quelques Kio le plus souvent. `cut`
+domaines, formulaires, téléchargements (sha256), règles YARA reconnues et détections, en quelques Kio le plus souvent. `cut`
 nomme ce qui a été raccourci (50 éléments par liste, 200 hôtes, 2048 caractères par valeur). `GET /jobs/{id}` rend le résultat complet, qui peut peser plusieurs Mio.
 
 **Les valeurs viennent d'une page hostile** : les traiter comme des données, jamais comme du HTML ni
 comme une requête.
+
+`yara` nomme les règles reconnues, les plus graves d'abord : `level` est le poids que la règle se donne,
+`ruleset` dit si elle est livrée avec Ocular ou posée par vous (`local`), `content` et `source` où elle
+a été vue. L'événement de fin porte les noms de celles qui pèsent dans le verdict. Dans le résultat
+complet, `yara.unscanned` compte les contenus non examinés en entier et `yara.rules` les règles
+chargées : à 0, rien n'a été cherché. `yara.exhausted` : un contenu était trop gros (plus de 64 Mio)
+ou trop long à examiner pour les règles d'Ocular, peut-être exprès ; la page n'est alors jamais `benign`.
 
 `status: "error"` n'est pas un verdict. `code: "unreachable"` veut dire qu'aucune adresse du site
 n'acceptait de connexion : aucun navigateur n'a été ouvert (`OCULAR_PREFLIGHT=0` pour l'ouvrir quand

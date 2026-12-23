@@ -85,6 +85,20 @@ def _text(value: Any) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+_MAX_EVENT_RULES = 20
+_MAX_RULE_CHARS = 128
+
+
+def yara_rules(result: dict[str, Any]) -> list[str]:
+    """Règles YARA qui pèsent dans le verdict, les plus graves d'abord. Rien n'est tenu pour
+    bien formé : ce résultat sort peut-être d'un runner compromis."""
+    report = result.get("yara")
+    matches = report.get("matches") if isinstance(report, dict) else None
+    names = [m["rule"][:_MAX_RULE_CHARS] for m in (matches if isinstance(matches, list) else ())
+             if isinstance(m, dict) and isinstance(m.get("rule"), str) and m.get("level") != "info"]
+    return list(dict.fromkeys(names))[:_MAX_EVENT_RULES]
+
+
 def read_outcome(result_json: str) -> dict[str, Any]:
     """Conclusion d'un résultat, en quelques champs : ce qu'un événement en dit."""
     with _PARSE_LOCK:
@@ -96,7 +110,8 @@ def read_outcome(result_json: str) -> dict[str, Any]:
         return {"status": "done", "verdict": _text(result.get("verdict")),
                 "incomplete": _text(result.get("incomplete")),
                 "score": score if isinstance(score, (int, float)) else None, "band": _text(triage.get("band")),
-                "final_url": _text((result.get("dom") or {}).get("final_url"))}
+                "final_url": _text((result.get("dom") or {}).get("final_url")),
+                "yara": yara_rules(result)}
 
 
 def _urls_to_identify(result: OcularResult) -> list[str]:
@@ -158,6 +173,7 @@ def retriage(result: OcularResult) -> None:
         network=[n.model_dump() for n in result.network],
         console=[c.model_dump() for c in result.console],
         dom=result.dom, downloads=result.downloads,
+        yara=result.yara.matches if result.yara else (),
     )
 
 

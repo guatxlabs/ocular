@@ -22,7 +22,7 @@ import { getToken } from '../state.js';
 import {
   buildFilterBar, filterEntries, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
-  networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice,
+  networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice, yaraMatches,
   downloadRow, unseenHosts,
 } from '../filter.js';
 import { createPoller } from '../poll.js';
@@ -187,10 +187,12 @@ function buildLivePanel(getLastNetwork, onRetry) {
     exfilWrap.replaceChildren(el('div.exfil-list', {}, kids));
   }
 
-  function renderDid(downloads, hosts) {
+  function renderDid(downloads, hosts, matches) {
     const files = Array.isArray(downloads) ? downloads : [];
     const unseen = unseenHosts(el, hosts);
+    const yara = yaraMatches(el, matches);
     didWrap.replaceChildren(
+      ...(yara ? [el('div.detsec', {}, [el('h3', {}, 'Règles YARA'), el('div.card', {}, [yara])])] : []),
       ...(files.length ? [el('div.detsec', {}, [el('h3', {}, 'Téléchargements'),
         el('div.card', {}, [el('div.exfil-list', {}, files.map((d) => downloadRow(el, d)))])])] : []),
       ...(unseen ? [el('div.detsec', {}, [el('h3', {}, 'Hôtes demandés hors de la liste réseau'),
@@ -229,7 +231,7 @@ function buildLivePanel(getLastNetwork, onRetry) {
     renderFindings(findings);
     refreshConsole(console_);
     renderExfil(data && data.forms, data && data.mailtos);
-    renderDid(data && data.downloads, data && data.unseen_hosts);
+    renderDid(data && data.downloads, data && data.unseen_hosts, data && data.yara);
   }
 
   const node = el('div.livepanel', {}, [

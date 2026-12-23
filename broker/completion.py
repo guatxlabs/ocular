@@ -26,7 +26,8 @@ def finish(queue: RedisJobQueue, job: Job, result_json: str) -> None:
     intake = Intake(queue)
     outcome: dict[str, Any] = {"status": "error", "error": "résultat illisible", "code": "failed"}
     try:
-        with contextlib.suppress(ValueError, AttributeError):
+        # Un résultat illisible doit passer par l'oubli, plus bas, comme tout échec.
+        with contextlib.suppress(ValueError, AttributeError, TypeError, KeyError):
             outcome = read_outcome(result_json)
         if job.profile == "capture":
             # AVANT que le résultat soit visible : un échec, une page qu'on n'a pas pu

@@ -180,7 +180,7 @@ def build_result(
         builder.add_screenshot(step, phase, png)
     builder.set_dom(dom_html)
 
-    scan = scan_page(dom_html, observed.documents)
+    scan = scan_page(dom_html, observed)
 
     return builder.build(
         job_id="",
@@ -837,7 +837,7 @@ async def capture_scripted(
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 
         builder.set_dom(dom_html)
-        scan = scan_page(dom_html, observed.documents)
+        scan = scan_page(dom_html, observed)
         return builder.build(
             job_id="",
             profile="capture",

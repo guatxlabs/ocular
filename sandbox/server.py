@@ -17,7 +17,7 @@ import threading
 from typing import Any
 
 from ocular_logging import get_logger
-from ocular_settings import egress_volume, runner_runtime, sandbox_socket
+from ocular_settings import egress_volume, runner_runtime, sandbox_socket, yara_volume
 from sandbox.containers import Full, sweep_jobs
 from sandbox.requests import Refused, handle
 from sandbox.sessions import warn_if_host_reachable
@@ -95,7 +95,7 @@ def main() -> None:
     path = sandbox_socket()
     if not path:
         sys.exit("OCULAR_SANDBOX_SOCKET requis")
-    egress_volume(), runner_runtime()   # réglage invalide : refuser de démarrer, pas à la première capture
+    egress_volume(), runner_runtime(), yara_volume()   # réglage invalide : refuser de démarrer, pas à la première capture
     listener = listen(path)
     _sweep("startup")
     warn_if_host_reachable()
