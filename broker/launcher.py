@@ -17,6 +17,7 @@ from urllib.parse import urljoin
 
 from bus.queue import Job
 from engine import domain_intel
+from engine.egress_relay import EXIT_FILTER_UNREACHABLE, FilterUnreachable
 from engine.result import OcularResult
 from engine.triage import compute_triage
 from ocular_logging import get_logger
@@ -177,6 +178,10 @@ def run_job(job: Job) -> str:
         if returncode is None:
             log.error("runner timeout job_id=%s duration_ms=%d", job.job_id, duration_ms)
             raise RuntimeError(f"runner timeout (job {job.job_id})")
+        if returncode == EXIT_FILTER_UNREACHABLE:
+            log.error("egress filter unreachable job_id=%s duration_ms=%d", job.job_id, duration_ms)
+            raise FilterUnreachable("filtre de sortie injoignable depuis le conteneur de capture : service "
+                                    "egress arrêté, ou moteur d'exécution qui bloque son socket")
         if returncode != 0:
             log.error("runner failed job_id=%s duration_ms=%d", job.job_id, duration_ms)
             raise RuntimeError(f"runner a échoué: {stderr.decode(errors='replace')[:500]}")

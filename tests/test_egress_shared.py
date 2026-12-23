@@ -16,7 +16,7 @@ import engine.egress_guard as egress_guard
 import engine.egress_policy as egress_policy
 import engine.egress_relay as egress_relay
 from engine.egress_guard import EgressGuard
-from engine.egress_relay import EgressRelay
+from engine.egress_relay import ContactedHosts, EgressRelay, FilterUnreachable
 
 
 @pytest.fixture
@@ -111,7 +111,44 @@ async def test_without_a_filter_nothing_goes_out(relay_port, monkeypatch):
     assert b" 502 " in await _ask(relay_port, b"CONNECT site.test:443 HTTP/1.1\r\n\r\n")
 
 
-async def test_the_policy_prefers_the_outside_filter(path, monkeypatch):
+async def test_a_page_that_never_reached_the_filter_is_told_apart(path, monkeypatch):
+    """Rien n'est sorti : l'erreur vient d'Ocular, pas du site. Dès qu'une connexion a
+    abouti, la page a pu agir, et ce qu'on a vu d'elle doit rester."""
+    monkeypatch.setattr(egress_relay, "_CONNECT_TIMEOUT", 0.1)
+    contacts = ContactedHosts()
+    relay = EgressRelay(path, contacts)
+    port = await relay.start()
+    assert not contacts.cut_off                          # rien demandé encore
+    await _ask(port, b"CONNECT site.test:443 HTTP/1.1\r\n\r\n")
+    assert contacts.cut_off and contacts.filter_lost
+    guard = EgressGuard()
+    await guard.start_shared(path)
+    await _ask(port, b"CONNECT 127.0.0.1:80 HTTP/1.1\r\n\r\n")
+    assert contacts.filter_lost and not contacts.cut_off
+    await guard.stop()
+    await relay.stop()
+
+
+async def test_the_policy_refuses_an_unreachable_filter(path, monkeypatch):
+    """Sans ce refus, le navigateur s'ouvrirait pour montrer sa propre page d'erreur."""
+    monkeypatch.setattr(egress_relay, "_CONNECT_TIMEOUT", 0.1)
+    monkeypatch.setenv("OCULAR_EGRESS_SOCKET", path)
+    with pytest.raises(FilterUnreachable):
+        await egress_policy.maybe_start_egress_guard()
+
+
+async def test_the_policy_waits_for_a_filter_that_restarts(path, monkeypatch):
+    monkeypatch.setenv("OCULAR_EGRESS_SOCKET", path)
+    asked = asyncio.create_task(egress_policy.maybe_start_egress_guard())
+    await asyncio.sleep(0.3)
+    guard = EgressGuard()
+    await guard.start_shared(path)
+    relay, _ = await asked
+    await relay.stop()
+    await guard.stop()
+
+
+async def test_the_policy_prefers_the_outside_filter(shared, path, monkeypatch):
     """Même filtre local coupé : le conteneur n'a de toute façon pas d'autre sortie."""
     monkeypatch.setenv("OCULAR_EGRESS_SOCKET", path)
     monkeypatch.setenv("OCULAR_EGRESS_GUARD", "0")

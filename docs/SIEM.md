@@ -117,6 +117,8 @@ comme une requête.
 `status: "error"` n'est pas un verdict. `code: "unreachable"` veut dire qu'aucune adresse du site
 n'acceptait de connexion : aucun navigateur n'a été ouvert (`OCULAR_PREFLIGHT=0` pour l'ouvrir quand
 même). `code: "interrupted"` : le broker a redémarré pendant la capture, soumettre l'URL de nouveau.
+`code: "no_egress"` : la capture n'a pas pu joindre le service `egress`, rien n'a été demandé au site.
+C'est une panne d'Ocular (`docker compose logs egress`), à corriger avant de soumettre de nouveau.
 
 Un résultat est gardé 24 h (`OCULAR_RESULT_TTL`), moins si les budgets `OCULAR_MAX_RESULTS_MIB` et
 `OCULAR_MAX_ARTIFACTS_MIB` sont atteints. Pour le conserver, `POST /saved`.

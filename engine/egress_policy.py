@@ -14,7 +14,7 @@ from typing import Any, Optional, Protocol
 
 from engine.browser_prefs import HARDENED_FIREFOX_PREFS
 from engine.egress_guard import EgressGuard
-from engine.egress_relay import ContactedHosts, EgressRelay
+from engine.egress_relay import ContactedHosts, EgressRelay, FilterUnreachable
 from ocular_logging import get_logger
 from ocular_settings import egress_guard_enabled, egress_socket, require_egress_guard
 
@@ -86,15 +86,22 @@ async def maybe_start_egress_guard() -> tuple[Optional[LocalProxy], dict[str, An
     launch kwargs (`{"proxy": {...}}` si garde actif, `{}` sinon).
 
     - filtre EXTÉRIEUR (`OCULAR_EGRESS_SOCKET`) : le conteneur n'a pas de réseau, un
-      simple relais mène au filtre, qui tourne ailleurs ;
+      simple relais mène au filtre, qui tourne ailleurs. Injoignable : `FilterUnreachable`,
+      sinon le navigateur s'ouvrirait pour montrer sa propre page d'erreur ;
     - garde activé (défaut) : démarre l'`EgressGuard` et route le navigateur
       dessus (fail-closed : si `start()` lève, l'exception remonte) ;
     - garde désactivé + **mode strict** (`OCULAR_REQUIRE_EGRESS_GUARD`) : lève
       `RuntimeError` (refus fail-closed d'un egress direct en réseau sensible) ;
     - garde désactivé, non strict : WARNING bruyant + egress DIRECT."""
     shared = egress_socket()
-    if shared or egress_guard_enabled():
-        guard: LocalProxy = EgressRelay(shared) if shared else EgressGuard()
+    if shared:
+        relay = EgressRelay(shared)
+        if not await relay.reachable():
+            raise FilterUnreachable("filtre de sortie injoignable")
+        port = await relay.start()
+        return relay, {"proxy": {"server": f"http://127.0.0.1:{port}"}}
+    if egress_guard_enabled():
+        guard = EgressGuard()
         port = await guard.start()
         return guard, {"proxy": {"server": f"http://127.0.0.1:{port}"}}
     if require_egress_guard():

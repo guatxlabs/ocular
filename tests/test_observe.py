@@ -633,6 +633,6 @@ def test_runner_exits_without_waiting_for_stuck_threads():
     import sys
     code = ("import concurrent.futures as f, time, runner_recon.capture as c\n"
             "f.ThreadPoolExecutor(1).submit(time.sleep, 60)\n"
-            "c.main = lambda: print('x' * 200_000)\nc.run()")
+            "c.main = lambda: print('x' * 200_000) or 0\nc.run()")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20)
     assert done.returncode == 0 and len(done.stdout.strip()) == 200_000      # tout est sorti

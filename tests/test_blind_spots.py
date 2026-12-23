@@ -626,7 +626,10 @@ async def test_a_capture_names_the_hosts_and_says_how_many_it_lost(monkeypatch):
     from tests.test_observe import _shared_browser, _SharedPage
     _shared_browser(monkeypatch, [_SharedPage()])
 
+    real = ContactedHosts.__init__
+
     def __init__(self):
+        real(self)
         self._hosts, self.dropped = {"cache.test": None}, 3
     monkeypatch.setattr(ContactedHosts, "__init__", __init__)
     out = []

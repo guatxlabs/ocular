@@ -11,6 +11,7 @@ import pytest
 
 import broker.launcher as launcher
 from bus.queue import Job
+from engine.egress_relay import EXIT_FILTER_UNREACHABLE, FilterUnreachable
 
 _STEPS = [{"click": "#a"}, {"capture": "final"}]
 
@@ -63,6 +64,12 @@ def test_a_failed_container_fails_the_job(container, change, message):
     for name, value in change.items():
         setattr(container, name, value)
     with pytest.raises(RuntimeError, match=message):
+        launcher.run_job(Job(job_id="c", profile="capture", url="https://a.test/"))
+
+
+def test_a_container_without_its_filter_says_why(container):
+    container.returncode, container.output = EXIT_FILTER_UNREACHABLE, ""
+    with pytest.raises(FilterUnreachable, match="egress"):
         launcher.run_job(Job(job_id="c", profile="capture", url="https://a.test/"))
 
 

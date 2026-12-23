@@ -29,6 +29,13 @@ _CONNECT_RETRY_BUSY = 0.01
 
 _MAX_HOSTS = 500
 
+# Code de sortie d'un conteneur de capture privé de son filtre (`EX_UNAVAILABLE`).
+EXIT_FILTER_UNREACHABLE = 69
+
+
+class FilterUnreachable(RuntimeError):
+    """Aucune connexion au filtre de sortie : rien n'a été demandé au site."""
+
 
 def _host_of(url: str) -> str:
     try:
@@ -47,6 +54,13 @@ class ContactedHosts:
         self._hosts: dict[str, None] = {}      # ordonné : ordre d'apparition
         self._keep = keep
         self.dropped = 0
+        self.filter_reached = False
+        self.filter_lost = False               # au moins une connexion au filtre a échoué
+
+    @property
+    def cut_off(self) -> bool:
+        """La page n'a jamais atteint le filtre : ce que montre le navigateur vient de lui."""
+        return self.filter_lost and not self.filter_reached
 
     def note(self, head: bytes) -> None:
         """`head` : premiers octets d'une connexion. Le filtre ne sert qu'UNE requête par
@@ -106,6 +120,14 @@ class EgressRelay:
             self._server.close()
             self._server = None
 
+    async def reachable(self) -> bool:
+        """Le filtre accepte-t-il une connexion ? Attend celui qui redémarre."""
+        upstream = await self._connect()
+        if upstream is None:
+            return False
+        upstream[1].close()
+        return True
+
     async def _connect(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
         if isinstance(self._upstream, int):
             try:
@@ -127,6 +149,9 @@ class EgressRelay:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream = await self._connect()
+        if self._contacts is not None:
+            self._contacts.filter_reached |= upstream is not None
+            self._contacts.filter_lost |= upstream is None
         try:
             if upstream is None:
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")

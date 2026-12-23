@@ -8,6 +8,7 @@ import fakeredis
 
 from broker import main
 from bus.queue import Job, RedisJobQueue
+from engine.egress_relay import FilterUnreachable
 
 
 def test_error_result_has_status_error():
@@ -29,6 +30,18 @@ def test_process_one_stores_error_result_on_job_failure(monkeypatch):
 
     stored = json.loads(q.get_result("jf"))
     assert stored["status"] == "error" and "kaboom" in stored["error"]
+
+
+def test_a_capture_without_its_filter_ends_in_error_with_its_own_code(monkeypatch):
+    """Le SIEM doit pouvoir distinguer une panne d'Ocular d'un site muet."""
+    queue = RedisJobQueue(fakeredis.FakeStrictRedis())
+
+    def refused(_job):
+        raise FilterUnreachable("filtre injoignable")
+    monkeypatch.setattr(main, "run_job", refused)
+    main.process_one(queue, Job(job_id="jf", profile="capture", url="https://a.test/"))
+    stored = json.loads(queue.get_result("jf"))
+    assert (stored["status"], stored["code"]) == ("error", "no_egress")
 
 
 def test_process_one_stores_ok_result_on_success(monkeypatch):

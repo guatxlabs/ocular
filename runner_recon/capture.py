@@ -35,7 +35,7 @@ log = get_logger("runner-recon")
 
 from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS  # noqa: E402
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard  # noqa: E402
-from engine.egress_relay import ContactedHosts  # noqa: E402
+from engine.egress_relay import EXIT_FILTER_UNREACHABLE, ContactedHosts, FilterUnreachable  # noqa: E402
 from engine.result import DynamicStep, OcularResult, StealthInfo, Truncation  # noqa: E402
 from engine.steps import validate_steps  # noqa: E402
 from engine.urlnorm import url_input_hash  # noqa: E402
@@ -340,6 +340,22 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
     console.append({"level": "warning", "text": "scheme-fallback https->http"})
 
 
+async def _open_page(page: Any, url: str, timeout_ms: int, console: list[dict],
+                     contacts: ContactedHosts) -> None:
+    """`_goto_with_fallback`, sauf si le filtre est tombé avant toute sortie : la page
+    affichée serait celle du navigateur, et la juger mentirait sur le site."""
+    await _goto_with_fallback(page, url, timeout_ms, console)
+    if contacts.cut_off:
+        raise FilterUnreachable("filtre de sortie perdu avant l'ouverture de la page")
+
+
+def _note_lost_filter(contacts: ContactedHosts, console: list[dict]) -> None:
+    """Filtre perdu EN COURS de capture : on garde ce qu'on a vu, sans le dire complet.
+    En faire un échec laisserait une page saturer le filtre pour effacer ses traces."""
+    if contacts.filter_lost:
+        console.append({"level": "error", "text": "filtre de sortie perdu pendant la capture : résultat incomplet"})
+
+
 # Budget de finalisation DOM (phase3f-F1c) : appliqué UNIQUEMENT au chemin
 # scripté (`capture_scripted`), dont `page` peut être dans un état dégradé
 # après un `run_steps` bancal (cf. commentaire au point d'appel). Court
@@ -507,7 +523,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         observer = PageObserver(capture)
         observer.attach(page)
 
-        await _goto_with_fallback(page, url, timeout_ms, capture.console)
+        await _open_page(page, url, timeout_ms, capture.console, contacts)
         loaded = time.monotonic()
 
         png0 = await page.screenshot(full_page=False)
@@ -559,6 +575,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(page.context.close(), 5)
 
+    _note_lost_filter(contacts, capture.console)
     return build_result(
         url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=with_dropped(capture.truncation(), contacts.dropped),
@@ -685,7 +702,7 @@ async def capture_scripted(
         observer = PageObserver(capture)
         observer.attach(page)
 
-        await _goto_with_fallback(page, url, timeout_ms, capture.console)
+        await _open_page(page, url, timeout_ms, capture.console, contacts)
 
         # Turnstile AVANT de rejouer les steps : sinon le script (sleep/click/
         # full_page/selecteur…) s'exécute sur la page de CHALLENGE Cloudflare et
@@ -742,6 +759,7 @@ async def capture_scripted(
         browser_error = await _is_browser_error_page(page)
         observed = await observer.finish(_FINISH_TIMEOUT_S)
 
+    _note_lost_filter(contacts, capture.console)
     builder.set_dom(dom_html)
     scan = scan_page(dom_html, observed.documents)
 
@@ -827,7 +845,15 @@ def _error_wrapper(url: str, text: str) -> tuple[OcularResult, dict[str, bytes]]
     )
 
 
-def main() -> None:
+def _without_filter(url: str) -> int:
+    """La seule panne SANS résultat sur stdout : elle ne dit rien du site, et le broker la
+    rend en erreur au lieu d'un « unknown » qu'on prendrait pour un avis."""
+    log.error("url=%s egress filter unreachable", url)
+    return EXIT_FILTER_UNREACHABLE
+
+
+def main() -> int:
+    """Code de sortie du conteneur."""
     ap = argparse.ArgumentParser()
     # --url reste l'entrée du chemin 3a (one-shot classique). En mode
     # scripté (3c) l'URL vient du JSON stdin {"url","steps"} (jamais d'un
@@ -840,7 +866,7 @@ def main() -> None:
 
     if args.batch:
         asyncio.run(capture_batch(json.load(sys.stdin)["jobs"], emit_job))
-        return
+        return 0
 
     try:
         payload = _read_stdin_payload()
@@ -850,7 +876,7 @@ def main() -> None:
         # jamais de bascule à tort sur le chemin 3a). `url` inconnu -> "".
         log.warning("scripted payload invalide err=%s", exc)
         emit_wrapper(*_error_wrapper("", f"scripted payload invalide: {exc}"))
-        return
+        return 0
 
     if payload is not None:
         # `url` garanti str, `steps` garanti list par `_read_stdin_payload`.
@@ -863,11 +889,13 @@ def main() -> None:
         # valide sur stdout.
         try:
             result, blobs = asyncio.run(capture_scripted(url, steps))
+        except FilterUnreachable:
+            return _without_filter(url)
         except Exception as exc:
             log.warning("url=%s scripted capture failed err=%s", url, type(exc).__name__)
             result, blobs = _error_wrapper(url, f"capture failed: {type(exc).__name__}")
         emit_wrapper(result, blobs)
-        return
+        return 0
 
     # Chemin 3a strictement inchangé : sans job scripté valide sur stdin,
     # --url reste requis (comme avant l'introduction du mode scripté).
@@ -882,20 +910,23 @@ def main() -> None:
     # broker/launcher.py qui lit stdout reste sans résultat exploitable.
     try:
         result, blobs = asyncio.run(capture_url(args.url))
+    except FilterUnreachable:
+        return _without_filter(args.url)
     except Exception as exc:
         log.warning("url=%s capture failed err=%s", args.url, type(exc).__name__)
         result, blobs = _error_wrapper(args.url, f"capture failed: {type(exc).__name__}")
     emit_wrapper(result, blobs)
+    return 0
 
 
 def run() -> None:
     """`main`, puis sortie immédiate. Python attendrait sinon les threads encore
     occupés, et une page peut en laisser derrière elle (noms que le DNS ne résout
     jamais) : le conteneur dépasserait son échéance, résultat écrit mais perdu."""
-    main()
+    code = main()
     sys.stdout.flush()
     sys.stderr.flush()
-    os._exit(0)
+    os._exit(code)
 
 
 if __name__ == "__main__":

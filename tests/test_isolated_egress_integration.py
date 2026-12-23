@@ -15,6 +15,7 @@ import pytest
 
 import broker.launcher as launcher
 from bus.queue import Job
+from engine.egress_relay import EXIT_FILTER_UNREACHABLE, FilterUnreachable
 from sandbox.containers import job_args
 
 pytestmark = pytest.mark.integration
@@ -133,3 +134,27 @@ def test_a_script_still_changes_page_without_any_dns(egress, monkeypatch, tmp_pa
         steps=[{"goto": "https://www.iana.org/help/example-domains"}, {"capture": "fin"}])))
     assert out["dom"]["final_url"].startswith("https://www.iana.org/")
     assert out["screenshots"]
+
+
+@pytest.mark.parametrize("steps", [None, [{"capture": "fin"}]], ids=["capture", "script"])
+def test_a_stopped_filter_fails_the_capture(egress, monkeypatch, tmp_path, steps):
+    monkeypatch.setattr(launcher, "_ARTIFACTS_DIR", str(tmp_path))
+    subprocess.run(["docker", "stop", "-t", "1", egress], check=True, capture_output=True)
+    with pytest.raises(FilterUnreachable):
+        launcher.run_job(Job(job_id=f"coupe-{uuid.uuid4().hex[:8]}", profile="capture",
+                             url="https://example.com/", steps=steps))
+
+
+@pytest.mark.parametrize("url", ["https://example.com/", "http://example.com/"])
+def test_a_filter_lost_after_the_first_check_fails_the_capture_too(egress, url):
+    """Le vrai navigateur s'ouvre, puis ne trouve plus personne."""
+    subprocess.run(["docker", "stop", "-t", "1", egress], check=True, capture_output=True)
+    args = job_args("capture", f"perdu-{uuid.uuid4().hex[:8]}", url)
+    image = args.index(_IMAGE)
+    blind = ("Xvfb :99 >/dev/null 2>&1 & sleep 1; DISPLAY=:99 exec python -c '"
+             "import runner_recon.capture as c, sys; from engine.egress_relay import EgressRelay\n"
+             "async def yes(self): return True\n"
+             f"EgressRelay.reachable = yes; sys.argv = [\"c\", \"--url\", \"{url}\"]; c.run()'")
+    proc = subprocess.run([*args[:image], "--entrypoint", "sh", _IMAGE, "-c", blind], capture_output=True,
+                          text=True, timeout=90)
+    assert proc.returncode == EXIT_FILTER_UNREACHABLE, proc.stderr[-2000:]

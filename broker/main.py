@@ -19,6 +19,7 @@ from broker.sessions import launch_session, purge_session_results, reap, stop_se
 from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
+from engine.egress_relay import FilterUnreachable
 from ocular_logging import get_logger
 from ocular_settings import (
     artifacts_dir,
@@ -53,7 +54,8 @@ class Interrupted(Exception):
     """Le broker s'est arrêté pendant ce job."""
 
 
-_CODES: dict[type, str] = {Unreachable: "unreachable", Interrupted: "interrupted"}
+_CODES: dict[type, str] = {Unreachable: "unreachable", Interrupted: "interrupted",
+                           FilterUnreachable: "no_egress"}
 
 
 def error_result(job_id: str, exc: Exception) -> str:
