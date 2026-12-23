@@ -12,6 +12,7 @@ import engine.yara_scan as ys
 from broker.launcher import enrich_domains, read_outcome
 from broker.light import judge
 from bus.events import _readable
+from engine.browser_js import SHADOW_HTML_JS
 from engine.result import DomainInfo, DomInfo, Download, NetworkEntry, OcularResult, ScriptInfo, YaraMatch, YaraReport
 from engine.summary import summarize
 from engine.triage import compute_triage
@@ -342,8 +343,8 @@ def test_the_compose_mounts_the_volume_it_declares():
 class _LivePage:
     url = "https://a.example/"
 
-    def __init__(self, html):
-        self.html = html
+    def __init__(self, html, cut=False):
+        self.html, self.cut = html, cut
 
     def on(self, *_):
         pass
@@ -353,6 +354,9 @@ class _LivePage:
 
     async def content(self):
         return self.html
+
+    async def evaluate(self, js, *_):
+        return ["", self.cut] if js == SHADOW_HTML_JS else False
 
 
 @pytest.mark.parametrize("html,download,exhausted,verdict,rules", [
@@ -365,6 +369,8 @@ class _LivePage:
     ("<p>une page", b"", "download", "unknown", []),
     ("<p>une page", b"", "reading", "unknown", []),
     ("<p>une page", b"", "meanwhile", "unknown", []),
+    ("<p>une page", b"", "shadow", "unknown", []),
+    ("<p>une page", b"", "stale", "unknown", []),
     ("<p>PORTAIL-PIEGE", b"", "download", "malicious", ["Marque_piegee"]),
 ])
 def test_the_live_panel_judges_with_the_rules(local, monkeypatch, html, download, exhausted, verdict, rules):
@@ -393,9 +399,13 @@ def test_the_live_panel_judges_with_the_rules(local, monkeypatch, html, download
                 observer.yara.skip()
                 return await analyse(dom)
             monkeypatch.setattr(ss, "_live_analysis", analysis)
+        if exhausted == "stale":         # l'analyse rendue est celle d'un autre document
+            async def other(dom):
+                return ss._no_analysis(), True
+            monkeypatch.setattr(ss, "_live_analysis", other)
         if exhausted == "document":
             monkeypatch.setattr(ys, "BUDGET_S", 0.0)
-        ss._state.update(page=_LivePage(html), cap=NetworkCapture(keep="last"), observer=observer, contacts=None)
+        ss._state.update(page=_LivePage(html, cut=exhausted == "shadow"), cap=NetworkCapture(keep="last"), observer=observer, contacts=None)
         return await ss.live()
     try:
         live = asyncio.run(poll())

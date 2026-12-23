@@ -871,7 +871,7 @@
       "type": "object"
     },
     "YaraReport": {
-      "description": "`rules` = 0 : rien n'a été cherché. `unscanned` : contenus non examinés en entier.\n`ignored` : règles que le moteur a refusées. `exhausted` : les règles d'Ocular\nn'ont pas pu lire un contenu en entier : trop long à examiner, trop gros, ou jamais arrivé.\nIl a pu être fait pour cela : la page n'est jamais « benign ».",
+      "description": "`rules` = 0 : rien n'a été cherché. `unscanned` : contenus non examinés en entier.\n`ignored` : règles que le moteur a refusées. `exhausted` : les règles d'Ocular\nn'ont pas pu lire un contenu en entier : trop long à examiner, trop gros, ou jamais arrivé\n(iframe muette, fichier retenu…). Il a pu être fait pour cela : la page n'est jamais\n« benign ».",
       "properties": {
         "rules": {
           "default": 0,

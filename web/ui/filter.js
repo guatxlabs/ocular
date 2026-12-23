@@ -248,7 +248,7 @@ export function yaraGaps(report) {
   const r = report || {};
   return [
     !r.rules ? 'Aucune règle YARA chargée.' : '',
-    r.exhausted ? 'Un fichier ou un script était trop gros, trop lent ou trop long à examiner, peut-être exprès : la page ne peut pas être dite « benign ».' : '',
+    r.exhausted ? 'Un fichier, un script, une iframe ou une popup n\'a pas été lu en entier, peut-être exprès : la page ne peut pas être dite « benign ».' : '',
     r.unscanned ? `${r.unscanned} contenu(s) non examiné(s) en entier.` : '',
     r.ignored ? `${r.ignored} erreur(s) dans les règles installées.` : '',
     r.dropped ? `${r.dropped} reconnaissance(s) de plus, non listée(s).` : '',

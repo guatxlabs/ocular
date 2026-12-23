@@ -753,3 +753,46 @@ async def test_an_unread_script_does_not_clear_the_page(monkeypatch, limit):
         monkeypatch.setattr(script, "body", lambda: asyncio.sleep(60))
     page.fire("response", script)
     assert _judged(await obs.finish(0.3)) == "unknown"
+
+
+@pytest.mark.parametrize("final", [True, False])
+@pytest.mark.parametrize("limit", ["mute", "count", "total", "length", "shadow", "popups", "dead"])
+async def test_an_unread_document_does_not_clear_the_page(monkeypatch, limit, final):
+    obs, page, _ = _observer()
+    frames = [_Frame(f"https://c{i}.test/", "x" * 8) for i in range(2)]
+    if limit == "mute":
+        monkeypatch.setattr(observe, "_FRAME_TIMEOUT_S", 0.05)
+        frames[1]._html = None
+    elif limit == "shadow":
+        async def cut(*_):
+            return ["<p>", True]
+        frames[1].evaluate = cut
+    elif limit == "popups":
+        monkeypatch.setattr(observe, "MAX_POPUPS", 0)
+        page.fire("popup", _Page("https://popup.test/"))
+    elif limit == "dead":
+        async def fails():
+            raise RuntimeError("page morte")
+        monkeypatch.setattr(obs, "_documents", fails)
+    else:
+        name, value = {"count": ("MAX_FRAMES", 1), "total": ("_MAX_DOCUMENTS_TOTAL_CHARS", 10),
+                       "length": ("_MAX_DOCUMENT_CHARS", 7)}[limit]
+        monkeypatch.setattr(observe, name, value)
+    page.frames = [page.main_frame, *frames]
+    seen = await obs.finish(1, final=final)
+    assert seen.dropped >= 1 and _judged(seen) == "unknown"
+
+
+async def test_a_page_whose_frames_were_all_read_can_be_benign():
+    obs, page, _ = _observer()
+    page.frames = [page.main_frame, _Frame("https://c.test/", "<p>x"), _Frame("about:blank", "")]
+    assert _judged(await obs.finish(1)) == "benign"
+
+
+async def test_a_frame_unread_once_does_not_weigh_on_the_rest_of_a_session(monkeypatch):
+    monkeypatch.setattr(observe, "_FRAME_TIMEOUT_S", 0.05)
+    obs, page, _ = _observer()
+    page.frames = [page.main_frame, _Frame("https://lent.test/", None)]
+    assert _judged(await obs.finish(1, final=False)) == "unknown"
+    page.frames = [page.main_frame]
+    assert _judged(await obs.finish(1, final=False)) == "benign"

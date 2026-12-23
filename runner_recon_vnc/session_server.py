@@ -850,7 +850,8 @@ async def live() -> dict[str, Any]:
     seen = observer.yara.report() if observer else YaraReport()      # scripts et fichiers
     verdict = worst_verdict(analysis["verdict"], compute_capture_verdict([], downloads), yara_verdict(seen.matches))
     # Même règle que `page_verdict` : ce qui n'a pas été lu n'est jamais « benign ».
-    unread = seen.exhausted or analysis["exhausted"] or (observer is not None and observer.unread)
+    unread = (stale or shadow_missing or seen.exhausted or analysis["exhausted"]
+              or (observer is not None and observer.unread))
     if verdict == "benign" and (incomplete or unread or is_empty_document(dom)
                                 or await is_browser_error_page(page, _ANSWER_TIMEOUT_S)):
         verdict = "unknown"

@@ -197,7 +197,7 @@ class PageObserver:
         if url in self._scripts:
             return
         if len(self._scripts) >= MAX_SCRIPTS:
-            self._skip_script()
+            self._skip()
             if not self._interactive:
                 return
             _, task = self._scripts.pop(next(iter(self._scripts)))
@@ -278,7 +278,7 @@ class PageObserver:
             self._touch()
             self._forget_closed_popups()
             if len(self._popups) >= MAX_POPUPS:
-                self.dropped += 1
+                self._skip()
                 if not self._interactive:
                     asyncio.ensure_future(_quietly(popup.close()))
                     return
@@ -298,7 +298,7 @@ class PageObserver:
         try:
             self._touch()
             if len(self._workers) >= MAX_WORKERS:
-                self._skip_script()
+                self._skip()
                 return
             self._unread_workers.add(worker)
             self._workers[worker] = asyncio.ensure_future(self._follow_worker(worker))
@@ -356,7 +356,7 @@ class PageObserver:
             except asyncio.TimeoutError:          # occupé : `finish` compte ce qui manque
                 continue
             except Exception:  # noqa: BLE001 - terminé avant d'avoir répondu
-                self._skip_script()
+                self._skip()
             self._unread_workers.discard(worker)
 
     async def _read_worker_sources(self, worker: Any) -> None:
@@ -379,14 +379,14 @@ class PageObserver:
         if key in self._worker_scripts:
             return
         if len(self._worker_scripts) >= _MAX_WORKER_SCRIPTS:
-            self._skip_script()
+            self._skip()
             if not self._interactive:
                 return
             _, task = self._worker_scripts.pop(next(iter(self._worker_scripts)))
             task.cancel()
         info = ScriptInfo(url=key[0], worker=True)
         if text is None or not isinstance(text, str):
-            self._skip_script()
+            self._skip()
             read = _sized(info, size)
         else:
             body = text.encode("latin-1", "replace")
@@ -399,29 +399,29 @@ class PageObserver:
     async def _read_script(self, info: ScriptInfo, resp: Any) -> None:
         with contextlib.suppress(Exception):
             if not self._affordable(getattr(resp, "headers", None) or {}):
-                self._skip_script()
+                self._skip()
                 return
             # Attendu HORS des places de lecture : un script retenu n'en prive pas les autres.
             try:
                 await asyncio.wait_for(resp.finished(), _SCRIPT_TIMEOUT_S)
             except asyncio.TimeoutError:
-                self._skip_script()
+                self._skip()
                 return
             except Exception:  # noqa: BLE001 - requête interrompue : la lecture le dira
                 pass
             async with self._bodies:
                 if self._script_bytes >= _MAX_SCRIPTS_TOTAL_BYTES:
-                    self._skip_script()
+                    self._skip()
                     return
                 try:
                     body = await asyncio.wait_for(resp.body(), _SCRIPT_TIMEOUT_S)
                 except Exception:  # noqa: BLE001 - corps retenu, expulsé du cache…
-                    self._skip_script()
+                    self._skip()
                     return
                 self._script_bytes += len(body)
                 await self._describe(info, body)
 
-    def _skip_script(self) -> None:
+    def _skip(self) -> None:
         self.dropped += 1
         self.yara.skip()
 
@@ -553,7 +553,7 @@ class PageObserver:
                 missing += 1
                 return None
             html, cut = shadow_html(answer)     # `content()` rend une simple chaîne
-            missing += cut
+            missing += cut or len(html) > _MAX_DOCUMENT_CHARS
             return (source[:_SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) if html and html.strip() else None
 
         kept, total = [], 0
@@ -588,6 +588,7 @@ class PageObserver:
             (documents, missing), _ = await asyncio.gather(self._documents(), self._last_look_at_workers())
         except Exception:  # noqa: BLE001 - page morte : on garde le reste
             missing = 1
+        unread = missing
         if final:
             for follower in self._workers.values():
                 follower.cancel()
@@ -597,11 +598,11 @@ class PageObserver:
             _, pending = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
             missing += len(pending)
         missing += len(self._unread_workers) + self.unread_imports
-        unread = self.unread
+        unread += self.unread
         if final:
             for task in self._being_read():
                 task.cancel()
-        # En session, une copie : ce qui est encore en lecture finira peut-être d'arriver.
+        # En session, une copie : ce qui manque à ce relevé ne manquera peut-être pas au suivant.
         yara = self.yara if final else self.yara.fork()
         for _ in range(unread):
             yara.skip()

@@ -120,9 +120,9 @@ comme une requête.
 `ruleset` dit si elle est livrée avec Ocular ou posée par vous (`local`), `content` et `source` où elle
 a été vue. L'événement de fin porte les noms de celles qui pèsent dans le verdict. Dans le résultat
 complet, `yara.unscanned` compte les contenus non examinés en entier et `yara.rules` les règles
-chargées : à 0, rien n'a été cherché. `yara.exhausted` : un fichier ou un script n'a pas été lu en
-entier (trop gros, trop lent, trop long à examiner), peut-être exprès ; la page n'est alors jamais
-`benign`.
+chargées : à 0, rien n'a été cherché. `yara.exhausted` : un fichier, un script, une iframe ou une
+popup n'a pas été lu en entier (trop gros, trop lent, trop nombreux, trop long à examiner),
+peut-être exprès ; la page n'est alors jamais `benign`.
 
 `status: "error"` n'est pas un verdict. `code: "unreachable"` veut dire qu'aucune adresse du site
 n'acceptait de connexion : aucun navigateur n'a été ouvert (`OCULAR_PREFLIGHT=0` pour l'ouvrir quand

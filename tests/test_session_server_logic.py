@@ -136,6 +136,9 @@ def test_live_with_page_returns_network_findings_counts_verdict(live_client):
         async def content(self):
             return dom_html
 
+        async def evaluate(self, js, *_):
+            return ["", False] if js == ss.SHADOW_HTML_JS else False
+
     class _FakeCap:
         network = network_entries
         console = console_entries
