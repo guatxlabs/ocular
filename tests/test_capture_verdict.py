@@ -205,8 +205,10 @@ _LURE = '<p>verify your account</p><form action="https://vol.test/p"><input type
      {"obfuscation_single", "high_severity_finding"}),
     ("<script>atob('eA==')</script>" + "x" * 600_000 + "<script>unescape('x')</script>", "unknown", {"obfuscation_single"}),
     ("x" * 600_000 + "<script>document.write('x')</script>", "benign", set()),
+    ('<input type="password">' + "x" * 600_000 + "<script>atob('eA==')</script>", "unknown", set()),
+    ('<form action="https://b.test/">' + "x" * 600_000 + "<script>document.write('x')</script>", "benign", {"external_form"}),
     ("x" * 600_000 + _LURE, "malicious", {"cred_and_urgency", "cred_external_form", "external_form"}),
-], ids=["près", "loin", "un de chaque", "réunis de loin", "un seul, loin", "formulaire loin"])
+], ids=["près", "loin", "un de chaque", "réunis de loin", "un seul, loin", "mot de passe et un, loin", "formulaire externe et un, loin", "formulaire loin"])
 def test_signs_of_hidden_code_weigh_where_they_were_calibrated(html, verdict, signals):
     """Une grande page honnête finit par en contenir plusieurs, loin les uns des autres :
     lue en entier, l'une des plus visitées passait pour malveillante. Au-delà du premier

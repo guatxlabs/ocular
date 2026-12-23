@@ -122,5 +122,6 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
     # Un fichier encore en lecture, ou perdu, ne dit rien de bon de la page.
     unread = unread or any(d.error for d in downloads) or bool(yara and yara.exhausted)
     # Du code qui aurait accusé, s'il n'était pas si loin : du remplissage ne le blanchit pas.
-    doubtful = compute_verdict([f for f in findings if _document(f) is None and f.rule not in _COLLECTION]) != "benign"
+    # Un formulaire externe sans rien à y saisir n'y ajoute rien : tout grand site en a un.
+    doubtful = compute_verdict([f for f in findings if _document(f) is None and f.rule != "External form action"]) != "benign"
     return "unknown" if verdict == "benign" and (unread or doubtful) else verdict
