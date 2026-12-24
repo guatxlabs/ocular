@@ -295,3 +295,29 @@ def test_code_quoted_in_a_passing_text_accuses_nobody():
     watch.texts = [PassingText(None, "eval(atob('MQ==')) puis unescape('%41') : un cours de JavaScript", "1")]
     observed = with_passing(NOTHING_OBSERVED, watch, _LAST, "1")
     assert page_verdict(_PLAIN, scan_page(_PLAIN, observed), observed) == "benign"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,headers,body,missing", [
+    (200, {}, b'<template shadowrootmode="closed">', 1),
+    (200, {}, b"<template ShadowRootMode" + b" " * 40 + b"= closed>", 1),
+    (200, {}, '<template shadowrootmode="closed">'.encode("utf-16"), 1),
+    (200, {}, b'<template shadow\x1b(Brootmode="closed">', 1),       # ISO-2022-JP
+    (300, {}, b"<template shadowrootmode=closed>", 1),
+    (302, {}, b"<template shadowrootmode=closed>", 1),               # sans adresse où aller : affichée
+    (302, {"location": "/suite"}, RuntimeError("aucun corps"), 0),
+    (200, {}, RuntimeError("page partie"), 1),
+    (200, {}, b"<template shadowrootmode='open'>", 0),
+    (200, {}, b"<p>Une page ordinaire</p>", 0),
+])
+async def test_the_html_received_tells_what_the_page_hides(status, headers, body, missing):
+    async def read():
+        if isinstance(body, Exception):
+            raise body
+        return body
+    cut = []
+    looks = passing_forms._ChromiumLooks(None, None, lambda _found, n=0, *_: cut.append(n))
+    looks._on_response(SimpleNamespace(status=status, headers=headers, body=read,
+                                       request=SimpleNamespace(resource_type="document")))
+    await looks.last_look()
+    assert sum(cut) == missing

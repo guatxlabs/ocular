@@ -27,7 +27,9 @@ _MORE = r'''
 WRITTEN = b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><script>
 const ROOT = "<div id='h'><template shadowroot" + "mode=closed><p>verify your acc" + "ount</p></template></div>";
 %s
-setTimeout(() => { e.remove(); }, 400)</script>"""
+// Une iframe part 400 ms apres son affichage, meme sur une machine chargee.
+const part = () => setTimeout(() => { e.remove(); }, 400);
+if (e.tagName === "IFRAME") e.onload = part; else part();</script>"""
 PAGES.update({
     "/calme": b"<!doctype html><title>Calme</title><p>Une page ordinaire, avec assez de mots.</p>",
     "/blanche": b"<!doctype html><title>Une page blanche, titre compris</title><div id=root></div>",
@@ -67,6 +69,15 @@ o.attachShadow({mode: 'closed', clonable: true}).innerHTML = "<p>verify your acc
 const e = o.cloneNode(true); document.body.append(e);""",
     "/ecrite-cadre": WRITTEN % b"""const e = document.createElement('iframe'); e.srcdoc = ROOT;
 document.body.append(e);""",
+    # Un encodage qui coupe les mots, une adresse `data:`, une « redirection » qui ne mène nulle part.
+    "/ecrite-japonais": b"""<meta charset="iso-2022-jp"><title>non</title><p>Une page ordinaire, avec assez de mots.</p>
+<div id="h"><template shadow\x1b(Brootmode="closed"><p>verify your account</p></template></div>
+<script>setTimeout(() => { document.getElementById("h").remove(); }, 400)</script>""",
+    "/ecrite-data": WRITTEN % b"""const e = document.createElement('iframe'); document.body.append(e);
+e.src = "data:text/html; BASE64 ," + btoa(ROOT);""",
+    "/ecrite-300": WRITTEN % b"""const e = document.createElement('iframe'); document.body.append(e);
+e.src = "/choix";""",
+    "/choix": b"<div id='h'><template shadowrootmode=closed><p>verify your account</p></template></div>",
     # Écrit en HTML, il ne passe par aucune fonction de la page.
     "/ecrite": b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><div id="h"><template shadowrootmode="closed">
 <p>verify your account</p><form action="http://ecrite.test/p"><input type="password"></form></template></div>
@@ -75,7 +86,9 @@ document.body.append(e);""",
 })
 class H2(H):
     def send_response(self, code, *a):
-        super().send_response(404 if self.path == "/perdue" else code, *a)
+        super().send_response({"/perdue": 404, "/choix": 300}.get(self.path, code), *a)
+    def send_header(self, name, value):
+        super().send_header(name, value.replace("utf-8", "iso-2022-jp") if self.path == "/ecrite-japonais" else value)
     def do_GET(self):
         print(self.path, dict(self.headers), flush=True)
         super().do_GET()
@@ -100,7 +113,9 @@ def seen(tmp_path_factory):
     names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
              "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde",
-             "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs", "ecrite", "ecrite-coupee", "ecrite-objet", "ecrite-copie", "ecrite-cadre",
+             "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs",
+             "ecrite", "ecrite-coupee", "ecrite-objet", "ecrite-copie", "ecrite-cadre",
+             "ecrite-japonais", "ecrite-data", "ecrite-300",
              "alerte-refaite", "alerte", "alerte-cadre"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
@@ -166,7 +181,8 @@ def test_a_text_that_hurries_counts_even_once_gone(seen, name):
     assert json.loads(seen[0][name])["verdict"] == "suspicious"
 
 
-@pytest.mark.parametrize("name", ["ecrite", "ecrite-coupee", "ecrite-objet", "ecrite-copie", "ecrite-cadre"])
+@pytest.mark.parametrize("name", ["ecrite", "ecrite-coupee", "ecrite-objet", "ecrite-copie", "ecrite-cadre",
+                                  "ecrite-japonais", "ecrite-data", "ecrite-300"])
 def test_a_closed_shadow_root_written_in_html_is_never_cleared(seen, name):
     assert json.loads(seen[0][name])["verdict"] == "unknown"
 

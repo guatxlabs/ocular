@@ -18,7 +18,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, NamedTuple, Optional
-from urllib.parse import unquote_to_bytes
+from urllib.parse import unquote, unquote_to_bytes
 
 from engine.browser_js import OWN_MARK, SHARE_CLOSED_ROOTS_JS, WATCH_BY_CONSOLE_JS, WATCH_PAGE_JS
 from engine.verdict import SHADOW_SOURCE
@@ -45,6 +45,9 @@ _WORLD = "ocular-forms"          # contexte isolé : son nom et son contenu sont
 _READ_ATTRIBUTES = ("type", "name", "action", "method")
 # Écrit dans le HTML de la page, un shadow root ne passe pas par `attachShadow`.
 _WRITTEN_ROOT_RE = re.compile(rb"""shadowrootmode\s*=(?!\s*["']?open\b)""", re.IGNORECASE)
+# Tout encodage que Chromium accepte écrit ce mot en ASCII, sauf à le couper : les zéros d'un UTF-16,
+# les changements d'alphabet d'un ISO-2022-JP.
+_INSIDE_WORDS_RE = re.compile(rb"\0|\x1b[($][@-Z]")
 _TYPED_VALUE_RE = re.compile(r"""(<input\b[^<>]{0,4096}?\s)value="[^"]{0,65536}["]""", re.IGNORECASE)
 
 
@@ -278,15 +281,16 @@ class _ChromiumLooks(_Looks):
             except Exception:  # noqa: BLE001 - la page est partie avec
                 self._tell([], 1)
                 return
-            # Sans les zéros d'un UTF-16, tout encodage que Chromium accepte écrit ce mot en ASCII.
-            if _WRITTEN_ROOT_RE.search(html.replace(b"\0", b"")):
+            if _WRITTEN_ROOT_RE.search(_INSIDE_WORDS_RE.sub(b"", html)):
                 self._has_a_written_root()
         reading = asyncio.ensure_future(read())
         self._readings.add(reading)
         reading.add_done_callback(self._readings.discard)
 
     def _on_response(self, response: Any) -> None:
-        if response.request.resource_type == "document" and not 300 <= response.status < 400:
+        # Sans adresse où aller, une « redirection » s'affiche comme une page.
+        followed = response.status in (301, 302, 303, 307, 308) and response.headers.get("location")
+        if response.request.resource_type == "document" and not followed:
             self._read(response.body())
 
     async def _blob(self, frame: dict) -> bytes:
@@ -328,9 +332,11 @@ class _ChromiumLooks(_Looks):
 
 
 async def _data(url: str) -> bytes:
+    """Les deux lectures possibles : Chromium accepte des en-têtes que d'autres refusent. Un base64
+    illisible lève, et compte comme non lu."""
     head, _, body = url.partition(",")
     sent = unquote_to_bytes(body)
-    return base64.b64decode(sent + b"===") if head.lower().rstrip().endswith("base64") else sent
+    return sent + b"\n" + base64.b64decode(sent + b"===") if "base64" in unquote(head).lower() else sent
 
 
 def _collects(node: dict) -> Optional[str]:
