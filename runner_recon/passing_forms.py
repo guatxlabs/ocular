@@ -439,6 +439,7 @@ class _CamoufoxLooks(_Looks):
         self._announced: set[str] = set()       # observateurs entendus directement
         self._relayed: dict[str, Optional[float]] = {}  # popup jamais annoncée -> entendue quand ; finie : `None`
         self._left: set[str] = set()            # documents de popup partis, dont le suivant n'a pas parlé
+        self._gone_at: dict[str, int] = {}      # observateur -> numéro de son dernier départ
         self._places: dict[str, set[str]] = {}  # observateur -> sa fenêtre, vue par celles qui l'ont ouverte
 
     async def open(self) -> None:
@@ -456,10 +457,13 @@ class _CamoufoxLooks(_Looks):
         page = message.page
         places = self._places.setdefault(who, set())
         places.update(filter(None, relayed))
-        if kind not in ("left", "gone"):        # la même fenêtre parle toujours, et elle seule le prouve
+        # La même fenêtre parle toujours, et elle seule le prouve. Une iframe part avec elle, et un message
+        # d'avant le départ peut n'arriver qu'après.
+        if not frame and kind not in ("left", "gone") and number > self._gone_at.get(who, 0):
             self._left = {gone for gone in self._left if gone != who and not places & self._places[gone]}
         if not relayed:
             self._announced.add(who)            # même si on l'avait déjà entendue par une autre
+            self._left.discard(who)
         elif who in self._announced:
             return
         if (who, number) in self._heard:
@@ -467,6 +471,8 @@ class _CamoufoxLooks(_Looks):
         self._heard.add((who, number))
         if relayed and not frame:
             self._relayed[who] = None if kind in ("gone", "left") else time.monotonic()
+            if kind in ("left", "gone"):
+                self._gone_at[who] = number
             if kind == "left":
                 self._left.add(who)
         # `closed` : ici, aucun shadow root n'est hors de portée.

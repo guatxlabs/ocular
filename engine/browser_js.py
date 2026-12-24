@@ -345,9 +345,11 @@ WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
     const relay = (told) => {
       if (!popup) return;
       if (channel) channel.postMessage(told);
+      let shown = null;
+      try { shown = window.top.document; } catch (e) { /* d'un autre site : message sans fenêtre */ }
       for (const host of hosts)
         try {
-          host.performance.dispatchEvent(new MouseEvent(mark, {relatedTarget: window.top.document}));
+          host.performance.dispatchEvent(new MouseEvent(mark, {relatedTarget: shown}));
           host.performance.dispatchEvent(new CustomEvent(mark, {detail: told}));
         } catch (e) { /* partie */ }
     };

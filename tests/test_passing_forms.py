@@ -379,15 +379,30 @@ async def test_a_popup_left_without_a_voice_is_missing(monkeypatch, last, silenc
     ("premier", None, 0),               # annoncée après coup : tout ce qu'elle a dit est redit
 ])
 async def test_only_the_same_window_answers_for_a_popup_document_that_left(who, place, missing):
+    assert await _missing_after_a_departure(who=who, number=3, relayed=place) == missing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told", [
+    {"who": "iframe", "number": 1, "relayed": "page:0", "frame": "about:srcdoc"},   # partie avec lui
+    {"who": "premier", "number": 1, "relayed": ""},                 # d'avant son départ, arrivé après
+    {"who": "ancien", "number": 1, "relayed": "page:0"},            # d'un document plus ancien encore
+])
+async def test_nothing_said_before_a_departure_answers_for_it(told):
+    assert await _missing_after_a_departure(**told) == 1
+
+
+async def _missing_after_a_departure(**told) -> int:
     page = _Page()
     page.main_frame, page.frames = None, []
     watch = FormWatch("camoufox", lambda: [page])
     await watch.start()
+    page.context.say(_said("left", "", who="ancien", number=2, relayed="page:0"))
     page.context.say(_said("popup", "", who="premier", relayed="page:0"))
     page.context.say(_said("left", "", who="premier", number=2, relayed="page:0"))
-    page.context.say(_said("popup", "", who=who, number=3, relayed=place), SimpleNamespace(url="https://popup.test/"))
+    page.context.say(_said("popup", "", **told), SimpleNamespace(url="https://popup.test/"))
     await watch.stop()
-    assert watch.missing == missing
+    return watch.missing
 
 
 def _node(name, *children, **more):
