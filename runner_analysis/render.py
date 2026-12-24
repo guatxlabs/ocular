@@ -24,6 +24,7 @@ from ocular_logging import get_logger
 from ocular_settings import capture_observe_seconds
 from runner_recon.capture import announces_redirect, bounded_dom, final_screenshots, leave
 from runner_recon.observe import Observed, PageObserver
+from runner_recon.passing_forms import FormWatch
 from runner_recon.report import (
     NOTHING_OBSERVED,
     Opening,
@@ -34,6 +35,7 @@ from runner_recon.report import (
     scan_page,
     with_dropped,
     with_earlier,
+    with_passing,
 )
 
 # CRITIQUE : stdout du runner = wrapper JSON pur consommé par broker/launcher.py.
@@ -68,6 +70,8 @@ class _Seen:
     observed: Observed = NOTHING_OBSERVED
     browser_error: bool = False
     incomplete: Optional[Incomplete] = None
+    watch: Optional[FormWatch] = None
+    closed_roots: bool = False
 
 
 async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen, timeout_ms: int,
@@ -106,7 +110,10 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
         if _CAN_ACT_RE.search(html) and not page.is_closed():
             low, high = capture_observe_seconds()
             room = left(_AFTER_OBSERVATION_S)
+            seen.watch = FormWatch("chromium", lambda: [page, *observer.popups])
+            await seen.watch.start()
             await observer.settle(min(low, room), min(high, room), expects_redirect=lambda: announces_redirect(page))
+            await seen.watch.stop()
             last = await read(page)
             seen.document = last if last[0] else seen.document
             with contextlib.suppress(asyncio.TimeoutError):
@@ -117,6 +124,7 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
         elif not seen.document[0]:
             seen.incomplete = "page_unreadable"
         seen.observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
+        seen.closed_roots = observer.closed_roots
         if page.is_closed():
             seen.incomplete = "browser_failed"
         with contextlib.suppress(Exception):
@@ -145,6 +153,8 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
 
     dom_html, title, final_url = seen.document
     observed = with_earlier(seen.observed, [Opening(seen.first)], seen.document)
+    if seen.watch:
+        observed = with_passing(observed, seen.watch, seen.document, closed_roots=seen.closed_roots)
     scan = same_page(submitted, scan_page(dom_html, observed))
     builder = ResultBuilder()
     for shot in seen.screenshots:

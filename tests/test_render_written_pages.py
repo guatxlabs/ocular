@@ -62,6 +62,15 @@ setTimeout(() => {{ document.body.innerHTML = '<p>Rien à voir</p>' }}, 1500)</s
     assert [f["action"] for f in result.dom.forms] == ["https://collecte.example/p"]
 
 
+@pytest.mark.parametrize("place", ["h", "h.attachShadow({mode: 'closed'})", "f.contentDocument.body"])
+def test_what_is_shown_only_for_a_while_counts(monkeypatch, place):
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "7")
+    result = _judge(f"""<iframe id=f></iframe><script>const lieu = {place};
+setTimeout(() => {{ lieu.innerHTML = {_HIDDEN} }}, 2500); setTimeout(() => {{ lieu.innerHTML = '' }}, 5000)</script>""")
+    assert result.verdict == "malicious"
+    assert [f["action"] for f in result.dom.forms] == ["https://collecte.example/p"]
+
+
 def test_a_file_made_by_the_page_is_recorded():
     result = _judge("""<script>const a = document.createElement('a'); a.download = 'facture.exe';
 a.href = URL.createObjectURL(new Blob(['MZ' + 'x'.repeat(500)])); document.body.append(a); a.click()</script>""")

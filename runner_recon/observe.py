@@ -145,6 +145,7 @@ class PageObserver:
         # simple lien vers un fichier.
         self._displayed = False
         self.dropped = 0
+        self.closed_roots = False       # vus au dernier relevé, avec `pierce`
         self.yara = YaraScan()
 
     def attach(self, page: Any, popup: bool = False) -> None:
@@ -570,7 +571,8 @@ class PageObserver:
         closed = [closed_shadows(page, SHADOW_SOURCE if page is self._page else str(page.url or "popup"))
                   for page in [self._page, *self._popups] if self._pierce and page is not None]
         *found, hidden = await asyncio.gather(*(read(*r) for r in reads), asyncio.gather(*closed))
-        for documents, cut in hidden:
+        self.closed_roots = any(some for _, _, some in hidden)
+        for documents, cut, _ in hidden:
             found += documents
             missing += cut
         for doc in found:
@@ -652,9 +654,9 @@ class PageObserver:
         return [info.model_copy() for info, _ in self._downloads]
 
 
-async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], int]:
+async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], int, bool]:
     """`(source, html)` des shadow roots FERMÉS de la page (`label`) et de ses iframes, avec
-    ceux qu'ils contiennent, et ce qui en manque. Chromium ne les livre qu'au protocole de
+    ceux qu'ils contiennent, ce qui en manque, et s'il y en a. Chromium ne les livre qu'au protocole de
     débogage. Un seul document par source : c'est ensemble qu'ils s'affichent."""
     roots: list[tuple[str, int]] = []
     texts: dict[str, list[str]] = {}
@@ -687,7 +689,7 @@ async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], 
         cut = max(0, len(roots) - _MAX_CLOSED_ROOTS)
     joined = {source: "\n".join(parts) for source, parts in texts.items()}
     cut += sum(len(html) > _MAX_DOCUMENT_CHARS for html in joined.values())
-    return [(source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut
+    return [(source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut, bool(roots)
 
 
 async def document_id(page: Any, engine: str) -> Optional[str]:

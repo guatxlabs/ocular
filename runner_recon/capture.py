@@ -51,6 +51,7 @@ from engine.wrapper import (  # noqa: E402
 )
 from ocular_settings import capture_observe_seconds, egress_socket  # noqa: E402
 from runner_recon.observe import Observed, PageObserver, document_id  # noqa: E402
+from runner_recon.passing_forms import FormWatch  # noqa: E402
 from runner_recon.report import (  # noqa: E402
     GOTO_LEFT_THE_PAGE,
     NOTHING_OBSERVED,
@@ -61,6 +62,7 @@ from runner_recon.report import (  # noqa: E402
     scan_page,
     with_dropped,
     with_earlier,
+    with_passing,
     with_missing,
 )
 from runner_recon.steps_exec import run_steps  # noqa: E402
@@ -477,6 +479,9 @@ class _Openings:
             self._leaving.add(request)
             self._departures += 1
 
+    def departures(self) -> tuple[bool, int]:
+        return bool(self._leaving), self._departures
+
     async def _pause(self, seconds: float) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._closed.wait(), seconds)
@@ -685,11 +690,13 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
     contacts = ContactedHosts()
     page = await browser.new_page(contacts)
     openings = _Openings(page, url, capture.console, engine)
+    observer = PageObserver(capture, pierce=engine == "chromium")
+    forms = FormWatch(engine, lambda: [page, *observer.popups], openings.departures)
     try:
-        observer = PageObserver(capture, pierce=engine == "chromium")
         observer.attach(page)
 
         openings.watch(_CAPTURE_BUDGET_S)
+        await forms.start()
         await _open_page(page, url, timeout_ms, capture.console, contacts)
         loaded = time.monotonic()
 
@@ -745,6 +752,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
                                   min(high, spent + left(_AFTER_OBSERVATION_S)),
                                   expects_redirect=lambda: announces_redirect(page), since=since)
 
+        await forms.stop()
         opened = await openings.documents(min(_FIRST_DOM_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         last_id = await document_id(page, engine)
         last = await bounded_dom(
@@ -757,6 +765,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
             await asyncio.wait_for(final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         observed = with_earlier(await observer.finish(min(_FINISH_TIMEOUT_S, left())), opened, shown, last_id)
+        observed = with_passing(observed, forms, shown, last_id, observer.closed_roots)
         if not opening_seen:
             observed = with_missing(observed)
         lost = await _is_lost(page, unread)
@@ -764,6 +773,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
             raise NeedsOwnBrowser(url)
     finally:
         openings.close()
+        await forms.stop()
         if shared:
             # Ferme le CONTEXTE (cookies, stockage, popups), pas seulement la page.
             with contextlib.suppress(Exception):

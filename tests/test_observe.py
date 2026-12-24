@@ -881,7 +881,8 @@ async def test_closed_shadow_roots_are_read_and_attributed():
     nested = _root(1, children=[{"shadowRoots": [_root(2, "open", children=[{"shadowRoots": [_root(6)]}])]}])
     page, session = _debugged({"documentURL": "about:blank", "children": [
         {"shadowRoots": [nested]}, {"shadowRoots": [_root(3, "user-agent"), _root(5, "open")]}, {"contentDocument": frame}]})
-    documents, missing = await closed_shadows(page, "shadow-dom")
+    documents, missing, some = await closed_shadows(page, "shadow-dom")
+    assert some
     assert {source: set(html.split()) for source, html in documents} == {
         "shadow-dom": {"<p>1</p>", "<p>2</p>", "<p>6</p>"}, "about:srcdoc": {"<p>4</p>"}}
     assert missing == 0 and sorted(session.asked) == [1, 2, 4, 6]
@@ -892,7 +893,7 @@ async def test_unread_closed_shadow_roots_are_reported(monkeypatch):
     many, session = _debugged({"children": [{"shadowRoots": [_root(n)]} for n in range(5)]})
     assert (await closed_shadows(many, "shadow-dom"))[1] == 3 and len(session.asked) == 2
     monkeypatch.setattr(observe, "_PIERCE_TIMEOUT_S", 0.05)
-    assert await closed_shadows(_debugged(None)[0], "shadow-dom") == ([], 1)
+    assert await closed_shadows(_debugged(None)[0], "shadow-dom") == ([], 1, False)
 
 
 @pytest.mark.asyncio

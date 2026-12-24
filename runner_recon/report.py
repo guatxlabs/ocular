@@ -16,9 +16,10 @@ from urllib.parse import urljoin
 
 from engine.result import DomInfo, Truncation, Verdict
 from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
-from engine.verdict import compute_capture_verdict
+from engine.verdict import SHADOW_SOURCE, compute_capture_verdict
 from engine.yara_scan import YaraScan
 from runner_recon.observe import SOURCE_CHARS, Observed
+from runner_recon.passing_forms import FormWatch
 
 # Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
 # fichier, ou la page est partie ailleurs avant d'avoir fini de charger. Rejouer
@@ -85,6 +86,25 @@ def with_earlier(observed: Observed, openings: Sequence[Opening], last: PageDocu
     return observed._replace(earlier=tuple(earlier)) if earlier else observed
 
 
+def with_passing(observed: Observed, watch: FormWatch, last: PageDocument,
+                 last_id: Optional[str] = None, closed_roots: bool = False) -> Observed:
+    """Garde les formulaires montrés un moment, dans la page ou ce qu'elle embarque, et qui n'y
+    sont plus. Celui d'une page quittée est jugé à part, sous l'adresse de celle-ci."""
+    for _ in range(watch.unseen(closed_roots)):
+        observed = with_missing(observed)
+    final = {None: [last[0].decode("utf-8", "replace")]}
+    for source, html in observed.documents:
+        final.setdefault(source, []).append(html)
+    earlier = list(observed.earlier)
+    for form in watch.shown:
+        moved = None not in (form.document, last_id) and form.document != last_id
+        source = form.address[:SOURCE_CHARS] if moved and form.source in (None, SHADOW_SOURCE) else form.source
+        still_there = not moved and any(form.html in html for html in final.get(source, ()))
+        if not still_there and (source, form.html) not in earlier:
+            earlier.append((source, form.html))
+    return observed._replace(earlier=tuple(earlier))
+
+
 def same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
     """Deux états d'UNE page : leurs indices se corroborent. Ce qui figure dans les deux
     n'est compté qu'une fois."""
@@ -149,10 +169,14 @@ def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
         else:
             others.append((moved_from, shown))
     findings, dropped, unkept = list(main.findings), main.chars_dropped, main.findings_dropped
-    for source, html in others:
+    known: set[tuple] = set()
+    for i, (source, html) in enumerate(others):
         yara.read(html.encode("utf-8", "replace"), content="document", source=source)
         scan = scan_html(html)
-        findings += [f.model_copy(update={"source": source}) for f in scan.findings]
+        # Un état antérieur du même document ne répète pas ce qu'on y a déjà trouvé.
+        findings += [f.model_copy(update={"source": source}) for f in scan.findings
+                     if i < len(observed.documents) or (source, f.rule, f.match, f.deep) not in known]
+        known |= {(source, f.rule, f.match, f.deep) for f in scan.findings}
         dropped += scan.chars_dropped
         unkept += scan.findings_dropped
     return HtmlScan(findings, dropped, yara.report(), unkept)

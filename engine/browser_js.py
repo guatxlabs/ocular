@@ -42,6 +42,93 @@ SHADOW_HTML_JS = """() => {
 }"""
 
 
+# Signale par `emit(html, dans un shadow root)` chaque formulaire ou champ, dès qu'il apparaît,
+# avec ce qui l'entoure tant que l'ensemble reste sous `around` ; `emit(null)` au-delà de `max`.
+# L'observateur vit avec le document : même effacé aussitôt, sur une machine saturée, un
+# formulaire est vu. À n'évaluer que dans un contexte isolé, où la page ne le voit pas. Rend de
+# quoi reparcourir la page : un shadow root posé sur un élément déjà là ne se signale pas.
+#
+# Un champ nommé `outerHTML` ou `localName` MASQUE cette propriété du formulaire, même en contexte
+# isolé : tout se lit donc par les prototypes.
+WATCH_FORMS_JS = """(emit, around, max) => {
+  const known = new WeakMap(), roots = new WeakSet(), attributes = ['type', 'name', 'action', 'method'];
+  const getter = (type, name) => {
+    const { get } = Object.getOwnPropertyDescriptor(type.prototype, name);
+    return (node) => get.call(node);
+  };
+  const nameOf = getter(Element, 'localName'), outer = getter(Element, 'outerHTML');
+  const inner = getter(ShadowRoot, 'innerHTML'), parentOf = getter(Node, 'parentNode');
+  const kindOf = getter(Node, 'nodeType'), connected = getter(Node, 'isConnected');
+  const call = (type, name) => (node, ...rest) => type.prototype[name].call(node, ...rest);
+  const read = call(Element, 'getAttribute'), contains = call(Node, 'contains'), rootOf = call(Node, 'getRootNode');
+  const all = { 1: call(Element, 'querySelectorAll'), 9: call(Document, 'querySelectorAll'),
+                11: call(DocumentFragment, 'querySelectorAll') };
+  let left = max, sent = 0;
+  const send = (el, inShadow, before) => {
+    // Beaucoup de formulaires : de moins en moins de contexte, plutôt que des formulaires perdus.
+    const limit = sent < 8 * around ? around : around / 16;
+    let at = el, html = outer(el), parent;
+    while ((parent = parentOf(at)) && kindOf(parent) !== 9) {
+      const wider = kindOf(parent) === 11 ? inner(parent) : outer(parent);
+      if (wider.length > limit) break;
+      at = parent; html = wider;
+    }
+    if (html === before) return [at, html];
+    sent += html.length;
+    if (html.length <= 16 * around && left-- > 0) emit(html, inShadow);
+    else if (left > -2) { left = -2; emit(null, false); }
+    return [at, html];
+  };
+  const visit = (el, kept) => {
+    const name = nameOf(el);
+    if (name !== 'form' && (name !== 'input' || (read(el, 'type') || '').toLowerCase() === 'hidden')) return;
+    const now = JSON.stringify(attributes.map((a) => read(el, a)));
+    if (known.get(el) === now) return;
+    known.set(el, now);
+    if (kept.some((k) => contains(k, el))) return;
+    const inShadow = kindOf(rootOf(el)) === 11;
+    const [at, html] = send(el, inShadow);
+    kept.push(at);
+    // Le texte qui l'accompagne arrive parfois après lui.
+    setTimeout(() => { if (connected(el)) send(el, inShadow, html); }, 700);
+  };
+  const look = (el, kept) => {
+    visit(el, kept);
+    const shadow = el.openOrClosedShadowRoot || el.shadowRoot;
+    if (shadow && kindOf(shadow) === 11) follow(shadow, kept);
+  };
+  const walk = (root, kept) => { for (const el of all[kindOf(root)](root, '*')) look(el, kept); };
+  const follow = (root, kept) => {
+    if (!roots.has(root)) {
+      roots.add(root);
+      new MutationObserver((changes) => {
+        const seen = [];
+        for (const change of changes) {
+          if (change.type === 'attributes') visit(change.target, seen);
+          for (const el of change.addedNodes) if (kindOf(el) === 1) { look(el, seen); walk(el, seen); }
+        }
+      }).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: attributes});
+    }
+    walk(root, kept);
+  };
+  follow(document, []);
+  return () => follow(document, []);
+}"""
+
+# Camoufox : pas de canal pour signaler, on relève ce qui s'est accumulé. Rend
+# `[[[html, dans un shadow root], …], identité du document]`.
+TAKE_FORMS_JS = """([around, max]) => {
+  // `hasOwn` : un élément de la page nommé ainsi répondrait à la place.
+  if (!Object.hasOwn(globalThis, '__shownForms')) {
+    Object.defineProperty(globalThis, '__shownForms', {value: {found: []}});
+  }
+  const own = globalThis.__shownForms;
+  if (own.again) own.again();
+  else own.again = (%s)((html, inShadow) => own.found.push([html, inShadow]), around, max);
+  return [own.found.splice(0), String(performance.timeOrigin)];
+}""" % WATCH_FORMS_JS
+
+
 def shadow_html(answer: Any) -> tuple[str, bool]:
     """Réponse de `SHADOW_HTML_JS` : `(html, une partie manque)`. Elle vient de la page."""
     if isinstance(answer, (list, tuple)) and len(answer) == 2 and isinstance(answer[0], str):
