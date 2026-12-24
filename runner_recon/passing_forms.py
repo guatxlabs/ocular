@@ -41,6 +41,8 @@ _MAX_RETRIES = 3
 _MAX_FAILURES = 3
 # Un document lu plus tard après son affichage a déjà pu perdre ce qu'il montrait.
 _AT_ONCE_S = 0.25
+# Une popup jamais annoncée parle chaque seconde : au-delà, plus personne ne l'écoute.
+_SILENCE_S = 3.0
 _CLOCKS_S = 0.2                  # Firefox arrondit l'heure de naissance d'un document
 _BINDING = "ocularForm"
 _WORLD = "ocular-forms"          # contexte isolé : son nom et son contenu sont hors de portée de la page
@@ -433,10 +435,10 @@ class _CamoufoxLooks(_Looks):
         self._page, self._label, self._tell = page, label, tell
         self._silent: dict[Any, float] = {}     # iframe qui n'a pas répondu -> depuis quand
         self._failing: dict[Any, int] = {}      # iframe -> erreurs de suite
-        self._heard: set[str] = set()           # numéros des messages, qui peuvent arriver deux fois
-        self._announced: set[str] = set()       # documents entendus directement
-        self._relayed: dict[str, str] = {}      # popup jamais annoncée -> document qui la répète
-        self._displayed_document = ""
+        self._heard: set[tuple[str, int]] = set()   # messages, qui peuvent arriver deux fois
+        self._announced: set[str] = set()       # observateurs entendus directement
+        self._relayed: dict[str, Optional[float]] = {}  # popup jamais annoncée -> entendue quand ; finie : `None`
+        self._left: list[str] = []              # documents de popup partis, dont le suivant n'a pas encore parlé
 
     async def open(self) -> None:
         if self._label is not None:
@@ -449,21 +451,30 @@ class _CamoufoxLooks(_Looks):
         said = str(message.text)
         if not said.startswith(OWN_MARK):
             return                              # la page, qui ne connaît pas cette marque
-        kind, value, in_shadow, frame, document, address, number, *through = json.loads(said[len(OWN_MARK):])
-        if through:
-            if document in self._announced:
-                return
-            self._relayed[document] = through[0] or self._relayed.get(document, "")
-        else:
-            self._announced.add(document)
-        # `closed` : ici, aucun shadow root n'est hors de portée.
-        if number in self._heard or kind in ("closed", "filled", "popup"):
-            return
-        self._heard.add(number)
-        kind = "text" if kind == "shown" else kind
+        kind, value, in_shadow, frame, document, address, who, number, *relayed = json.loads(said[len(OWN_MARK):])
         page = message.page
+        if not frame and who not in self._announced and who not in self._relayed \
+                and (relayed or page not in (None, self._page)):
+            del self._left[:1]
+        if not relayed:
+            self._announced.add(who)            # même si on l'avait déjà entendue par une autre
+        elif who in self._announced:
+            return
+        if (who, number) in self._heard:
+            return
+        self._heard.add((who, number))
+        if who in self._left:
+            self._left.remove(who)              # même fenêtre, autre document : il parle toujours
+        if relayed and not frame:
+            self._relayed[who] = None if kind in ("gone", "left") else time.monotonic()
+            if kind == "left":
+                self._left.append(who)
+        # `closed` : ici, aucun shadow root n'est hors de portée.
+        if kind in ("closed", "filled", "popup", "gone", "left"):
+            return
+        kind = "text" if kind == "shown" else kind
         label = None if page in (None, self._page) else str(page.url or "popup")[:SOURCE_CHARS]
-        if through:
+        if relayed:
             label = str(address or "popup")[:SOURCE_CHARS]
         source = frame[:SOURCE_CHARS] or label or (SHADOW_SOURCE if in_shadow else None)
         self._tell(*_told(kind, PassingForm(source, value, None if frame else document, address)), float(document) / 1000)
@@ -492,8 +503,6 @@ class _CamoufoxLooks(_Looks):
                     self._silent.setdefault(frame, asked)
                 continue
             self._failing.pop(frame, None)
-            if frame is main:
-                self._displayed_document = str(answer)
             since = self._silent.pop(frame, None)
             # Un document né depuis : celui qui se taisait a pu montrer ce que personne n'a vu.
             cut += since is not None and float(answer) / 1000 > since + _CLOCKS_S
@@ -504,9 +513,9 @@ class _CamoufoxLooks(_Looks):
         if any(not frame.is_detached() for frame in self._failing if frame not in self._silent):
             more, cut_again = await self.look()         # elle changeait peut-être de document
             found, cut = found + more, cut + cut_again
-        # Une popup jamais annoncée a survécu à la page qui la répétait.
-        cut += any(document not in self._announced and through not in ("", self._displayed_document)
-                   for document, through in self._relayed.items())
+        cut += bool(self._left) or any(
+            who not in self._announced and heard is not None and time.monotonic() - heard > _SILENCE_S
+            for who, heard in self._relayed.items())
         return found, cut + len(self._silent.keys() | {f for f in self._failing if not f.is_detached()})
 
 

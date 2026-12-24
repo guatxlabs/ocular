@@ -310,24 +310,38 @@ SHARE_CLOSED_ROOTS_JS = """((mark) => {
 # messages-là. Rend l'identité du document.
 #
 # Une popup ouverte sur une adresse `javascript:` n'est annoncée à personne, et sa console se perd.
-# Toute popup parle donc aussi par un canal au nom secret, que les pages de même origine répètent :
-# le numéro du message dit s'il a déjà été entendu. Par là seulement, `shown` rend le texte affiché.
-# Ce canal n'atteint pas une iframe d'un autre site : la popup la lit elle-même, ou dit qu'elle ne
-# le peut pas (`unread`).
+# Toute popup parle donc aussi aux fenêtres qui l'ont ouverte, par un événement au nom secret, et à
+# celles de son origine, par un canal du même nom (il manque entre deux sites, que Firefox cloisonne).
+# Elles répètent, et le numéro du message dit s'il a déjà été entendu. Par là seulement, `shown` rend
+# le texte affiché, `popup` dit chaque seconde que quelqu'un écoute encore, `gone` qu'elle est
+# fermée, et `left` qu'un autre document y prend la suite. Une iframe d'un autre site n'y a pas accès : la popup la lit, ou dit `unread`.
 WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
   // `hasOwn` : un élément de la page nommé ainsi répondrait à la place.
   if (!Object.hasOwn(globalThis, '__ocular')) {
     const say = console.debug.bind(console), top = window === window.top, born = String(performance.timeOrigin);
     const popup = !!window.top.opener || (top && ['', 'about:blank'].includes(location.href));
-    const own = String(Math.random());
+    const own = String(Math.random()), hosts = new Set();
+    // Retenues dès maintenant : la page peut couper le lien ensuite.
+    for (let at = window.top.opener; at && hosts.size < 20 && !hosts.has(at);)
+      try { hosts.add(at); at = at.parent !== at ? at.parent : at.opener; } catch (e) { break; }
+    const repeat = (told) => say(mark + JSON.stringify([...JSON.parse(told), true]));
     let channel = null, count = 0;
     try {
       channel = new BroadcastChannel(mark);
-      channel.onmessage = ({ data }) => say(mark + JSON.stringify([...JSON.parse(data), top ? born : '']));
-    } catch (e) { /* origine sans stockage : aucune popup ne la partage */ }
+      channel.onmessage = (event) => repeat(event.data);
+    } catch (e) { /* origine sans stockage */ }
+    performance.addEventListener(mark, (event) => {
+      event.stopImmediatePropagation();
+      repeat(event.detail);
+    });
     const message = (kind, value, inShadow, frame = top ? '' : location.href || 'iframe') => JSON.stringify(
-      [kind, value, inShadow, frame, born, location.href, own + ++count]);
-    const relay = (told) => { if (popup && channel) channel.postMessage(told); };
+      [kind, value, inShadow, frame, born, location.href, own, ++count]);
+    const relay = (told) => {
+      if (!popup) return;
+      if (channel) channel.postMessage(told);
+      for (const host of hosts)
+        try { host.performance.dispatchEvent(new CustomEvent(mark, {detail: told})); } catch (e) { /* partie */ }
+    };
     const emit = (kind, value, inShadow) => {
       const told = message(kind, value, inShadow);
       say(mark + told);
@@ -335,28 +349,43 @@ WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
     };
     if (popup && top) {
       emit('popup', '', false);
+      window.addEventListener('pagehide', () => relay(message(window.closed ? 'gone' : 'left', '', false)), true);
+      // Un élément de la page nommé `body` ou `querySelector` masquerait ceux du document.
+      const read = (type, name) => {
+        const { get } = Object.getOwnPropertyDescriptor(type.prototype, name);
+        return (node) => get.call(node);
+      };
+      const bodyOf = read(Document, 'body'), rootOf = read(Document, 'documentElement'), urlOf = read(Document, 'URL');
+      const all = (doc, wanted) => Document.prototype.querySelectorAll.call(doc, wanted);
+      const outer = read(Element, 'outerHTML'), textOf = read(HTMLElement, 'innerText');
       const told = new Set();
-      let room = 8 * around;
+      let room = 8 * around, ticks = 0;
       const once = (kind, value, frame) => {
         if (room <= 0 || told.has(kind + value)) return;
         told.add(kind + value);
         room -= value.length;
-        if (room > 0) relay(message(kind, value, false, frame));
-        else relay(message('unread', '', false));
+        if (room <= 0) relay(message('unread', '', false));
+        // Des morceaux qui se recouvrent : aucune phrase n'est coupée en deux.
+        else if (kind !== 'shown') relay(message(kind, value, false, frame));
+        else for (let at = 0; at === 0 || at + 200 < value.length; at += around - 200)
+          relay(message(kind, value.slice(at, at + around), false, frame));
       };
       const tell = (doc, frame, foreign) => {
-        const text = String(doc.body?.innerText ?? '').trim();
-        if (text) once('shown', text.slice(0, around), frame);
-        if (foreign && doc.querySelector('form, input')) once('form', doc.documentElement.outerHTML, frame);
-        for (const el of doc.querySelectorAll('iframe, frame, object, embed')) {
+        const text = bodyOf(doc) ? String(textOf(bodyOf(doc))).trim() : '';
+        if (text) once('shown', text, frame);
+        if (foreign && all(doc, 'form, input').length) once('form', outer(rootOf(doc)), frame);
+        for (const el of all(doc, 'iframe, frame, object, embed')) {
           const inside = el.contentDocument;
           if (!inside) { once('unread', '', frame); continue; }
           // Une iframe de même origine a son observateur, qui parle ici aussi.
-          const other = foreign || !(inside.URL.startsWith('about:') || new URL(inside.URL).origin === self.origin);
-          if (other) tell(inside, inside.URL, true);
+          const url = urlOf(inside);
+          if (foreign || !(url.startsWith('about:') || new URL(url).origin === self.origin)) tell(inside, url, true);
         }
       };
-      setInterval(() => tell(document, '', false), 200);
+      setInterval(() => {
+        if (++ticks %% 5 === 0) relay(message('popup', '', false));
+        try { tell(document, '', false); } catch (e) { once('unread', '', ''); }
+      }, 200);
     }
     Object.defineProperty(globalThis, '__ocular', {value: {again: (%s)(emit, around, max, mark)}});
   } else globalThis.__ocular.again();

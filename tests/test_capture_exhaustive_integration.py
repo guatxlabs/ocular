@@ -63,6 +63,17 @@ setTimeout(() => { p.opener = null; p.document.write(W); p.document.close(); }, 
     "/js-popup-dessous": POPUP % b"""window.open("javascript:'<p>patientez</p><script>const W = opener.W; setTimeout(() => { document.body.innerHTML = W; }, 3000)</scr" + "ipt>'");
 setTimeout(() => { location.href = "http://ailleurs.test:9000/calme"; }, 1500)""",
     "/js-popup-texte": POPUP % b"""window.W = "<p>Votre compte est suspen" + "du</p>"; window.open("javascript:opener.W")""",
+    # Le texte qui presse, tout au bout d'une longue popup.
+    "/js-popup-longue": POPUP % b"""window.W = "<form action=/x><input type='pass" + "word'></form><p>" + "mot ".repeat(20000)
+  + "</p><p>Votre compte est suspen" + "du</p>"; window.open("javascript:opener.W")""",
+    # Ouverte par l'iframe d'un autre site, qui s'en va ; puis coupee de tout avant d'etre remplie.
+    "/js-popup-tiers": b"""<!doctype html><title>Tiers</title><p>Une page ordinaire, avec assez de mots.</p>
+<iframe id="f" src="http://ailleurs.test:9000/ouvre"></iframe><script>setTimeout(() => { document.getElementById("f").remove(); }, 2000)</script>""",
+    "/ouvre": POPUP % b"""window.open("javascript:'<p>patientez</p><script>const W = opener.W; setTimeout(() => { document.body.innerHTML = W; }, 2500)</scr" + "ipt>'")""",
+    "/js-popup-coupee": b"""<!doctype html><title>Tiers</title><p>Une page ordinaire, avec assez de mots.</p>
+<iframe src="http://ailleurs.test:9000/ouvre-coupee"></iframe>""",
+    "/ouvre-coupee": POPUP % b"""const p = window.open("javascript:'<p>patientez</p>'");
+setTimeout(() => { p.W = W; p.opener = null; p.location.href = "javascript:W"; }, 1200)""",
     "/js-popup-vide": POPUP % b"window.open('javascript:void(0)')",
     "/hop": b"""<!doctype html><title>Leurre</title><script src="/ext.js"></script>
 <iframe src="/cadre"></iframe><div id="h"></div><script>
@@ -177,7 +188,7 @@ _PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-
           "/passe-page", "/passe-ombre", "/passe-cadre", "/passe-depart", "/passe-ailleurs",
           "/bref-vide", "/bref-cadre", "/bref-cadre-ombre", "/alerte", "/alerte-cadre",
           "/js-popup", "/js-popup-cadre", "/js-popup-ecrite", "/js-popup-ailleurs", "/js-popup-dessous",
-          "/js-popup-texte", "/js-popup-vide")
+          "/js-popup-texte", "/js-popup-vide", "/js-popup-longue", "/js-popup-tiers", "/js-popup-coupee")
 
 
 @pytest.fixture(scope="module")
@@ -309,6 +320,8 @@ def test_quiet_page_stays_benign(captures):
     ("/js-popup", "http://js.test/p", "about:blank"),
     ("/js-popup-cadre", "http://js.test/p", "about:srcdoc"),
     ("/js-popup-ailleurs", "http://cadre.test/p", "/cadre"),
+    ("/js-popup-dessous", "http://js.test/p", "about:blank"),
+    ("/js-popup-tiers", "http://js.test/p", "about:blank"),
     ("/js-popup-ecrite", "http://js.test/p", "/js-popup-ecrite|about:blank"),
 ])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(captures, path, action, source):
@@ -323,13 +336,14 @@ def test_a_new_address_is_not_a_new_document(captures):
     assert captures["/adresse"]["verdict"] == "malicious"
 
 
-def test_a_popup_that_outlives_its_page_is_not_cleared(captures):
-    """Le navigateur ne l'a jamais annoncée, et la page qui répétait ses messages est partie."""
-    assert captures["/js-popup-dessous"]["verdict"] == "unknown"
+def test_a_popup_nobody_hears_any_more_is_not_cleared(captures):
+    """Le navigateur ne l'a jamais annoncée, et rien ne la relie plus aux autres fenêtres."""
+    assert captures["/js-popup-coupee"]["verdict"] == "unknown"
 
 
 def test_a_popup_never_announced_still_tells_its_text(captures):
     assert "Account suspended text" in {f["rule"] for f in captures["/js-popup-texte"]["static_findings"]}
+    assert captures["/js-popup-longue"]["verdict"] == "suspicious"
     assert captures["/js-popup-vide"]["verdict"] == "benign"
 
 
