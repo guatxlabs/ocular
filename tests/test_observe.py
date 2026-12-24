@@ -918,3 +918,21 @@ async def test_a_page_cannot_put_off_its_reading_by_changing_address(monkeypatch
     openings.close()
     assert read[0].document[0] == b"<p>x</p>" and read[0].passing
     assert any(not o.document[0] for o in read) == missing and len(read) <= cap._MAX_OPENINGS + 1
+
+
+@pytest.mark.asyncio
+async def test_opening_documents_share_a_budget(monkeypatch):
+    """Des documents énormes à la suite retarderaient l'analyse au-delà de l'échéance."""
+    monkeypatch.setattr(cap, "_MAX_OPENINGS_BYTES", 25)
+    page = _Page()
+
+    async def content():
+        return "x" * 10
+
+    async def title():
+        return ""
+    page.content, page.title = content, title
+    openings = cap._Openings(page, "https://x.test/", [], "camoufox")
+    for _ in range(4):
+        await openings.read(1)
+    assert [len(o.document[0]) for o in await openings.documents(1)] == [10, 10, 0, 0]

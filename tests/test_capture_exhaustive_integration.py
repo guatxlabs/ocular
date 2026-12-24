@@ -64,6 +64,10 @@ setTimeout(() => { location.href = "/arrivee"; }, 5000)</script>""",
     "/attente": b"<!doctype html><title>Attente</title><p>verify your account</p>" + FORM % b"attente" + b"""<script>
 location.href = "/lente";</script>""",
     "/lente": b"<!doctype html><title>Lente</title><p>Une page ordinaire, avec assez de mots.</p>",
+    # Part vers une réponse vide : la page reste, et efface son formulaire juste avant.
+    "/impasse": b"<!doctype html><title>Impasse</title><p>verify your account</p>" + FORM % b"impasse" + b"""<script>
+location.href = "/vide"; setTimeout(() => { document.documentElement.innerHTML =
+  "<body><p>Une page ordinaire, avec assez de mots.</p>"; }, 5000);</script>""",
     # Un script lent à venir retient la fin du chargement, puis efface tout.
     "/retenue": b"<!doctype html><title>Retenue</title><p>verify your account</p>" + FORM % b"retenue"
         + b"<script src=/lent.js></script>",
@@ -93,6 +97,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         if path in ("/lente", "/lent.js"):
             time.sleep(8)
+        if path == "/vide":
+            time.sleep(6)
+            self.send_response(204)
+            self.end_headers()
+            return
         self.send_response(200)
         if path.startswith("/dl/"):
             self.send_header("Content-Type", "application/octet-stream")
@@ -111,7 +120,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("0.0.0.0", 9000), H).serve_forever()
 '''
 
-_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige", "/attente", "/retenue")
+_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige", "/attente", "/retenue", "/impasse")
 
 
 @pytest.fixture(scope="module")
@@ -231,12 +240,14 @@ def test_quiet_page_stays_benign(captures):
     ("/etape", "http://etape.test/p", "/etape"),
     ("/attente", "http://attente.test/p", "/attente"),
     ("/retenue", "http://retenue.test/p", "/retenue"),
+    ("/impasse", "http://impasse.test/p", "initial|/impasse"),     # selon la lecture arrivée la première
     ("/ombre", "http://ferme.test/p", "shadow-dom"),
 ])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(captures, path, action, source):
     r = captures[path]
     assert r["verdict"] == "malicious"
-    assert {f["action"]: f["source"].split(":9000")[-1] for f in r["dom"]["forms"]} == {action: source}
+    (form,) = r["dom"]["forms"]
+    assert form["action"] == action and form["source"].split(":9000")[-1] in source.split("|")
 
 
 def test_a_new_address_is_not_a_new_document(captures):

@@ -47,6 +47,7 @@ from engine.wrapper import (  # noqa: E402
     ResultBuilder,
     emit_job,
     emit_wrapper,
+    is_main_frame_navigation,
 )
 from ocular_settings import capture_observe_seconds, egress_socket  # noqa: E402
 from runner_recon.observe import Observed, PageObserver, document_id  # noqa: E402
@@ -79,6 +80,7 @@ _FIRST_DOM_TIMEOUT_S = 5.0
 _REREAD_S = 0.3
 _DISPLAYED_S = 1.0               # moins longtemps, un visiteur n'a rien le temps de saisir
 _MAX_OPENINGS = 8                # au-delà, la suite est dite non lue
+_MAX_OPENINGS_BYTES = 12 * 1024 * 1024       # tous ensemble : leur analyse suit l'échéance (~0,25 s par Mio)
 _TURNSTILE_TIMEOUT_S = 40.0      # résolution normale : moins de 20 s
 _ANSWER_TIMEOUT_S = 2.0
 
@@ -457,11 +459,22 @@ class _Openings:
         self._tasks: list[asyncio.Task] = []
         self._moved, self._closed = asyncio.Event(), asyncio.Event()
         self._watching: Optional[asyncio.Task] = None
+        self._kept = 0
+        self._leaving: set[Any] = set()     # départs demandés, sans réponse
+        self._departures = 0
         page.on("framenavigated", self._on_navigated)
+        page.on("request", self._on_request)
+        page.on("response", lambda response: self._leaving.discard(response.request))
+        page.on("requestfailed", lambda request: self._leaving.discard(request))
 
     def _on_navigated(self, frame: Any) -> None:
         if frame == getattr(self._page, "main_frame", None):
             self._moved.set()
+
+    def _on_request(self, request: Any) -> None:
+        if is_main_frame_navigation(self._page, request):
+            self._leaving.add(request)
+            self._departures += 1
 
     async def _pause(self, seconds: float) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
@@ -483,15 +496,22 @@ class _Openings:
         deux pages, elle les confond au lieu de les séparer à tort."""
         until = time.monotonic() + timeout
         while True:
-            asked = time.monotonic()
+            asked, held, departures = time.monotonic(), bool(self._leaving), self._departures
             opening.document = await bounded_dom(self._page, self._url, self._console, max(0.1, until - asked))
+            waited = time.monotonic() - asked > _DISPLAYED_S
             if opening.document[0]:
+                if waited and (held or departures != self._departures):
+                    self._missed()          # départ sans suite (204) : la page a pu tout effacer avant
+                self._kept += len(opening.document[0])
+                if self._kept > _MAX_OPENINGS_BYTES:
+                    opening.document = (b"", *opening.document[1:])
+                    return
                 if not opening.passing:
                     opening.id = await document_id(self._page, self._engine)
                 return
             if self._page.is_closed() or time.monotonic() + _REREAD_S >= until:
                 return
-            if time.monotonic() - asked > _DISPLAYED_S:
+            if waited:
                 self._missed()
             await self._pause(_REREAD_S)
 
@@ -908,8 +928,7 @@ async def capture_scripted(
         # (`goto`, clic sur un lien) sont voulues par l'analyste, pas des
         # redirections de la cible.
         redirect_chain = capture.redirect_chain()
-        if turnstile_solved:
-            await openings.read(_FIRST_DOM_TIMEOUT_S)
+        await openings.read(_FIRST_DOM_TIMEOUT_S)
         openings.stop_watching()        # les pages suivantes sont celles que l'analyste demande
         journal = await run_steps(
             page, validated_steps, screenshot_cb=screenshot_cb, deadline=deadline,

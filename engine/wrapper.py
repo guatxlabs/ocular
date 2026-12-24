@@ -657,7 +657,7 @@ class NetworkCapture:
             if entry["resource_type"] == "websocket" and _bare(entry["url"]) in self._announced_sockets:
                 self._announced_sockets.discard(_bare(entry["url"]))    # déjà listé par `websocket`
                 return
-            if main and _is_main_frame_navigation(page, req):
+            if main and is_main_frame_navigation(page, req):
                 if getattr(req, "redirected_from", None) is None:
                     self._nav_rank += 1
                 self._record_navigation(entry["url"])
@@ -774,7 +774,7 @@ def _body_sent(req: Any) -> Optional[str]:
             return None
 
 
-def _is_main_frame_navigation(page: Any, req: Any) -> bool:
+def is_main_frame_navigation(page: Any, req: Any) -> bool:
     """Vrai si `req` navigue le cadre PRINCIPAL (les iframes ne font pas partie
     de la chaîne de redirection). Ne lève jamais : un listener qui lève casse
     la collecte réseau entière (cadre détaché, page fermée en cours de route)."""
