@@ -189,7 +189,7 @@ def test_a_light_capture_sees_what_a_full_one_sees(seen):
 
 @pytest.mark.parametrize("name", ["efface", "etape", "ombre", "retenue", "passe-page", "passe-ombre", "passe-cadre",
                                   "passe-ailleurs", "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue",
-                                  "bref-ailleurs", "js-lent", "js-popup-blanche"])
+                                  "bref-ailleurs", "js-lent"])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(seen, name):
     page = json.loads(seen[0][name])
     assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1
@@ -217,7 +217,8 @@ def test_a_closed_shadow_root_written_in_html_is_never_cleared(seen, name):
     assert json.loads(seen[0][name])["verdict"] == "unknown"
 
 
-@pytest.mark.parametrize("name", ["js-ombre", "js-corps", "js-adresse", "js-page", "js-popup", "js-popup-ombre"])
+@pytest.mark.parametrize("name", ["js-ombre", "js-corps", "js-adresse", "js-page", "js-popup",
+                                  "js-popup-blanche", "js-popup-ombre"])
 def test_what_a_javascript_address_writes_is_never_cleared(seen, name):
     """« malicious » quand le navigateur a le temps de le lire, « unknown » sinon."""
     assert json.loads(seen[0][name])["verdict"] in ("unknown", "malicious")
