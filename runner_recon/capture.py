@@ -78,6 +78,7 @@ _SCREENSHOT_TIMEOUT_S = 5.0
 _FIRST_SCREENSHOT_TIMEOUT_S = 30.0
 _FIRST_DOM_TIMEOUT_S = 5.0
 _REREAD_S = 0.3
+_MAX_REREADS = 6                 # une page qui refuse toujours, aussitôt, ne répondra plus
 _DISPLAYED_S = 1.0               # moins longtemps, un visiteur n'a rien le temps de saisir
 _MAX_OPENINGS = 8                # au-delà, la suite est dite non lue
 _MAX_OPENINGS_BYTES = 12 * 1024 * 1024       # tous ensemble : leur analyse suit l'échéance (~0,25 s par Mio)
@@ -495,7 +496,7 @@ class _Openings:
         L'identité se prend APRÈS la lecture (et AVANT la dernière de la capture) : prise entre
         deux pages, elle les confond au lieu de les séparer à tort."""
         until = time.monotonic() + timeout
-        while True:
+        for _ in range(_MAX_REREADS):
             asked, held, departures = time.monotonic(), bool(self._leaving), self._departures
             opening.document = await bounded_dom(self._page, self._url, self._console, max(0.1, until - asked))
             waited = time.monotonic() - asked > _DISPLAYED_S
@@ -509,7 +510,7 @@ class _Openings:
                 if not opening.passing:
                     opening.id = await document_id(self._page, self._engine)
                 return
-            if self._page.is_closed() or time.monotonic() + _REREAD_S >= until:
+            if self._closed.is_set() or self._page.is_closed() or time.monotonic() + _REREAD_S >= until:
                 return
             if waited:
                 self._missed()

@@ -936,3 +936,28 @@ async def test_opening_documents_share_a_budget(monkeypatch):
     for _ in range(4):
         await openings.read(1)
     assert [len(o.document[0]) for o in await openings.documents(1)] == [10, 10, 0, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_dead_page_does_not_keep_the_loop_busy():
+    """Relire sans fin une page qui refuse aussitôt figerait les autres captures du lot."""
+    import time
+    page = _Page()
+    reads = 0
+
+    async def content():
+        nonlocal reads
+        reads += 1
+        raise RuntimeError("Connection closed while reading from the driver")
+    page.content = content
+    openings = cap._Openings(page, "https://x.test/", [], "camoufox")
+    openings.read(30)
+    await asyncio.sleep(0.05)
+    openings.close()
+    t0 = time.monotonic()
+    await asyncio.sleep(0.05)
+    assert time.monotonic() - t0 < 1 and reads < 5
+
+    openings = cap._Openings(page, "https://x.test/", [], "camoufox")
+    await asyncio.wait_for(openings.read(30), 5)            # renonce de lui-même
+    assert [o.document[0] for o in await openings.documents(1)] == [b""]
