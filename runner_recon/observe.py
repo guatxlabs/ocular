@@ -563,7 +563,8 @@ class PageObserver:
             return (source[:_SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) if html and html.strip() else None
 
         kept, total = [], 0
-        closed = [closed_shadows(page) for page in [self._page, *self._popups] if self._pierce and page is not None]
+        closed = [closed_shadows(page, SHADOW_SOURCE if page is self._page else str(page.url or "popup"))
+                  for page in [self._page, *self._popups] if self._pierce and page is not None]
         *found, hidden = await asyncio.gather(*(read(*r) for r in reads), asyncio.gather(*closed))
         for documents, cut in hidden:
             found += documents
@@ -647,26 +648,31 @@ class PageObserver:
         return [info.model_copy() for info, _ in self._downloads]
 
 
-async def closed_shadows(page: Any) -> tuple[list[tuple[str, str]], int]:
-    """`(source, html)` des shadow roots FERMÉS de la page et de ses iframes, et ce qui en
-    manque. Chromium ne les livre qu'au protocole de débogage. Un seul document par source :
-    c'est ensemble qu'ils s'affichent."""
+async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], int]:
+    """`(source, html)` des shadow roots FERMÉS de la page (`label`) et de ses iframes, avec
+    ceux qu'ils contiennent, et ce qui en manque. Chromium ne les livre qu'au protocole de
+    débogage. Un seul document par source : c'est ensemble qu'ils s'affichent."""
     roots: list[tuple[str, int]] = []
     texts: dict[str, list[str]] = {}
     try:
         async with asyncio.timeout(_PIERCE_TIMEOUT_S):
             session = await page.context.new_cdp_session(page)
             tree = await session.send("DOM.getDocument", {"depth": -1, "pierce": True})
-            todo = [(tree["root"], SHADOW_SOURCE)]
+            todo = [(tree["root"], label, False)]
             while todo:
-                node, source = todo.pop()
+                node, source, inside = todo.pop()
                 for root in node.get("shadowRoots", ()):
-                    if root.get("shadowRootType") == "closed":
+                    kind = root.get("shadowRootType")
+                    # Ouvert dans un fermé : tout aussi hors de portée des scripts.
+                    hidden = kind == "closed" or (inside and kind == "open")
+                    if hidden:
                         roots.append((source, root["nodeId"]))
-                    todo.append((root, source))
-                todo += [(child, source) for child in node.get("children", ())]
+                    todo.append((root, source, hidden))
+                todo += [(child, source, inside) for child in node.get("children", ())]
                 if frame := node.get("contentDocument"):
-                    todo.append((frame, str(frame.get("documentURL") or "iframe")))
+                    # `frame.content()` ne lit pas ce que l'iframe porte dans SES shadow roots
+                    # fermés ; ses roots ouverts, si, où qu'elle soit posée.
+                    todo.append((frame, str(frame.get("documentURL") or "iframe"), False))
             for source, node_id in roots[:_MAX_CLOSED_ROOTS]:
                 answer = await session.send("DOM.getOuterHTML", {"nodeId": node_id})
                 texts.setdefault(source, []).append(answer["outerHTML"])

@@ -188,7 +188,7 @@ export function exfilFormRow(el, form) {
     // Formulaire hors du document principal (iframe, popup, shadow DOM) : il est
     // invisible dans le DOM téléchargeable, l'analyste doit savoir où le chercher.
     form && form.source ? el('span.exfil-tag', { title: String(form.source) },
-      form.source === 'shadow-dom' ? 'shadow DOM' : 'autre document') : null,
+      { 'shadow-dom': 'shadow DOM', initial: 'effacé ensuite' }[form.source] || 'autre document') : null,
   ]);
 }
 

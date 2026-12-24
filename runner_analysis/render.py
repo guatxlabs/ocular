@@ -34,7 +34,7 @@ log = get_logger("runner")
 
 # Durée totale visée, sous l'échéance du broker (`sandbox/containers.py:TIMEOUTS`, 60 s).
 # Une page figée se fait lire moins longtemps ; elle ne fait pas perdre le résultat.
-_BUDGET_S = 38.0
+_BUDGET_S = 34.0
 _AFTER_OBSERVATION_S = 18.0
 _FINISH_TIMEOUT_S = 8.0
 _SCREENSHOT_TIMEOUT_S = 5.0
@@ -52,6 +52,7 @@ _NO_DOCUMENT: _Document = (b"", "", "about:blank")
 @dataclass
 class _Seen:
     """Rempli au fil de l'eau : une panne garde ce qui a déjà été vu."""
+    first: _Document = _NO_DOCUMENT          # à l'affichage : ce que la page peut effacer ensuite
     document: _Document = _NO_DOCUMENT
     screenshots: list[tuple[int, str, bytes]] = field(default_factory=list)
     observed: Observed = NOTHING_OBSERVED
@@ -88,7 +89,7 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
         except Exception as exc:  # noqa: BLE001 - rendu partiel : on capture ce qu'on peut
             capture.console.append({"level": "error", "text": f"render timeout/error: {type(exc).__name__}",
                                     "location": "ocular-runner"})
-        seen.document = await read(page)
+        seen.first = seen.document = await read(page)
         with contextlib.suppress(Exception):
             png = await page.screenshot(full_page=True, timeout=1000 * min(_SCREENSHOT_TIMEOUT_S, left()))
             seen.screenshots.append((0, "initial", png))
@@ -112,15 +113,15 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
             await asyncio.wait_for(browser.close(), _ANSWER_TIMEOUT_S)
 
 
-def _same_page(submitted: HtmlScan, displayed: HtmlScan) -> HtmlScan:
-    """Le texte soumis et ce qu'il est devenu sont UNE page : leurs indices se corroborent.
+def _same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
+    """Le texte soumis et ce qu'il devient sont UNE page : leurs indices se corroborent.
     Ce qui figure dans les deux n'est compté qu'une fois."""
-    known = {(f.rule, f.match, f.deep) for f in submitted.findings}
-    added = [f for f in displayed.findings if f.source or (f.rule, f.match, f.deep) not in known]
-    return displayed._replace(
-        findings=[*submitted.findings, *added],
-        chars_dropped=max(submitted.chars_dropped, displayed.chars_dropped),
-        findings_dropped=max(submitted.findings_dropped, displayed.findings_dropped))
+    known = {(f.rule, f.match, f.deep) for f in earlier.findings if not f.source}
+    added = [f for f in later.findings if f.source or (f.rule, f.match, f.deep) not in known]
+    return later._replace(
+        findings=[*earlier.findings, *added],
+        chars_dropped=max(earlier.chars_dropped, later.chars_dropped),
+        findings_dropped=max(earlier.findings_dropped, later.findings_dropped))
 
 
 def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple[OcularResult, dict[str, bytes]]:
@@ -144,7 +145,13 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         log.warning("job_id=%s browser failure err=%s", job_id, type(exc).__name__)
 
     dom_html, title, final_url = seen.document
-    scan = _same_page(submitted, scan_page(dom_html, seen.observed))
+    shown, earlier = seen.observed, submitted
+    if seen.first[0] != dom_html:
+        first = seen.first[0].decode("utf-8", "replace")
+        yara.read(seen.first[0], content="document", source="")
+        earlier = _same_page(submitted, scan_html(first))
+        shown = shown._replace(documents=[*shown.documents, ("initial", first)])     # pour ses formulaires
+    scan = _same_page(earlier, scan_page(dom_html, seen.observed))
     builder = ResultBuilder()
     for shot in seen.screenshots:
         builder.add_screenshot(*shot)
@@ -155,7 +162,7 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         target="inline-html",
         input_hash=sha256_ref(raw),
         verdict=page_verdict(dom_html, scan, seen.observed, seen.browser_error or seen.incomplete is not None),
-        dom_info=dom_info(dom_html or raw, title, final_url, capture.redirect_chain(), seen.observed),
+        dom_info=dom_info(dom_html or raw, title, final_url, capture.redirect_chain(), shown),
         stealth=StealthInfo(engine="chromium"),
         static_findings=scan,
         network=capture.network,

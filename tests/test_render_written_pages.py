@@ -24,7 +24,9 @@ def _judge(body: str, **options):
     f"document.body.innerHTML = {_HIDDEN}",
     f"const f = document.createElement('iframe'); f.srcdoc = {_HIDDEN}; document.body.append(f)",
     f"h.attachShadow({{mode: 'closed'}}).innerHTML = {_HIDDEN}",
-], ids=["page", "iframe", "shadow fermé"])
+    f"""const i = document.createElement('p'); h.attachShadow({{mode: 'closed'}}).append(i);
+i.attachShadow({{mode: 'open'}}).innerHTML = {_HIDDEN}""",
+], ids=["page", "iframe", "shadow fermé", "shadow ouvert dans un fermé"])
 def test_a_kit_written_by_a_script_is_judged_like_a_plain_one(script):
     result = _judge(f"<script>{script}</script>")
     assert result.verdict == "malicious"
@@ -40,6 +42,24 @@ def test_a_kit_that_waits_is_seen(monkeypatch):
 def test_a_popup_is_read_too():
     result = _judge(f"<script>const w = window.open('about:blank'); w.document.body.innerHTML = {_HIDDEN}</script>")
     assert result.verdict == "malicious" and result.dom.popups
+
+
+def test_the_closed_shadow_of_a_popup_belongs_to_the_popup():
+    """Mot de passe d'un côté, envoi externe de l'autre : dans un même document, c'est un piège."""
+    result = _judge("""<script>const w = window.open('about:blank'), d = w.document;
+d.body.innerHTML = '<form action="https://collecte.example/p"></form><div id=k></div>';
+d.getElementById('k').attachShadow({mode: 'closed'}).innerHTML = '<input type="pass' + 'word">'</script>""")
+    sources = {f.rule: f.source for f in result.static_findings if f.source}
+    assert sources["Password input field"] == sources["External form action"] == "about:blank"
+    assert result.verdict == "suspicious"
+
+
+def test_what_was_shown_then_removed_still_counts(monkeypatch):
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "2")
+    result = _judge(f"""<script>document.body.innerHTML = {_HIDDEN};
+setTimeout(() => {{ document.body.innerHTML = '<p>Rien à voir</p>' }}, 1500)</script>""")
+    assert result.verdict == "malicious"
+    assert [f["action"] for f in result.dom.forms] == ["https://collecte.example/p"]
 
 
 def test_a_file_made_by_the_page_is_recorded():
