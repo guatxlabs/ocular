@@ -164,11 +164,12 @@ PATTERNS: list[tuple[str, str, Severity]] = [
         "medium",
     ),
     (r"konto.{0,20}(gesperrt|deaktiviert|suspendier)", "Account suspended text", "medium"),
-    # PT — même remarque qu'en ES ("verifique" via c -> qu).
-    (r"(?:verific|verifiqu).{0,25}conta", "Account verification text", "medium"),
-    (r"confirm.{0,25}(identidade|conta)", "Identity confirmation text", "medium"),
+    # PT — même remarque qu'en ES ("verifique" via c -> qu). Mot entier : sans cela,
+    # `ConfirmationDialogContainer` ou « confirm your contact » étaient de l'urgence.
+    (r"(?:verific|verifiqu).{0,25}contas?(?![a-z])", "Account verification text", "medium"),
+    (r"confirm.{0,25}(identidade|contas?(?![a-z]))", "Identity confirmation text", "medium"),
     (r"atualiz.{0,25}pagamento", "Payment update text", "medium"),
-    (r"conta.{0,20}(suspens|bloquead|desativ)", "Account suspended text", "medium"),
+    (r"contas?(?![a-z]).{0,20}(suspens|bloquead|desativ)", "Account suspended text", "medium"),
 ]
 
 class UnboundedPatternError(ValueError):

@@ -220,3 +220,14 @@ def test_extract_forms_bounded():
 def test_extract_no_forms_no_mailtos_is_empty():
     assert extract_forms("<div>rien</div>") == []
     assert extract_mailtos("<div>rien</div>") == []
+
+
+def test_portuguese_account_is_a_whole_word():
+    """« conta » n'est ni le début de `Container`, ni celui de « contact »."""
+    def urgent(text):
+        return {f.rule for f in analyze_html(f"<p>{text}</p>")} & {
+            "Identity confirmation text", "Account verification text", "Account suspended text"}
+    for text in ("ConfirmationDialogContainer", "Please confirm your contact details", "Verificar contacto"):
+        assert not urgent(text), text
+    for text in ("Confirme a sua conta", "Verifique as contas.", "Sua conta foi suspensa"):
+        assert urgent(text), text
