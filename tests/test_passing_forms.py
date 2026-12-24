@@ -133,10 +133,10 @@ async def test_a_silent_frame_is_missing_unless_it_speaks_again(monkeypatch, the
     assert watch.missing == missing
 
 
-def _said(kind, value, frame="", born=None, in_shadow=False, mark=OWN_MARK, number=1, who=None, relayed=False,
+def _said(kind, value, frame="", born=None, in_shadow=False, mark=OWN_MARK, number=1, who=None, relayed=None,
           address="https://site.test/"):
     return mark + json.dumps([kind, value, in_shadow, frame, str(1000 * (born or time.time())), address,
-                              who or uuid.uuid4().hex, number, *([True] if relayed else [])])
+                              who or uuid.uuid4().hex, number, *([] if relayed is None else [relayed])])
 
 
 @pytest.mark.asyncio
@@ -335,14 +335,14 @@ async def test_a_popup_never_announced_speaks_through_its_page():
     page.main_frame, page.frames = None, []
     watch = FormWatch("camoufox", lambda: [page])
     await watch.start()
-    mute = {"address": "about:blank", "who": "muette", "relayed": True}
+    mute = {"address": "about:blank", "who": "muette", "relayed": ""}
     page.context.say(_said("popup", "", number=1, **mute))
     page.context.say(_said("form", _TRAP, number=2, **mute))
     page.context.say(_said("form", _TRAP, number=2, **mute))         # répété par une autre fenêtre
     page.context.say(_said("shown", "Votre compte est suspendu", number=3, **mute))
     page.context.say(_said("popup", "", who="annoncée"), SimpleNamespace(url="https://popup.test/"))
-    page.context.say(_said("shown", "Lue par ailleurs, celle-ci", number=2, who="annoncée", relayed=True))
-    page.context.say(_said("unread", "", number=3, who="annoncée", relayed=True))
+    page.context.say(_said("shown", "Lue par ailleurs, celle-ci", number=2, who="annoncée", relayed=""))
+    page.context.say(_said("unread", "", number=3, who="annoncée", relayed=""))
     await watch.stop()
     assert [form.source for form in watch.shown] == ["about:blank"]
     assert [told.text for told in watch.texts] == ["Votre compte est suspendu"] and not watch.missing
@@ -361,7 +361,7 @@ async def test_a_popup_left_without_a_voice_is_missing(monkeypatch, last, silenc
     page.main_frame, page.frames = None, []
     watch = FormWatch("camoufox", lambda: [page])
     await watch.start()
-    page.context.say(_said(last, "", who="muette", relayed=True))
+    page.context.say(_said(last, "", who="muette", relayed=""))
     if announced:
         page.context.say(_said("popup", "", who="muette"))      # le même message, arrivé après
     monkeypatch.setattr(passing_forms, "_SILENCE_S", 3.0 - silence)
@@ -370,17 +370,24 @@ async def test_a_popup_left_without_a_voice_is_missing(monkeypatch, last, silenc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("who,relayed", [("second", True), ("second", False), ("premier", True)])
-async def test_a_popup_document_followed_by_another_is_not_missing(who, relayed):
+@pytest.mark.parametrize("who,place,missing", [
+    ("second", "page:0", 0),            # même fenêtre, document suivant
+    ("premier", "page:0", 0),           # même observateur, qui a survécu au remplacement
+    ("autre", "page:1", 1),             # une autre popup ne répond pas à sa place
+    ("autre", "", 1),                   # ni une popup que personne ne reconnaît
+    ("autre", None, 1),                 # ni une popup annoncée
+    ("premier", None, 0),               # annoncée après coup : tout ce qu'elle a dit est redit
+])
+async def test_only_the_same_window_answers_for_a_popup_document_that_left(who, place, missing):
     page = _Page()
     page.main_frame, page.frames = None, []
     watch = FormWatch("camoufox", lambda: [page])
     await watch.start()
-    page.context.say(_said("popup", "", who="premier", relayed=True))
-    page.context.say(_said("left", "", who="premier", number=2, relayed=True))
-    page.context.say(_said("popup", "", who=who, number=3, relayed=relayed), SimpleNamespace(url="https://popup.test/"))
+    page.context.say(_said("popup", "", who="premier", relayed="page:0"))
+    page.context.say(_said("left", "", who="premier", number=2, relayed="page:0"))
+    page.context.say(_said("popup", "", who=who, number=3, relayed=place), SimpleNamespace(url="https://popup.test/"))
     await watch.stop()
-    assert not watch.missing
+    assert watch.missing == missing
 
 
 def _node(name, *children, **more):

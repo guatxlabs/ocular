@@ -438,7 +438,8 @@ class _CamoufoxLooks(_Looks):
         self._heard: set[tuple[str, int]] = set()   # messages, qui peuvent arriver deux fois
         self._announced: set[str] = set()       # observateurs entendus directement
         self._relayed: dict[str, Optional[float]] = {}  # popup jamais annoncée -> entendue quand ; finie : `None`
-        self._left: list[str] = []              # documents de popup partis, dont le suivant n'a pas encore parlé
+        self._left: set[str] = set()            # documents de popup partis, dont le suivant n'a pas parlé
+        self._places: dict[str, set[str]] = {}  # observateur -> sa fenêtre, vue par celles qui l'ont ouverte
 
     async def open(self) -> None:
         if self._label is not None:
@@ -453,9 +454,10 @@ class _CamoufoxLooks(_Looks):
             return                              # la page, qui ne connaît pas cette marque
         kind, value, in_shadow, frame, document, address, who, number, *relayed = json.loads(said[len(OWN_MARK):])
         page = message.page
-        if not frame and who not in self._announced and who not in self._relayed \
-                and (relayed or page not in (None, self._page)):
-            del self._left[:1]
+        places = self._places.setdefault(who, set())
+        places.update(filter(None, relayed))
+        if kind not in ("left", "gone"):        # la même fenêtre parle toujours, et elle seule le prouve
+            self._left = {gone for gone in self._left if gone != who and not places & self._places[gone]}
         if not relayed:
             self._announced.add(who)            # même si on l'avait déjà entendue par une autre
         elif who in self._announced:
@@ -463,12 +465,10 @@ class _CamoufoxLooks(_Looks):
         if (who, number) in self._heard:
             return
         self._heard.add((who, number))
-        if who in self._left:
-            self._left.remove(who)              # même fenêtre, autre document : il parle toujours
         if relayed and not frame:
             self._relayed[who] = None if kind in ("gone", "left") else time.monotonic()
             if kind == "left":
-                self._left.append(who)
+                self._left.add(who)
         # `closed` : ici, aucun shadow root n'est hors de portée.
         if kind in ("closed", "filled", "popup", "gone", "left"):
             return

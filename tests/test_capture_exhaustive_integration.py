@@ -73,7 +73,8 @@ setTimeout(() => { location.href = "http://ailleurs.test:9000/calme"; }, 1500)""
     "/js-popup-coupee": b"""<!doctype html><title>Tiers</title><p>Une page ordinaire, avec assez de mots.</p>
 <iframe src="http://ailleurs.test:9000/ouvre-coupee"></iframe>""",
     "/ouvre-coupee": POPUP % b"""const p = window.open("javascript:'<p>patientez</p>'");
-setTimeout(() => { p.W = W; p.opener = null; p.location.href = "javascript:W"; }, 1200)""",
+setTimeout(() => { p.W = W; p.opener = null; p.location.href = "javascript:W"; }, 1200);
+setTimeout(() => { window.open("javascript:'<p>une autre popup</p>'"); }, 1800)""",
     "/js-popup-vide": POPUP % b"window.open('javascript:void(0)')",
     "/hop": b"""<!doctype html><title>Leurre</title><script src="/ext.js"></script>
 <iframe src="/cadre"></iframe><div id="h"></div><script>
@@ -337,7 +338,8 @@ def test_a_new_address_is_not_a_new_document(captures):
 
 
 def test_a_popup_nobody_hears_any_more_is_not_cleared(captures):
-    """Le navigateur ne l'a jamais annoncée, et rien ne la relie plus aux autres fenêtres."""
+    """Le navigateur ne l'a jamais annoncée, et rien ne la relie plus aux autres fenêtres. Une autre
+    popup, ouverte ensuite, ne répond pas à sa place."""
     assert captures["/js-popup-coupee"]["verdict"] == "unknown"
 
 

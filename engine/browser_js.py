@@ -314,7 +314,8 @@ SHARE_CLOSED_ROOTS_JS = """((mark) => {
 # celles de son origine, par un canal du même nom (il manque entre deux sites, que Firefox cloisonne).
 # Elles répètent, et le numéro du message dit s'il a déjà été entendu. Par là seulement, `shown` rend
 # le texte affiché, `popup` dit chaque seconde que quelqu'un écoute encore, `gone` qu'elle est
-# fermée, et `left` qu'un autre document y prend la suite. Une iframe d'un autre site n'y a pas accès : la popup la lit, ou dit `unread`.
+# fermée, et `left` qu'un autre document y prend la suite. La fenêtre, elle, reste la même : celle qui
+# l'a ouverte la reconnaît et lui donne un numéro. Une iframe d'un autre site n'y a pas accès : la popup la lit, ou dit `unread`.
 WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
   // `hasOwn` : un élément de la page nommé ainsi répondrait à la place.
   if (!Object.hasOwn(globalThis, '__ocular')) {
@@ -324,15 +325,20 @@ WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
     // Retenues dès maintenant : la page peut couper le lien ensuite.
     for (let at = window.top.opener; at && hosts.size < 20 && !hosts.has(at);)
       try { hosts.add(at); at = at.parent !== at ? at.parent : at.opener; } catch (e) { break; }
-    const repeat = (told) => say(mark + JSON.stringify([...JSON.parse(told), true]));
+    const repeat = (told, place) => say(mark + JSON.stringify([...JSON.parse(told), place]));
     let channel = null, count = 0;
     try {
       channel = new BroadcastChannel(mark);
-      channel.onmessage = (event) => repeat(event.data);
+      channel.onmessage = (event) => repeat(event.data, '');
     } catch (e) { /* origine sans stockage */ }
+    const places = [];
+    let place = '';
     performance.addEventListener(mark, (event) => {
       event.stopImmediatePropagation();
-      repeat(event.detail);
+      if (typeof event.detail === 'string') { repeat(event.detail, place); return; }
+      const speaker = event.relatedTarget && event.relatedTarget.defaultView;
+      if (speaker && !places.includes(speaker)) places.push(speaker);
+      place = speaker ? own + ':' + places.indexOf(speaker) : '';
     });
     const message = (kind, value, inShadow, frame = top ? '' : location.href || 'iframe') => JSON.stringify(
       [kind, value, inShadow, frame, born, location.href, own, ++count]);
@@ -340,7 +346,10 @@ WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
       if (!popup) return;
       if (channel) channel.postMessage(told);
       for (const host of hosts)
-        try { host.performance.dispatchEvent(new CustomEvent(mark, {detail: told})); } catch (e) { /* partie */ }
+        try {
+          host.performance.dispatchEvent(new MouseEvent(mark, {relatedTarget: window.top.document}));
+          host.performance.dispatchEvent(new CustomEvent(mark, {detail: told}));
+        } catch (e) { /* partie */ }
     };
     const emit = (kind, value, inShadow) => {
       const told = message(kind, value, inShadow);
