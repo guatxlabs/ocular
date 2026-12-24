@@ -30,7 +30,31 @@ const ROOT = "<div id='h'><template shadowroot" + "mode=closed><p>verify your ac
 // Une iframe part 400 ms apres son affichage, meme sur une machine chargee.
 const part = () => setTimeout(() => { e.remove(); }, 400);
 if (e.tagName === "IFRAME") e.onload = part; else part();</script>"""
+# Des documents ecrits par une adresse `javascript:` : ni reponse, ni fonction de la page.
+JS = b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><script>
+const FORM = "<p>verify your acc" + "ount</p><fo" + "rm action='http://js.test/p'><input type='pass" + "word'></form>";
+const ROOT = "<div id='h'><template shadowroot" + "mode=closed>" + FORM + "</template></div>";
+const cadre = () => { const e = document.createElement("iframe"); e.src = "javascript:parent.W"; document.body.append(e); return e; };
+setTimeout(() => { %s }, 1200);</script>"""
 PAGES.update({
+    "/js-ombre": JS % b"window.W = ROOT; const e = cadre(); setTimeout(() => { e.remove(); }, 300);",
+    # Le porteur est l'element `body`, seul reste d'un document qui parait vide.
+    "/js-corps": JS % b"window.W = '<body>' + ROOT.slice(12, -6) + '</body>'; const e = cadre(); setTimeout(() => { e.remove(); }, 300);",
+    "/js-adresse": JS % b"""window.W = ROOT; const e = document.createElement("iframe"); document.body.append(e);
+setTimeout(() => { e.contentWindow.location.href = "javascript:parent.W"; setTimeout(() => { e.remove(); }, 300); }, 300);""",
+    "/js-page": JS % b"""window.W = ROOT + "<p>Une page ordinaire, avec assez de mots.</p>"; location.href = "javascript:W";
+setTimeout(() => { document.getElementById("h").remove(); }, 300);""",
+    # Une image qui tarde retient l'evenement `load`.
+    "/js-lent": JS % b"""window.W = FORM + "<img src=/lent>"; const e = cadre();
+setTimeout(() => { e.contentDocument.body.innerHTML = "<p>rien</p><img src=/lent>"; }, 300);""",
+    "/js-vide": b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><iframe src="javascript:''"></iframe>
+<iframe src="javascript:false"></iframe><a href="javascript:void(0)">lien</a>
+<iframe src="javascript:'<html><body style=background:transparent></body></html>'"></iframe>""",
+    "/js-popup": JS % b"window.W = FORM; window.open('javascript:opener.W');",
+    "/js-popup-blanche": JS % b"""window.W = FORM; const p = window.open("about:blank"); p.location.href = "javascript:opener.W";
+setTimeout(() => { p.document.body.replaceChildren("rien du tout"); }, 300);""",
+    "/js-popup-ombre": JS % b"""window.W = ROOT; const p = window.open("about:blank"); p.location.href = "javascript:opener.W";
+setTimeout(() => { p.document.body.replaceChildren("rien du tout"); }, 300);""",
     "/calme": b"<!doctype html><title>Calme</title><p>Une page ordinaire, avec assez de mots.</p>",
     "/blanche": b"<!doctype html><title>Une page blanche, titre compris</title><div id=root></div>",
     "/defi": b"<title>defi</title><div class='cf-turnstile' data-sitekey='x'></div>",
@@ -91,6 +115,8 @@ class H2(H):
         super().send_header(name, value.replace("utf-8", "iso-2022-jp") if self.path == "/ecrite-japonais" else value)
     def do_GET(self):
         print(self.path, dict(self.headers), flush=True)
+        if self.path == "/lent":
+            time.sleep(6)
         super().do_GET()
 '''
 
@@ -116,6 +142,8 @@ def seen(tmp_path_factory):
              "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs",
              "ecrite", "ecrite-coupee", "ecrite-objet", "ecrite-copie", "ecrite-cadre",
              "ecrite-japonais", "ecrite-data", "ecrite-300",
+             "js-ombre", "js-corps", "js-adresse", "js-page", "js-lent", "js-vide",
+             "js-popup", "js-popup-blanche", "js-popup-ombre",
              "alerte-refaite", "alerte", "alerte-cadre"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
@@ -133,8 +161,10 @@ def seen(tmp_path_factory):
                             "--network-alias", "ailleurs.test", "python:3.11-slim",
                             "python3", "-c", _site_code()], check=True, capture_output=True)
             time.sleep(1.5)
-            out = launcher.run_batch([Job(job_id=f"{n}-{suffix}", profile="capture", light=True,
-                                          url=f"http://{site}:9000/{n}") for n in names], light=True)
+            jobs = [Job(job_id=f"{n}-{suffix}", profile="capture", light=True, url=f"http://{site}:9000/{n}")
+                    for n in names]
+            # Deux lots : au-delà d'une trentaine de pages, le navigateur en abandonne.
+            out = launcher.run_batch(jobs[::2], light=True) | launcher.run_batch(jobs[1::2], light=True)
             journal = subprocess.run([docker, "logs", site], capture_output=True, text=True).stdout
         finally:
             subprocess.run([docker, "rm", "-f", site], capture_output=True)
@@ -159,7 +189,7 @@ def test_a_light_capture_sees_what_a_full_one_sees(seen):
 
 @pytest.mark.parametrize("name", ["efface", "etape", "ombre", "retenue", "passe-page", "passe-ombre", "passe-cadre",
                                   "passe-ailleurs", "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue",
-                                  "bref-ailleurs"])
+                                  "bref-ailleurs", "js-lent", "js-popup-blanche"])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(seen, name):
     page = json.loads(seen[0][name])
     assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1
@@ -187,12 +217,18 @@ def test_a_closed_shadow_root_written_in_html_is_never_cleared(seen, name):
     assert json.loads(seen[0][name])["verdict"] == "unknown"
 
 
+@pytest.mark.parametrize("name", ["js-ombre", "js-corps", "js-adresse", "js-page", "js-popup", "js-popup-ombre"])
+def test_what_a_javascript_address_writes_is_never_cleared(seen, name):
+    """« malicious » quand le navigateur a le temps de le lire, « unknown » sinon."""
+    assert json.loads(seen[0][name])["verdict"] in ("unknown", "malicious")
+
+
 def test_a_new_address_is_not_a_new_document(seen):
     assert json.loads(seen[0]["adresse"])["verdict"] == "malicious"
 
 
 @pytest.mark.parametrize("name,doubts", [
-    ("calme", []), ("empreinte", []), ("blanche", ["no_text"]), ("perdue", ["http_error"]), ("defi", ["no_result"]),
+    ("calme", []), ("empreinte", []), ("js-vide", []), ("blanche", ["no_text"]), ("perdue", ["http_error"]), ("defi", ["no_result"]),
 ])
 def test_what_is_revisited(seen, name, doubts):
     assert judge(seen[0][name])[1].doubts == doubts

@@ -51,7 +51,8 @@ OWN_MARK = "ocular-" + secrets.token_hex(16)
 #   l'ensemble reste sous `around` ;
 # - `text` : un texte affiché, quand il s'en va. Celui qui reste se lit à la fin ;
 # - `lost`, `text-lost` : au-delà de `max` formulaires, ou du volume de texte ;
-# - `closed` : la page a de quoi porter un shadow root fermé que personne ne voit d'ici.
+# - `closed` : la page a de quoi porter un shadow root fermé que personne ne voit d'ici ;
+# - `filled` : le document d'une iframe a un contenu, sans dire lequel.
 # L'observateur vit avec le document : même effacé aussitôt, sur une machine saturée, un
 # formulaire est vu. À n'évaluer que dans un contexte isolé, où la page ne le voit pas. Un shadow
 # root posé sur un élément déjà là ne se signale pas : `SHARE_CLOSED_ROOTS_JS` le montre à Chromium,
@@ -191,11 +192,15 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
     closed.set(hostOf(root), root);
     follow(root, []);
   });
-  let timer = 0;
+  let timer = 0, filled = null;
   const again = () => {
     const start = performance.now();
     listen();
     follow(document, []);
+    if (filled !== document && window !== window.top && all[9](document, '*').length > 3) {
+      filled = document;
+      emit('filled', '', false);
+    }
     if (!('openOrClosedShadowRoot' in Element.prototype)) return;
     clearTimeout(timer);
     // Une page énorme n'y passe pas plus d'un vingtième de son temps.
@@ -205,6 +210,8 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
     again();
     // Le document principal est lu par ailleurs ; une iframe qui part emporte ce qu'elle montrait.
     if (window !== window.top) tell(plain([document]), false);
+    // Une adresse `javascript:` écrit un autre document dans la même fenêtre, dont `load` peut tarder.
+    setTimeout(again, 0);
   };
   const listen = () => {
     // Firefox garde la même fenêtre pour le premier vrai document d'une iframe.
@@ -301,12 +308,56 @@ SHARE_CLOSED_ROOTS_JS = """((mark) => {
 # Pose l'observateur dans Camoufox, ou le fait reparcourir la page s'il y est déjà. Il parle par la
 # console, seul canal qui parte aussitôt et survive au départ d'une iframe ; la page ne voit pas ces
 # messages-là. Rend l'identité du document.
+#
+# Une popup ouverte sur une adresse `javascript:` n'est annoncée à personne, et sa console se perd.
+# Toute popup parle donc aussi par un canal au nom secret, que les pages de même origine répètent :
+# le numéro du message dit s'il a déjà été entendu. Par là seulement, `shown` rend le texte affiché.
+# Ce canal n'atteint pas une iframe d'un autre site : la popup la lit elle-même, ou dit qu'elle ne
+# le peut pas (`unread`).
 WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
   // `hasOwn` : un élément de la page nommé ainsi répondrait à la place.
   if (!Object.hasOwn(globalThis, '__ocular')) {
-    const say = console.debug.bind(console), top = window === window.top;
-    const emit = (kind, value, inShadow) => say(mark + JSON.stringify(
-      [kind, value, inShadow, top ? '' : location.href || 'iframe', String(performance.timeOrigin), location.href]));
+    const say = console.debug.bind(console), top = window === window.top, born = String(performance.timeOrigin);
+    const popup = !!window.top.opener || (top && ['', 'about:blank'].includes(location.href));
+    const own = String(Math.random());
+    let channel = null, count = 0;
+    try {
+      channel = new BroadcastChannel(mark);
+      channel.onmessage = ({ data }) => say(mark + JSON.stringify([...JSON.parse(data), top ? born : '']));
+    } catch (e) { /* origine sans stockage : aucune popup ne la partage */ }
+    const message = (kind, value, inShadow, frame = top ? '' : location.href || 'iframe') => JSON.stringify(
+      [kind, value, inShadow, frame, born, location.href, own + ++count]);
+    const relay = (told) => { if (popup && channel) channel.postMessage(told); };
+    const emit = (kind, value, inShadow) => {
+      const told = message(kind, value, inShadow);
+      say(mark + told);
+      relay(told);
+    };
+    if (popup && top) {
+      emit('popup', '', false);
+      const told = new Set();
+      let room = 8 * around;
+      const once = (kind, value, frame) => {
+        if (room <= 0 || told.has(kind + value)) return;
+        told.add(kind + value);
+        room -= value.length;
+        if (room > 0) relay(message(kind, value, false, frame));
+        else relay(message('unread', '', false));
+      };
+      const tell = (doc, frame, foreign) => {
+        const text = String(doc.body?.innerText ?? '').trim();
+        if (text) once('shown', text.slice(0, around), frame);
+        if (foreign && doc.querySelector('form, input')) once('form', doc.documentElement.outerHTML, frame);
+        for (const el of doc.querySelectorAll('iframe, frame, object, embed')) {
+          const inside = el.contentDocument;
+          if (!inside) { once('unread', '', frame); continue; }
+          // Une iframe de même origine a son observateur, qui parle ici aussi.
+          const other = foreign || !(inside.URL.startsWith('about:') || new URL(inside.URL).origin === self.origin);
+          if (other) tell(inside, inside.URL, true);
+        }
+      };
+      setInterval(() => tell(document, '', false), 200);
+    }
     Object.defineProperty(globalThis, '__ocular', {value: {again: (%s)(emit, around, max, mark)}});
   } else globalThis.__ocular.again();
   return String(performance.timeOrigin);

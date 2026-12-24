@@ -39,6 +39,8 @@ _MAX_FIELDS = 1000
 _MAX_NODES = 300_000
 _MAX_RETRIES = 3
 _MAX_FAILURES = 3
+# Un document lu plus tard après son affichage a déjà pu perdre ce qu'il montrait.
+_AT_ONCE_S = 0.25
 _CLOCKS_S = 0.2                  # Firefox arrondit l'heure de naissance d'un document
 _BINDING = "ocularForm"
 _WORLD = "ocular-forms"          # contexte isolé : son nom et son contenu sont hors de portée de la page
@@ -108,6 +110,11 @@ class _ChromiumLooks(_Looks):
         super().__init__()
         self._page, self._label, self._tell = page, label, tell
         self._written_root = False
+        self._explained: dict[str, bool] = {}   # iframe -> d'où vient son document ?
+        self._opened: set[str] = set()
+        self._born_at: Optional[float] = None   # une popup vit déjà quand on commence à la suivre
+        self._worlds: dict[int, str] = {}       # contexte isolé -> iframe
+        self._filled: set[str] = set()          # iframes dont le document a un contenu
         self._readings: set[asyncio.Future] = set()
         self._session: Any = None
         self._shown: dict = {}                  # le document principal affiché
@@ -135,6 +142,10 @@ class _ChromiumLooks(_Looks):
         session.on("DOM.setChildNodes", lambda e: [self._learn(n, e["parentId"]) for n in e["nodes"]])
         session.on("Runtime.bindingCalled", self._on_form)
         session.on("Page.frameNavigated", lambda e: self._on_document(e["frame"]))
+        session.on("Page.documentOpened", lambda e: self._opened.add(e["frame"]["id"]))
+        session.on("Page.lifecycleEvent", self._on_life)
+        session.on("Page.windowOpen", self._on_window)
+        session.on("Runtime.executionContextCreated", self._on_world)
         if self._label is None:                 # popups et iframes comprises
             self._page.context.on("response", self._on_response)
         source = (f"({WATCH_PAGE_JS})((kind, value, inShadow) => {_BINDING}(JSON.stringify("
@@ -142,6 +153,7 @@ class _ChromiumLooks(_Looks):
                   f"{_MAX_AROUND_CHARS}, {_MAX_KEPT}, {OWN_MARK!r})")
         await session.send("Page.enable")
         self._on_document((await session.send("Page.getFrameTree"))["frameTree"]["frame"])
+        await session.send("Page.setLifecycleEventsEnabled", {"enabled": True})
         await asyncio.gather(
             session.send("Runtime.enable"),
             session.send("Runtime.addBinding", {"name": _BINDING, "executionContextName": _WORLD}),
@@ -149,8 +161,55 @@ class _ChromiumLooks(_Looks):
                 "source": source, "worldName": _WORLD, "runImmediately": True}),
             session.send("Page.addScriptToEvaluateOnNewDocument", {
                 "source": f"{SHARE_CLOSED_ROOTS_JS}({OWN_MARK!r})", "runImmediately": True}))
+        if self._label is not None:
+            late = self._born_at is not None and time.monotonic() - self._born_at > _AT_ONCE_S
+            if late or await self._has_closed_roots():
+                self._has_a_written_root()
+
+    def _on_window(self, event: dict) -> None:
+        """Une popup ouverte sur une adresse `javascript:` n'est annoncée à personne."""
+        if str(event.get("url", "")).lower().startswith("javascript:"):
+            self._tell([], 1)
+
+    def _on_world(self, event: dict) -> None:
+        context = event["context"]
+        if context.get("name") == _WORLD:
+            self._worlds[context["id"]] = context.get("auxData", {}).get("frameId", "")
+
+    def _on_life(self, event: dict) -> None:
+        """Un document qui n'est ni reçu ni rouvert a été écrit par une adresse `javascript:`. Son HTML
+        n'existe nulle part ailleurs : on ne peut que regarder ce qu'il est devenu, et tout de suite."""
+        frame, name = event["frameId"], event["name"]
+        if name == "init":
+            self._explained[frame] = frame in self._opened
+            self._opened.discard(frame)
+        elif name == "commit":                  # d'avant nous
+            self._explained[frame] = True
+            if frame == self._shown.get("id") and self._born_at is None:
+                self._born_at = event["timestamp"]
+        elif name == "DOMContentLoaded" and not self._explained.pop(frame, False):
+            self._later(self._look_into(frame, event["timestamp"]))
+
+    async def _look_into(self, frame: str, shown_at: float) -> None:
+        main = frame == self._shown.get("id")
+        try:
+            if main:
+                found = (await self._session.send("Runtime.evaluate", {"expression": "document"}))["result"]
+            else:
+                found = await self._session.send("DOM.getFrameOwner", {"frameId": frame})
+            which = {key: found[key] for key in ("objectId", "backendNodeId") if key in found}
+            node = (await self._session.send("DOM.describeNode", {**which, "depth": -1, "pierce": True}))["node"]
+            closed = _holds_closed_roots(node if main else node["contentDocument"])
+        except Exception:  # noqa: BLE001 - déjà parti, ou trop imbriqué
+            closed = True
+        # Même horloge que Chromium, dans le même conteneur.
+        at_once = abs(time.monotonic() - shown_at) <= _AT_ONCE_S
+        if closed or not at_once and (main or frame in self._filled):
+            self._has_a_written_root()
 
     def _on_document(self, frame: dict) -> None:
+        self._explained[frame["id"]] = True
+        self._filled.discard(frame["id"])
         url = str(frame.get("url", ""))
         if url.startswith("data:"):
             self._read(_data(url))
@@ -167,6 +226,9 @@ class _ChromiumLooks(_Looks):
         kind, value, in_shadow, frame = json.loads(event["payload"])
         if kind == "closed":
             self._has_a_written_root()
+            return
+        if kind == "filled":
+            self._filled.add(self._worlds.get(event.get("executionContextId", 0), ""))
             return
         source = frame[:SOURCE_CHARS] or self._label or (SHADOW_SOURCE if in_shadow else None)
         self._tell(*_told(kind, self._form(source, value)))
@@ -256,15 +318,7 @@ class _ChromiumLooks(_Looks):
         except Exception:  # noqa: BLE001 - la réponse ne tient pas dans le protocole
             self.late = True
             return True
-        todo = [tree["root"]]
-        while todo:
-            node = todo.pop()
-            if node.get("shadowRootType") == "closed":
-                return True
-            todo += [*node.get("children", ()), *node.get("shadowRoots", ())]
-            if "contentDocument" in node:
-                todo.append(node["contentDocument"])
-        return False
+        return _holds_closed_roots(tree["root"])
 
     def _has_a_written_root(self) -> None:
         """Fermé et écrit en HTML : l'observateur ne le voit pas, et deux lectures peuvent l'encadrer."""
@@ -283,7 +337,10 @@ class _ChromiumLooks(_Looks):
                 return
             if _WRITTEN_ROOT_RE.search(_INSIDE_WORDS_RE.sub(b"", html)):
                 self._has_a_written_root()
-        reading = asyncio.ensure_future(read())
+        self._later(read())
+
+    def _later(self, work: Awaitable[None]) -> None:
+        reading = asyncio.ensure_future(work)
         self._readings.add(reading)
         reading.add_done_callback(self._readings.discard)
 
@@ -339,6 +396,18 @@ async def _data(url: str) -> bytes:
     return sent + b"\n" + base64.b64decode(sent + b"===") if "base64" in unquote(head).lower() else sent
 
 
+def _holds_closed_roots(tree: dict) -> bool:
+    todo = [tree]
+    while todo:
+        node = todo.pop()
+        if node.get("shadowRootType") == "closed":
+            return True
+        todo += [*node.get("children", ()), *node.get("shadowRoots", ())]
+        if "contentDocument" in node:
+            todo.append(node["contentDocument"])
+    return False
+
+
 def _collects(node: dict) -> Optional[str]:
     """Les attributs d'un formulaire ou d'un champ, `None` pour le reste : `<input` se trouve
     aussi dans le texte d'un script, et un champ caché ne demande rien. Un champ de texte qui
@@ -364,6 +433,10 @@ class _CamoufoxLooks(_Looks):
         self._page, self._label, self._tell = page, label, tell
         self._silent: dict[Any, float] = {}     # iframe qui n'a pas répondu -> depuis quand
         self._failing: dict[Any, int] = {}      # iframe -> erreurs de suite
+        self._heard: set[str] = set()           # numéros des messages, qui peuvent arriver deux fois
+        self._announced: set[str] = set()       # documents entendus directement
+        self._relayed: dict[str, str] = {}      # popup jamais annoncée -> document qui la répète
+        self._displayed_document = ""
 
     async def open(self) -> None:
         if self._label is not None:
@@ -376,11 +449,22 @@ class _CamoufoxLooks(_Looks):
         said = str(message.text)
         if not said.startswith(OWN_MARK):
             return                              # la page, qui ne connaît pas cette marque
-        kind, value, in_shadow, frame, document, address = json.loads(said[len(OWN_MARK):])
-        if kind == "closed":
-            return                              # ici, aucun shadow root n'est hors de portée
+        kind, value, in_shadow, frame, document, address, number, *through = json.loads(said[len(OWN_MARK):])
+        if through:
+            if document in self._announced:
+                return
+            self._relayed[document] = through[0] or self._relayed.get(document, "")
+        else:
+            self._announced.add(document)
+        # `closed` : ici, aucun shadow root n'est hors de portée.
+        if number in self._heard or kind in ("closed", "filled", "popup"):
+            return
+        self._heard.add(number)
+        kind = "text" if kind == "shown" else kind
         page = message.page
         label = None if page in (None, self._page) else str(page.url or "popup")[:SOURCE_CHARS]
+        if through:
+            label = str(address or "popup")[:SOURCE_CHARS]
         source = frame[:SOURCE_CHARS] or label or (SHADOW_SOURCE if in_shadow else None)
         self._tell(*_told(kind, PassingForm(source, value, None if frame else document, address)), float(document) / 1000)
 
@@ -408,6 +492,8 @@ class _CamoufoxLooks(_Looks):
                     self._silent.setdefault(frame, asked)
                 continue
             self._failing.pop(frame, None)
+            if frame is main:
+                self._displayed_document = str(answer)
             since = self._silent.pop(frame, None)
             # Un document né depuis : celui qui se taisait a pu montrer ce que personne n'a vu.
             cut += since is not None and float(answer) / 1000 > since + _CLOCKS_S
@@ -418,6 +504,9 @@ class _CamoufoxLooks(_Looks):
         if any(not frame.is_detached() for frame in self._failing if frame not in self._silent):
             more, cut_again = await self.look()         # elle changeait peut-être de document
             found, cut = found + more, cut + cut_again
+        # Une popup jamais annoncée a survécu à la page qui la répétait.
+        cut += any(document not in self._announced and through not in ("", self._displayed_document)
+                   for document, through in self._relayed.items())
         return found, cut + len(self._silent.keys() | {f for f in self._failing if not f.is_detached()})
 
 
@@ -440,6 +529,7 @@ class FormWatch:
         self._chars = 0
         self._task: Optional[asyncio.Task] = None
         self._stopped = asyncio.Event()
+        self._called = asyncio.Event()
         self.shown: list[PassingForm] = []
         self.texts: list[PassingText] = []
         self.missing = 0
@@ -449,6 +539,8 @@ class FormWatch:
     async def start(self) -> None:
         """À appeler avant d'ouvrir la page : l'observateur s'y pose à la naissance du document."""
         page = self._pages()[0]
+        with contextlib.suppress(AttributeError):       # une popup se suit dès qu'elle s'ouvre
+            page.context.on("page", lambda _page: self._called.set())
         looks = self._looks(page, None, self._tell)
         await self._open(page, looks)
         self._watchers[page] = asyncio.create_task(self._watch(page, looks, popup=False))
@@ -461,17 +553,18 @@ class FormWatch:
         except Exception:  # noqa: BLE001 - sans observateur, la page n'est pas innocentée
             self.missing += not page.is_closed()
 
-    async def _pause(self) -> None:
+    async def _pause(self, until: Optional[asyncio.Event] = None) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(self._stopped.wait(), _PERIOD_S)
+            await asyncio.wait_for((until or self._stopped).wait(), _PERIOD_S)
 
     async def _follow(self) -> None:
         while not self._stopped.is_set():
+            self._called.clear()
             for page in self._pages():
                 if page is not None and page not in self._watchers:
                     looks = self._looks(page, str(page.url or "popup")[:SOURCE_CHARS], self._tell)
                     self._watchers[page] = asyncio.create_task(self._watch(page, looks, popup=True))
-            await self._pause()
+            await self._pause(self._called)
 
     async def _watch(self, page: Any, looks: _Looks, popup: bool) -> None:
         if popup:

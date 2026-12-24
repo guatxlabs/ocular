@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -26,8 +27,9 @@ class _Context:
     def __init__(self):
         self.say = None
 
-    def on(self, _event, listener):
-        self.say = lambda text, page=None: listener(SimpleNamespace(text=text, page=page))
+    def on(self, event, listener):
+        if event == "console":
+            self.say = lambda text, page=None: listener(SimpleNamespace(text=text, page=page))
 
     async def add_init_script(self, _script):
         pass
@@ -131,8 +133,10 @@ async def test_a_silent_frame_is_missing_unless_it_speaks_again(monkeypatch, the
     assert watch.missing == missing
 
 
-def _said(kind, value, frame="", born=None, in_shadow=False, mark=OWN_MARK):
-    return mark + json.dumps([kind, value, in_shadow, frame, str(1000 * (born or time.time())), "https://site.test/"])
+def _said(kind, value, frame="", born=None, in_shadow=False, mark=OWN_MARK, number=None, through=(),
+          address="https://site.test/"):
+    return mark + json.dumps([kind, value, in_shadow, frame, str(1000 * (born or time.time())), address,
+                              number or uuid.uuid4().hex, *through])
 
 
 @pytest.mark.asyncio
@@ -320,4 +324,104 @@ async def test_the_html_received_tells_what_the_page_hides(status, headers, body
     looks._on_response(SimpleNamespace(status=status, headers=headers, body=read,
                                        request=SimpleNamespace(resource_type="document")))
     await looks.last_look()
+    assert sum(cut) == missing
+
+
+@pytest.mark.asyncio
+async def test_a_popup_never_announced_speaks_through_its_page(monkeypatch):
+    """Ses messages arrivent par la page qui l'a ouverte. Une popup annoncée, elle, est aussi entendue
+    directement, et ne compte qu'une fois."""
+    class Frame:
+        url = "https://site.test/"
+
+        async def evaluate(self, _js, _args):
+            return "1000"
+    page = _Page()
+    page.main_frame = Frame()
+    page.frames = [page.main_frame]
+    watch = FormWatch("camoufox", lambda: [page])
+    await watch.start()
+    heard = {"address": "about:blank", "through": ["1000"]}
+    page.context.say(_said("popup", "", born=5, **heard))
+    page.context.say(_said("form", _TRAP, born=5, number="a", **heard))
+    page.context.say(_said("form", _TRAP, born=5, number="a", **heard))         # répété par une iframe
+    page.context.say(_said("shown", "Votre compte est suspendu", born=5, **heard))
+    page.context.say(_said("popup", "", born=6), SimpleNamespace(url="https://popup.test/"))
+    page.context.say(_said("shown", "Lue par ailleurs, celle-ci", born=6, **heard))
+    page.context.say(_said("unread", "", born=6, **heard))
+    await watch.stop()
+    assert [form.source for form in watch.shown] == ["about:blank"]
+    assert [told.text for told in watch.texts] == ["Votre compte est suspendu"] and not watch.missing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("through,missing", [("1000", 0), ("900", 1), ("", 0)])
+async def test_a_popup_left_without_a_voice_is_missing(through, missing):
+    class Frame:
+        url = "https://site.test/"
+
+        def is_detached(self):
+            return False
+
+        async def evaluate(self, _js, _args):
+            return "1000"
+    page = _Page()
+    page.main_frame = Frame()
+    page.frames = [page.main_frame]
+    watch = FormWatch("camoufox", lambda: [page])
+    await watch.start()
+    page.context.say(_said("popup", "", born=5, address="about:blank", through=[through]))
+    await watch.stop()
+    assert watch.missing == missing
+
+
+def _node(name, *children, **more):
+    return {"nodeName": name, "children": list(children), **more}
+
+
+_CLOSED = _node("HTML", _node("DIV", shadowRoots=[_node("#document-fragment", shadowRootType="closed")]))
+_OPEN = _node("HTML", _node("DIV", shadowRoots=[_node("#document-fragment", shadowRootType="open")]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("events,tree,age,filled,missing", [
+    (["init", "DOMContentLoaded"], _CLOSED, 0, True, 1),
+    (["init", "DOMContentLoaded"], _OPEN, 0, True, 0),
+    (["init", "DOMContentLoaded"], _OPEN, 5, True, 1),          # lu trop tard : il a pu en perdre un
+    (["init", "DOMContentLoaded"], _OPEN, 5, False, 0),         # `javascript:''`, sur une machine chargée
+    (["init", "DOMContentLoaded"], None, 0, False, 1),          # parti avant d'être lu
+    (["init", "navigated", "DOMContentLoaded"], _CLOSED, 0, True, 0),     # reçu : son HTML est lu ailleurs
+    (["opened", "init", "DOMContentLoaded"], _CLOSED, 0, True, 0),
+    (["init", "navigated", "init", "DOMContentLoaded"], _CLOSED, 0, True, 1),
+    (["commit", "DOMContentLoaded"], _CLOSED, 0, True, 0),
+    (["init", "load"], _CLOSED, 0, True, 0),                    # `javascript:void(0)` n'écrit rien
+])
+async def test_a_document_that_comes_from_nowhere_is_looked_into(events, tree, age, filled, missing):
+    class Session:
+        async def send(self, method, _params=None):
+            if tree is None:
+                raise RuntimeError("plus d'iframe")
+            return {"backendNodeId": 7} if method == "DOM.getFrameOwner" else {
+                "node": _node("IFRAME", contentDocument=tree)}
+    cut = []
+    looks = passing_forms._ChromiumLooks(None, None, lambda _found, n=0, *_: cut.append(n))
+    looks._session = Session()
+    looks._on_world({"context": {"id": 3, "name": passing_forms._WORLD, "auxData": {"frameId": "F"}}})
+    for name in events:
+        if name == "navigated":
+            looks._on_document({"id": "F", "parentId": "P", "url": "https://site.test/"})
+        elif name == "opened":
+            looks._opened.add("F")
+        else:
+            if filled and name == "DOMContentLoaded":
+                looks._on_form({"payload": json.dumps(["filled", "", False, ""]), "executionContextId": 3})
+            looks._on_life({"frameId": "F", "name": name, "timestamp": time.monotonic() - age})
+    await looks.last_look()
+    assert sum(cut) == missing
+
+
+@pytest.mark.parametrize("url,missing", [("JavaScript:opener.W", 1), ("https://popup.test/", 0), ("", 0)])
+def test_a_popup_chromium_never_announces_is_missing(url, missing):
+    cut = []
+    passing_forms._ChromiumLooks(None, None, lambda _found, n=0: cut.append(n))._on_window({"url": url})
     assert sum(cut) == missing
