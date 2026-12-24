@@ -104,8 +104,9 @@ WATCH_FORMS_JS = """(emit, around, max) => {
       new MutationObserver((changes) => {
         const seen = [];
         for (const change of changes) {
-          if (change.type === 'attributes') visit(change.target, seen);
-          for (const el of change.addedNodes) if (kindOf(el) === 1) { look(el, seen); walk(el, seen); }
+          // Déjà retiré : jamais affiché, le navigateur n'a pas eu la main entre les deux.
+          if (change.type === 'attributes' && connected(change.target)) visit(change.target, seen);
+          for (const el of change.addedNodes) if (kindOf(el) === 1 && connected(el)) { look(el, seen); walk(el, seen); }
         }
       }).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: attributes});
     }
@@ -115,17 +116,19 @@ WATCH_FORMS_JS = """(emit, around, max) => {
   return () => follow(document, []);
 }"""
 
-# Camoufox : pas de canal pour signaler, on relève ce qui s'est accumulé. Rend
-# `[[[html, dans un shadow root], …], identité du document]`.
-TAKE_FORMS_JS = """([around, max]) => {
+# Camoufox : pas de canal pour signaler, on relève ce qui s'est accumulé. Une réponse peut se
+# perdre : rien n'est oublié avant d'avoir été accusé (`received`, `last`). Rend
+# `[[[numéro, html, dans un shadow root], …], identité du document]`.
+TAKE_FORMS_JS = """([around, max, received, last]) => {
   // `hasOwn` : un élément de la page nommé ainsi répondrait à la place.
   if (!Object.hasOwn(globalThis, '__shownForms')) {
-    Object.defineProperty(globalThis, '__shownForms', {value: {found: []}});
+    Object.defineProperty(globalThis, '__shownForms', {value: {found: [], count: 0}});
   }
-  const own = globalThis.__shownForms;
+  const own = globalThis.__shownForms, id = String(performance.timeOrigin);
+  if (received === id) own.found = own.found.filter(([number]) => number > last);
   if (own.again) own.again();
-  else own.again = (%s)((html, inShadow) => own.found.push([html, inShadow]), around, max);
-  return [own.found.splice(0), String(performance.timeOrigin)];
+  else own.again = (%s)((html, inShadow) => own.found.push([++own.count, html, inShadow]), around, max);
+  return [own.found, id];
 }""" % WATCH_FORMS_JS
 
 

@@ -98,6 +98,8 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
         observer.yara = yara
         observer.attach(page)
         observer.note_document()
+        seen.watch = FormWatch("chromium", lambda: [page, *observer.popups], written=True)
+        await seen.watch.start()
         try:
             await page.set_content(html, wait_until="load", timeout=timeout_ms)
         except Exception as exc:  # noqa: BLE001 - rendu partiel : on capture ce qu'on peut
@@ -110,10 +112,7 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
         if _CAN_ACT_RE.search(html) and not page.is_closed():
             low, high = capture_observe_seconds()
             room = left(_AFTER_OBSERVATION_S)
-            seen.watch = FormWatch("chromium", lambda: [page, *observer.popups])
-            await seen.watch.start()
             await observer.settle(min(low, room), min(high, room), expects_redirect=lambda: announces_redirect(page))
-            await seen.watch.stop()
             last = await read(page)
             seen.document = last if last[0] else seen.document
             with contextlib.suppress(asyncio.TimeoutError):
@@ -123,6 +122,7 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
                 seen.incomplete = "page_unreadable"
         elif not seen.document[0]:
             seen.incomplete = "page_unreadable"
+        await seen.watch.stop()
         seen.observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
         seen.closed_roots = observer.closed_roots
         if page.is_closed():

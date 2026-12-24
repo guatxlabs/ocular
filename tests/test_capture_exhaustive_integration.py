@@ -97,6 +97,9 @@ document.getElementById("h").attachShadow({mode: "closed"}).innerHTML = "<p>veri
     "/passe-ombre": PASSING % b"document.getElementById('h').attachShadow({mode: 'closed'})",
     "/passe-cadre": b"""<!doctype html><title>Cadre</title><p>Une page ordinaire, avec assez de mots.</p>
 <iframe src="/passe-page"></iframe>""",
+    # D'un autre site : hors d'atteinte si Chromium lui donnait un processus à part.
+    "/passe-ailleurs": b"""<!doctype html><title>Ailleurs</title><p>Une page ordinaire, avec assez de mots.</p>
+<iframe sandbox="allow-scripts allow-forms" src="http://ailleurs.test:9000/passe-page"></iframe>""",
     # Montré pendant un départ, une fois la page déjà lue.
     "/passe-depart": PASSING % b"document.getElementById('h')"
         + b"<script>setTimeout(() => { location.href = '/lente'; }, 2500)</script>",
@@ -136,7 +139,7 @@ http.server.ThreadingHTTPServer(("0.0.0.0", 9000), H).serve_forever()
 '''
 
 _PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige", "/attente", "/retenue", "/impasse",
-          "/passe-page", "/passe-ombre", "/passe-cadre", "/passe-depart")
+          "/passe-page", "/passe-ombre", "/passe-cadre", "/passe-depart", "/passe-ailleurs")
 
 
 @pytest.fixture(scope="module")
@@ -151,7 +154,7 @@ def captures() -> dict[str, dict]:
     net, site = f"ocular-exhaustive-net-{suffix}", f"ocular-exhaustive-site-{suffix}"
     subprocess.run([docker, "network", "create", net], check=True, capture_output=True)
     try:
-        subprocess.run([docker, "run", "-d", "--rm", "--name", site, "--network", net,
+        subprocess.run([docker, "run", "-d", "--rm", "--name", site, "--network", net, "--network-alias", "ailleurs.test",
                         "python:3.11-slim", "python3", "-c", _SITE], check=True, capture_output=True)
         probe = "import urllib.request; urllib.request.urlopen('http://localhost:9000/calme', timeout=1)"
         for _ in range(30):
@@ -261,6 +264,7 @@ def test_quiet_page_stays_benign(captures):
     ("/passe-page", "http://passe.test/p", "initial"),
     ("/passe-ombre", "http://passe.test/p", "shadow-dom"),
     ("/passe-cadre", "http://passe.test/p", "/passe-page"),
+    ("/passe-ailleurs", "http://passe.test/p", "/passe-page"),
 ])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(captures, path, action, source):
     r = captures[path]

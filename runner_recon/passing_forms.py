@@ -18,7 +18,7 @@ from typing import Any, NamedTuple, Optional
 
 from engine.browser_js import TAKE_FORMS_JS, WATCH_FORMS_JS
 from engine.verdict import SHADOW_SOURCE
-from runner_recon.observe import MAX_FRAMES, SOURCE_CHARS
+from runner_recon.observe import MAX_FRAMES, SOURCE_CHARS, _quietly
 
 _PERIOD_S = 1.0
 # Plus long pendant un départ : la page a pu montrer et retirer un formulaire sans être lue.
@@ -46,16 +46,47 @@ class PassingForm(NamedTuple):
     address: str = ""               # la sienne
 
 
-class _ChromiumLooks:
+class _Looks:
+    """Une page interrogée chaque seconde. `late` : elle a tardé à répondre ; `closed_roots` : elle a
+    porté un shadow root fermé."""
+
+    def __init__(self) -> None:
+        self.late = self.closed_roots = self._was_late = False
+        self._answered_at: Optional[float] = None
+
+    def displayed(self) -> None:
+        self._answered_at = self._answered_at or time.monotonic()
+
+    def answered(self) -> None:
+        now = time.monotonic()
+        self._was_late = self._answered_at is not None and now - self._answered_at > _LATE_S
+        self.late = self.late or self._was_late
+        self._answered_at = now
+
+    async def open(self) -> None:
+        """Pose l'observateur."""
+
+    async def look(self) -> tuple[list[PassingForm], int]:
+        raise NotImplementedError
+
+    async def last_look(self) -> tuple[list[PassingForm], int]:
+        """Ce qui restait à relever, et ce qui ne le sera plus."""
+        return [], 0
+
+
+class _ChromiumLooks(_Looks):
     """Le domaine DOM n'est ouvert que le temps d'une question : entre deux, Chromium enverrait
     chaque changement de la page, et une page animée en fait des milliers."""
 
     def __init__(self, page: Any, label: Optional[str], tell: Callable[..., None]) -> None:
+        super().__init__()
         self._page, self._label, self._tell = page, label, tell
         self._session: Any = None
         self._shown: dict = {}                  # le document principal affiché
         self._sent = 0
+        self._explored: Any = None              # document dont l'arbre entier a été vu
         self._replaced = False
+        self._closing: Optional[asyncio.Future] = None
         self._root: Optional[int] = None
         self._nodes: dict[int, tuple[Optional[int], dict]] = {}
         self._known: dict[int, str] = {}        # nœud (numéro stable) -> ses attributs utiles
@@ -114,17 +145,26 @@ class _ChromiumLooks:
             return found, cut
         finally:
             self._nodes.clear()
-            await self._session.send("DOM.disable")
+            # Sans l'attendre : une page figée n'y répondrait jamais. L'ordre d'envoi suffit.
+            self._closing = asyncio.ensure_future(_quietly(self._session.send("DOM.disable")))
 
     async def _new_forms(self) -> tuple[list[PassingForm], int]:
         # Questions envoyées ENSEMBLE, traitées dans l'ordre : dans un navigateur que huit pages
         # saturent, chaque aller-retour attend plusieurs secondes.
         send = self._session.send
+        # L'arbre entier dit s'il y a des shadow roots fermés. Trop cher chaque seconde : une fois par
+        # document, puis après chaque réponse tardive, seul cas où l'on doive le savoir.
+        shown = self._shown.get("loaderId")
+        whole = self._was_late or shown != self._explored
         _, tree, *searches = await asyncio.gather(
-            send("DOM.enable"), send("DOM.getDocument", {"depth": 0}),
+            send("DOM.enable"), send("DOM.getDocument", {"depth": -1, "pierce": True} if whole else {"depth": 0}),
             *(send("DOM.performSearch", {"query": query}) for query in ("<form", "<input")))
         self._learn(tree["root"], None)
         self._root = tree["root"]["nodeId"]
+        if whole:
+            self._explored = shown
+            self.closed_roots = self.closed_roots or any(
+                node.get("shadowRootType") == "closed" for _, node in self._nodes.values())
         cut = sum(search["resultCount"] > _MAX_FIELDS for search in searches)
         answers = await asyncio.gather(*(
             send("DOM.getSearchResults", {"searchId": search["searchId"], "fromIndex": 0,
@@ -139,7 +179,8 @@ class _ChromiumLooks:
             attributes = _collects(node)
             if attributes is not None:
                 known[node["backendNodeId"]] = attributes
-                if self._known.get(node["backendNodeId"]) != attributes:
+                # Hors d'un shadow root, l'observateur l'a déjà signalé.
+                if self._known.get(node["backendNodeId"]) != attributes and self._in_shadow(node_id):
                     fresh.append(node_id)
         self._known = known
         if not fresh:
@@ -170,6 +211,10 @@ class _ChromiumLooks:
             above.append(parent)
             node_id = parent
         return above
+
+    def _in_shadow(self, node_id: int) -> bool:
+        above = self._above(node_id)
+        return bool(above) and self._nodes.get(above[-1], (None, {}))[1].get("nodeType") == 11
 
     async def _around(self, node_id: int) -> tuple[int, str]:
         kept, html = node_id, await self._outer(node_id)
@@ -207,12 +252,12 @@ def _collects(node: dict) -> Optional[str]:
     return repr([attributes.get(key) for key in _READ_ATTRIBUTES])
 
 
-class _CamoufoxLooks:
+class _CamoufoxLooks(_Looks):
     def __init__(self, page: Any, label: Optional[str], tell: Callable[..., None]) -> None:
+        super().__init__()
         self._page, self._label = page, label
-
-    async def open(self) -> None:
-        pass
+        self._received: dict[Any, tuple[str, int]] = {}     # iframe -> document, dernier numéro reçu
+        self._silent: set[Any] = set()
 
     async def look(self) -> tuple[list[PassingForm], int]:
         page, cut = self._page, 0
@@ -221,7 +266,7 @@ class _CamoufoxLooks:
 
         async def ask(frame: Any) -> Any:
             return await asyncio.wait_for(
-                frame.evaluate(TAKE_FORMS_JS, [_MAX_AROUND_CHARS, _MAX_KEPT]), _FRAME_TIMEOUT_S)
+                frame.evaluate(TAKE_FORMS_JS, [_MAX_AROUND_CHARS, _MAX_KEPT, *self._received.get(frame, ("", 0))]), _FRAME_TIMEOUT_S)
         if main not in frames:
             return [], 0
         # Une iframe muette ou détachée n'empêche pas de lire les autres.
@@ -231,23 +276,39 @@ class _CamoufoxLooks:
         found = []
         for frame, answer in zip(frames, answers):
             if isinstance(answer, BaseException):
+                self._silent.add(frame)
                 continue
-            for html, in_shadow in answer[0]:
+            self._silent.discard(frame)
+            forms, its_document = answer
+            same, last = self._received.get(frame, ("", 0))
+            last = last if same == its_document else 0
+            for number, html, in_shadow in forms:
+                if number <= last:
+                    continue            # déjà reçu : l'accusé de réception s'était perdu
+                last = number
                 if html is None:
                     cut += 1
                     continue
                 source = (str(frame.url or "iframe")[:SOURCE_CHARS] if frame != main
                           else self._label or (SHADOW_SOURCE if in_shadow else None))
                 found.append(PassingForm(source, html, document, address))
+            self._received[frame] = (its_document, last)
         return found, cut
+
+    async def last_look(self) -> tuple[list[PassingForm], int]:
+        found, cut = await self.look()
+        return found, cut + sum(not frame.is_detached() for frame in self._silent)
 
 
 class FormWatch:
     """`pages` : la page soumise, puis ses popups. `departures` : un départ est-il en cours, et
-    combien ont été demandés ; Chromium ne laisse rien lire pendant ce temps."""
+    combien ont été demandés ; Chromium ne laisse rien lire pendant ce temps. `written` : la page est
+    écrite dans `about:blank`, et non chargée d'une adresse."""
 
     def __init__(self, engine: str, pages: Callable[[], Sequence[Any]],
-                 departures: Callable[[], tuple[bool, int]] = lambda: (False, 0)) -> None:
+                 departures: Callable[[], tuple[bool, int]] = lambda: (False, 0), written: bool = False) -> None:
+        self._written = written
+        self._followed: list[_Looks] = []
         self._looks = _ChromiumLooks if engine == "chromium" else _CamoufoxLooks
         self._pages, self._departures = pages, departures
         # Firefox, lui, laisse lire une page qui s'en va : une réponse lente n'y est que lente.
@@ -256,8 +317,6 @@ class FormWatch:
         self._chars = 0
         self._task: Optional[asyncio.Task] = None
         self._stopped = asyncio.Event()
-        self._answered_at: Optional[float] = None
-        self._late = False
         self.shown: list[PassingForm] = []
         self.missing = 0
 
@@ -269,7 +328,8 @@ class FormWatch:
         self._watchers[page] = asyncio.create_task(self._watch(page, looks, popup=False))
         self._task = asyncio.create_task(self._follow())
 
-    async def _open(self, page: Any, looks: Any) -> None:
+    async def _open(self, page: Any, looks: _Looks) -> None:
+        self._followed.append(looks)
         try:
             await asyncio.wait_for(looks.open(), _OPEN_TIMEOUT_S)
         except Exception:  # noqa: BLE001 - sans observateur, la page n'est pas innocentée
@@ -287,19 +347,19 @@ class FormWatch:
                     self._watchers[page] = asyncio.create_task(self._watch(page, looks, popup=True))
             await self._pause()
 
-    async def _watch(self, page: Any, looks: Any, popup: bool) -> None:
+    async def _watch(self, page: Any, looks: _Looks, popup: bool) -> None:
         if popup:
             await self._open(page, looks)
         while not (self._stopped.is_set() or page.is_closed()):
             await self._pause()
             url = str(getattr(page, "url", "") or "")
-            if self._answered_at is None and url not in ("", "about:blank"):
-                self._answered_at = time.monotonic()        # une page est affichée : le temps compte
+            if popup or self._written or url not in ("", "about:blank"):
+                looks.displayed()       # le temps compte
             asked, before, answered = time.monotonic(), self._departures(), False
             try:
                 found, cut = await looks.look()
                 answered = True
-                self._on_time(popup)
+                looks.answered()
                 self._tell(found, cut)
             except Exception:  # noqa: BLE001 - page partie, morte ou figée : la prochaine le dira
                 pass
@@ -311,16 +371,11 @@ class FormWatch:
                         and held and time.monotonic() - asked > _HELD_S:
                     self.missing += 1
 
-    def _on_time(self, popup: bool = False) -> None:
-        now = time.monotonic()
-        if not popup:
-            self._late = self._late or (self._answered_at is not None and now - self._answered_at > _LATE_S)
-            self._answered_at = now
-
     def unseen(self, closed_roots: bool) -> int:
         """Ce qui a pu passer sans être vu. L'observateur voit tout, sauf les shadow roots fermés de
-        Chromium : une page qui en a, interrogée en retard, n'est pas innocentée."""
-        return self.missing + (closed_roots and self._holds_back and self._late)
+        Chromium : une page qui en a, ou en a eu, et a tardé à répondre n'est pas innocentée."""
+        return self.missing + sum(
+            looks.late and (closed_roots or looks.closed_roots) for looks in self._followed if self._holds_back)
 
     def _tell(self, found: Sequence[PassingForm], cut: int = 0) -> None:
         self.missing += cut
@@ -334,11 +389,18 @@ class FormWatch:
             self.shown.append(form)
 
     async def stop(self) -> None:
-        if not self._stopped.is_set() and self._answered_at is not None:
-            self._on_time()
+        if self._stopped.is_set():
+            return
         self._stopped.set()
         tasks = [t for t in (self._task, *self._watchers.values()) if t]
         for task in tasks:
             task.cancel()
-        with contextlib.suppress(Exception):
-            await asyncio.gather(*tasks, return_exceptions=True)
+        if tasks:
+            await asyncio.wait(tasks, timeout=_OPEN_TIMEOUT_S)
+        for looks in self._followed:
+            if looks._answered_at is not None:
+                looks.answered()        # depuis la dernière réponse
+        rests = await asyncio.gather(*(looks.last_look() for looks in self._followed), return_exceptions=True)
+        for rest in rests:
+            if not isinstance(rest, BaseException):
+                self._tell(*rest)

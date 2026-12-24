@@ -71,6 +71,13 @@ setTimeout(() => {{ lieu.innerHTML = {_HIDDEN} }}, 2500); setTimeout(() => {{ li
     assert [f["action"] for f in result.dom.forms] == ["https://collecte.example/p"]
 
 
+def test_what_is_gone_before_the_first_reading_counts(monkeypatch):
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "2")
+    assert _judge(f"""<script>h.innerHTML = {_HIDDEN}; setTimeout(() => {{ h.innerHTML = '' }}, 30);
+const t = setInterval(() => {{ const d = Date.now(); while (Date.now() - d < 200); }}, 40); setTimeout(() => clearInterval(t), 900)
+</script>""").verdict == "malicious"
+
+
 def test_a_file_made_by_the_page_is_recorded():
     result = _judge("""<script>const a = document.createElement('a'); a.download = 'facture.exe';
 a.href = URL.createObjectURL(new Blob(['MZ' + 'x'.repeat(500)])); document.body.append(a); a.click()</script>""")

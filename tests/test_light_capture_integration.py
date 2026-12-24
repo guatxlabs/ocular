@@ -61,7 +61,7 @@ def seen(tmp_path_factory):
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
     names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
-             "passe-page", "passe-ombre", "passe-cadre", "passe-depart"]
+             "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -74,7 +74,8 @@ def seen(tmp_path_factory):
         mp.chdir(_ROOT)
         subprocess.run([docker, "network", "create", net], check=True, capture_output=True)
         try:
-            subprocess.run([docker, "run", "-d", "--rm", "--name", site, "--network", net, "python:3.11-slim",
+            subprocess.run([docker, "run", "-d", "--rm", "--name", site, "--network", net,
+                            "--network-alias", "ailleurs.test", "python:3.11-slim",
                             "python3", "-c", _site_code()], check=True, capture_output=True)
             time.sleep(1.5)
             out = launcher.run_batch([Job(job_id=f"{n}-{suffix}", profile="capture", light=True,
@@ -101,7 +102,8 @@ def test_a_light_capture_sees_what_a_full_one_sees(seen):
     assert {"t500", "t2500", "t5000"} <= urls
 
 
-@pytest.mark.parametrize("name", ["efface", "etape", "ombre", "retenue", "passe-page", "passe-ombre", "passe-cadre"])
+@pytest.mark.parametrize("name", ["efface", "etape", "ombre", "retenue", "passe-page", "passe-ombre", "passe-cadre",
+                                  "passe-ailleurs"])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(seen, name):
     page = json.loads(seen[0][name])
     assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1

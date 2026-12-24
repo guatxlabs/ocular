@@ -25,12 +25,9 @@ class _Page:
 
 
 def _watch(monkeypatch, look, departures=lambda: (False, 0)) -> FormWatch:
-    class Looks:
+    class Looks(passing_forms._Looks):
         def __init__(self, page, label, tell):
-            self.label = label
-
-        async def open(self):
-            pass
+            super().__init__()
 
         async def look(self):
             return await look()
@@ -80,6 +77,33 @@ async def test_a_closed_shadow_asked_too_late_is_missing(monkeypatch, closed_roo
     monkeypatch.setattr(passing_forms, "_LATE_S", 0.1)
     watch = await _run(_watch(monkeypatch, look))
     assert watch.unseen(closed_roots) == (closed_roots and late)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_a_lost_answer_is_asked_again(monkeypatch, recovers):
+    """La réponse perdue n'est pas oubliée par la page ; si elle ne revient jamais, elle manque."""
+    asked = []
+
+    class Frame:
+        url = "https://site.test/"
+
+        def is_detached(self):
+            return False
+
+        async def evaluate(self, _js, args):
+            asked.append(args[2:])
+            if len(asked) == 2 or (len(asked) > 2 and not recovers):
+                await asyncio.sleep(10)
+            return [[n, f"<form>{n}", False] for n in range(1, len(asked) + 1) if n > args[3]], "d"
+    monkeypatch.setattr(passing_forms, "_PERIOD_S", 0.01)
+    monkeypatch.setattr(passing_forms, "_FRAME_TIMEOUT_S", 0.05)
+    page = _Page()
+    page.main_frame = Frame()
+    page.frames = [page.main_frame]
+    watch = await _run(FormWatch("camoufox", lambda: [page]))
+    assert asked[:3] == [["", 0], ["d", 1], ["d", 1]]
+    assert len(watch.shown) == (len(asked) if recovers else 1) and watch.missing == (not recovers)
 
 
 @pytest.mark.asyncio
