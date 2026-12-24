@@ -80,6 +80,8 @@ _ACTION_WINDOW_S = 5.0
 _DOWNLOAD_TIMEOUT_S = 15
 _SESSION_DOWNLOAD_TIMEOUT_S = 60
 _FRAME_TIMEOUT_S = 2
+_PIERCE_TIMEOUT_S = 5            # 60 000 nœuds : 1,5 s
+_MAX_CLOSED_ROOTS = 200
 _POLL_S = 0.25
 # Silence réseau au-delà duquel une page est tenue pour calme. Couvre l'écart
 # entre une réponse et la requête que son traitement déclenche.
@@ -99,11 +101,14 @@ class PageObserver:
     """`interactive` : la page est pilotée par un analyste, pendant des heures peut-être.
     On ne ferme alors aucune de ses fenêtres, on oublie le plus ancien plutôt que d'ignorer
     le plus récent, et `finish(final=False)` se rappelle à
-    volonté. `run` : où jouer le balayage d'un script, hors de la boucle."""
+    volonté. `run` : où jouer le balayage d'un script, hors de la boucle. `pierce` : lire
+    aussi les shadow roots fermés de Chromium, qui ne les montre pas aux scripts."""
 
     def __init__(self, capture: NetworkCapture, clock: Callable[[], float] = time.monotonic,
-                 interactive: bool = False, run: Callable[..., Awaitable[Any]] = asyncio.to_thread) -> None:
+                 interactive: bool = False, run: Callable[..., Awaitable[Any]] = asyncio.to_thread,
+                 pierce: bool = False) -> None:
         self._capture = capture
+        self._pierce = pierce
         self._interactive = interactive
         self._run = run
         self._download_timeout = _SESSION_DOWNLOAD_TIMEOUT_S if interactive else _DOWNLOAD_TIMEOUT_S
@@ -558,7 +563,12 @@ class PageObserver:
             return (source[:_SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) if html and html.strip() else None
 
         kept, total = [], 0
-        for doc in await asyncio.gather(*(read(*r) for r in reads)):
+        closed = [closed_shadows(page) for page in [self._page, *self._popups] if self._pierce and page is not None]
+        *found, hidden = await asyncio.gather(*(read(*r) for r in reads), asyncio.gather(*closed))
+        for documents, cut in hidden:
+            found += documents
+            missing += cut
+        for doc in found:
             if doc is None:
                 continue
             total += len(doc[1])
@@ -635,6 +645,39 @@ class PageObserver:
     @property
     def downloads(self) -> list[Download]:
         return [info.model_copy() for info, _ in self._downloads]
+
+
+async def closed_shadows(page: Any) -> tuple[list[tuple[str, str]], int]:
+    """`(source, html)` des shadow roots FERMÉS de la page et de ses iframes, et ce qui en
+    manque. Chromium ne les livre qu'au protocole de débogage. Un seul document par source :
+    c'est ensemble qu'ils s'affichent."""
+    roots: list[tuple[str, int]] = []
+    texts: dict[str, list[str]] = {}
+    try:
+        async with asyncio.timeout(_PIERCE_TIMEOUT_S):
+            session = await page.context.new_cdp_session(page)
+            tree = await session.send("DOM.getDocument", {"depth": -1, "pierce": True})
+            todo = [(tree["root"], SHADOW_SOURCE)]
+            while todo:
+                node, source = todo.pop()
+                for root in node.get("shadowRoots", ()):
+                    if root.get("shadowRootType") == "closed":
+                        roots.append((source, root["nodeId"]))
+                    todo.append((root, source))
+                todo += [(child, source) for child in node.get("children", ())]
+                if frame := node.get("contentDocument"):
+                    todo.append((frame, str(frame.get("documentURL") or "iframe")))
+            for source, node_id in roots[:_MAX_CLOSED_ROOTS]:
+                answer = await session.send("DOM.getOuterHTML", {"nodeId": node_id})
+                texts.setdefault(source, []).append(answer["outerHTML"])
+            await session.detach()
+    except Exception:  # noqa: BLE001 - page morte, figée ou démesurée
+        cut = 1
+    else:
+        cut = max(0, len(roots) - _MAX_CLOSED_ROOTS)
+    joined = {source: "\n".join(parts) for source, parts in texts.items()}
+    cut += sum(len(html) > _MAX_DOCUMENT_CHARS for html in joined.values())
+    return [(source[:_SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut
 
 
 def _address(popup: Any) -> str:

@@ -232,3 +232,9 @@ def test_seccomp_closes_namespaces_and_exotic_sockets(profile):
     assert sorted(r["args"][0]["value"] for r in rules["socket"]) == [1, 2, 10, 16]
     assert [r["args"][0]["value"] for r in rules["socketpair"]] == [1]
     assert all(r["args"][0]["op"] == "SCMP_CMP_EQ" for r in rules["socket"])
+
+
+def test_the_analysis_is_observed_as_long_as_a_capture(monkeypatch):
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "3")
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_MAX_S", "6")
+    assert {"OCULAR_CAPTURE_OBSERVE_S=3", "OCULAR_CAPTURE_OBSERVE_MAX_S=6"} <= set(_after(job_args("analysis", "j"), "-e"))

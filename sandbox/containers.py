@@ -165,6 +165,7 @@ def job_args(kind: str, job_id: str, url: str = "") -> list[str]:
             "--memory", _ANALYSIS_MEMORY, "--memory-swap", _ANALYSIS_MEMORY,
             "--cpus", _cpu_limit(),
             "--pids-limit", _ANALYSIS_PIDS_LIMIT,
+            *_observe_env(),
             _ANALYSIS_IMAGE,
             "--job-id", job_id,
         ]

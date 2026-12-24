@@ -437,7 +437,7 @@ async def _capture_dom(page: Any, url: str) -> tuple[bytes, str, str]:
         return b"", "", url
 
 
-async def _bounded_dom(page: Any, url: str, console: list[dict],
+async def bounded_dom(page: Any, url: str, console: list[dict],
                        timeout: Optional[float] = None) -> tuple[bytes, str, str]:
     """`_capture_dom` en temps borné, pour les deux chemins : une page peut retenir
     `content()` indéfiniment (boucle synchrone), et le broker tuerait le conteneur
@@ -589,7 +589,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         first = (b"", "", url)
 
         async def read_now() -> tuple[bytes, str, str]:
-            return await _bounded_dom(page, url, [], min(_FIRST_DOM_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
+            return await bounded_dom(page, url, [], min(_FIRST_DOM_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
 
         try:
             png0 = await page.screenshot(full_page=False, timeout=1000 * min(
@@ -629,15 +629,15 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         if not page.is_closed():
             await observer.settle(min(low, spent + left(_AFTER_OBSERVATION_S)),
                                   min(high, spent + left(_AFTER_OBSERVATION_S)),
-                                  expects_redirect=lambda: _announces_redirect(page), since=since)
+                                  expects_redirect=lambda: announces_redirect(page), since=since)
 
-        last = await _bounded_dom(
+        last = await bounded_dom(
             page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         unread = not last[0]
         dom_html, title, final_url = first if unread else last
         browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(_final_screenshots(page, observer, screenshots),
+            await asyncio.wait_for(final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
         lost = await _is_lost(page, unread)
@@ -689,7 +689,7 @@ _TIMER_RE = re.compile(r"set(?:Timeout|Interval)\(")
 _LEAVES_RE = re.compile(r"location(?:\.href)?[ ]{0,8}=[^=]|location\.(?:replace|assign)\(")
 
 
-async def _announces_redirect(page: Any) -> bool:
+async def announces_redirect(page: Any) -> bool:
     """La page porte-t-elle une redirection qui n'a pas encore eu lieu ?"""
     try:
         html = await page.content()
@@ -699,7 +699,7 @@ async def _announces_redirect(page: Any) -> bool:
                 or (_TIMER_RE.search(html) and _LEAVES_RE.search(html)))
 
 
-async def _final_screenshots(page: Any, observer: PageObserver,
+async def final_screenshots(page: Any, observer: PageObserver,
                              screenshots: list[tuple[int, str, bytes]]) -> None:
     """L'état APRÈS observation, s'il diffère de l'état initial (faux login affiché
     par une redirection tardive), et les premières popups."""
@@ -833,7 +833,7 @@ async def capture_scripted(
         # (`_DOM_FINALIZE_TIMEOUT_S`) : sur dépassement, dom vide + warning
         # console, mais on continue jusqu'à `emit_wrapper` (résultat partiel
         # garanti, jamais de stdout vide).
-        dom_html, title, final_url = await _bounded_dom(page, url, capture.console)
+        dom_html, title, final_url = await bounded_dom(page, url, capture.console)
         browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         observed = await observer.finish(_FINISH_TIMEOUT_S)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)

@@ -6,6 +6,7 @@ tests/test_capture_exhaustive_integration.py."""
 import asyncio
 import hashlib
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,7 @@ from engine.downloads import identify, is_smuggled
 from engine.verdict import compute_capture_verdict
 from engine.wrapper import NetworkCapture
 from ocular_settings import capture_observe_seconds
-from runner_recon.observe import PageObserver
+from runner_recon.observe import PageObserver, closed_shadows
 
 
 class _Page:
@@ -444,7 +445,7 @@ async def test_a_page_that_withholds_its_dom_is_reported_not_awaited(monkeypatch
         async def content(self):
             await asyncio.sleep(60)
     console = []
-    dom = await asyncio.wait_for(cap._bounded_dom(Page(), "https://x.test/", console), 2)
+    dom = await asyncio.wait_for(cap.bounded_dom(Page(), "https://x.test/", console), 2)
     assert dom == (b"", "", "https://x.test/") and "timeout" in console[0]["text"]
 
 
@@ -518,7 +519,7 @@ async def test_announces_redirect(html, expected):
     class Page:
         async def content(self):
             return html
-    assert await cap._announces_redirect(Page()) is expected
+    assert await cap.announces_redirect(Page()) is expected
 
 
 def test_observation_settings_are_bounded(monkeypatch):
@@ -796,3 +797,52 @@ async def test_a_frame_unread_once_does_not_weigh_on_the_rest_of_a_session(monke
     assert _judged(await obs.finish(1, final=False)) == "unknown"
     page.frames = [page.main_frame]
     assert _judged(await obs.finish(1, final=False)) == "benign"
+
+
+class _DebugSession:
+    """Protocole de débogage de Chromium : une page et une iframe, chacune avec un shadow fermé."""
+
+    def __init__(self, tree):
+        self._tree, self.asked = tree, []
+
+    async def send(self, method, params):
+        if method == "DOM.getDocument":
+            if self._tree is None:
+                await asyncio.sleep(60)
+            return {"root": self._tree}
+        self.asked.append(params["nodeId"])
+        return {"outerHTML": f"<p>{params['nodeId']}</p>"}
+
+    async def detach(self):
+        pass
+
+
+def _debugged(tree):
+    session = _DebugSession(tree)
+
+    async def new_cdp_session(_page):
+        return session
+    return SimpleNamespace(context=SimpleNamespace(new_cdp_session=new_cdp_session)), session
+
+
+def _root(node_id, kind="closed", **more):
+    return {"nodeId": node_id, "shadowRootType": kind, **more}
+
+
+async def test_closed_shadow_roots_are_read_and_attributed():
+    frame = {"documentURL": "about:srcdoc", "children": [{"shadowRoots": [_root(4)]}]}
+    nested = _root(1, children=[{"shadowRoots": [_root(2)]}])
+    page, session = _debugged({"documentURL": "about:blank", "children": [
+        {"shadowRoots": [nested]}, {"shadowRoots": [_root(3, "user-agent"), _root(5, "open")]}, {"contentDocument": frame}]})
+    documents, missing = await closed_shadows(page)
+    assert {source: set(html.split()) for source, html in documents} == {
+        "shadow-dom": {"<p>1</p>", "<p>2</p>"}, "about:srcdoc": {"<p>4</p>"}}
+    assert missing == 0 and sorted(session.asked) == [1, 2, 4]
+
+
+async def test_unread_closed_shadow_roots_are_reported(monkeypatch):
+    monkeypatch.setattr(observe, "_MAX_CLOSED_ROOTS", 2)
+    many, session = _debugged({"children": [{"shadowRoots": [_root(n)]} for n in range(5)]})
+    assert (await closed_shadows(many))[1] == 3 and len(session.asked) == 2
+    monkeypatch.setattr(observe, "_PIERCE_TIMEOUT_S", 0.05)
+    assert await closed_shadows(_debugged(None)[0]) == ([], 1)

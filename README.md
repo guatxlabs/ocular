@@ -67,6 +67,8 @@ utilisateur non-root — et affiche le résultat JSON (verdict statique calculé
 **Ce que la capture relève.** La page est observée au moins 8 s après son chargement, jusqu'à 15 s
 si elle reste active ou annonce une redirection (`OCULAR_CAPTURE_OBSERVE_S`,
 `OCULAR_CAPTURE_OBSERVE_MAX_S`) : une page hostile n'agit pas au chargement, elle attend.
+Un HTML soumis (profil `analysis`) est ouvert et observé de la même façon, sans réseau ; s'il
+n'a ni script ni cadre, il est jugé dès son affichage.
 
 | relevé | détail |
 |---|---|

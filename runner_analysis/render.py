@@ -1,19 +1,30 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
+"""HTML soumis, ouvert sans réseau. Mêmes relevés que la capture d'une URL
+(`runner_recon.observe`) : un fichier qui construit son piège à l'ouverture vaut la page
+qui l'affiche en clair. Le texte soumis est jugé aussi, car ses scripts peuvent l'effacer."""
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import re
 import sys
 import time
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
-from playwright.sync_api import sync_playwright
+from playwright.async_api import async_playwright
 
-from engine.result import DomInfo, OcularResult, StealthInfo
-from engine.static import extract_forms, extract_mailtos, scan_html
-from engine.verdict import compute_capture_verdict
+from engine.result import Incomplete, OcularResult, StealthInfo
+from engine.static import HtmlScan, scan_html
 from engine.wrapper import NetworkCapture, ResultBuilder, emit_wrapper, sha256_ref
 from engine.yara_scan import YaraScan
 from ocular_logging import get_logger
+from ocular_settings import capture_observe_seconds
+from runner_recon.capture import announces_redirect, bounded_dom, final_screenshots, leave
+from runner_recon.observe import Observed, PageObserver
+from runner_recon.report import NOTHING_OBSERVED, dom_info, is_browser_error_page, page_verdict, scan_page, with_dropped
 
 # CRITIQUE : stdout du runner = wrapper JSON pur consommé par broker/launcher.py.
 # Tous les logs partent donc sur stderr, jamais sur stdout — garanti par
@@ -21,71 +32,138 @@ from ocular_logging import get_logger
 # (le flux n'est pas un choix d'appelant : cf. sa docstring).
 log = get_logger("runner")
 
+# Durée totale visée, sous l'échéance du broker (`sandbox/containers.py:TIMEOUTS`, 60 s).
+# Une page figée se fait lire moins longtemps ; elle ne fait pas perdre le résultat.
+_BUDGET_S = 38.0
+_AFTER_OBSERVATION_S = 18.0
+_FINISH_TIMEOUT_S = 8.0
+_SCREENSHOT_TIMEOUT_S = 5.0
+_DOM_TIMEOUT_S = 5.0
+_ANSWER_TIMEOUT_S = 2.0
+
+# Sans rien de tout cela, un document ne peut plus changer une fois chargé : l'observer
+# des secondes n'apprendrait rien. Dans le doute, on observe.
+_CAN_ACT_RE = re.compile(r"<script|<i?frame|<object|<embed|http-equiv|\bon[a-z]+\s*=", re.IGNORECASE)
+
+_Document = tuple[bytes, str, str]      # DOM, titre, adresse
+_NO_DOCUMENT: _Document = (b"", "", "about:blank")
+
+
+@dataclass
+class _Seen:
+    """Rempli au fil de l'eau : une panne garde ce qui a déjà été vu."""
+    document: _Document = _NO_DOCUMENT
+    screenshots: list[tuple[int, str, bytes]] = field(default_factory=list)
+    observed: Observed = NOTHING_OBSERVED
+    browser_error: bool = False
+    incomplete: Optional[Incomplete] = None
+
+
+async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen, timeout_ms: int,
+                deadline: float) -> None:
+    def left(reserve: float = 0.0) -> float:
+        return max(1.0, deadline - reserve - time.monotonic())
+
+    async def read(page: Any) -> _Document:
+        """Le document affiché, s'il est bien celui de la page : partie ailleurs, elle
+        n'a trouvé que l'erreur du navigateur, faute de réseau."""
+        seen.browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
+        if seen.browser_error:
+            return _NO_DOCUMENT
+        return await bounded_dom(page, "about:blank", capture.console, min(_DOM_TIMEOUT_S, left()))
+
+    async with async_playwright() as p:
+        # isolation réseau assurée par le conteneur (--network none) ; on désactive la
+        # same-origin policy pour que les réponses réseau (y compris cross-origin) soient
+        # bien remontées via l'event "response" (sinon CORS masque le status même quand le
+        # réseau est réellement joignable, cf. task-6-report.md)
+        browser = await p.chromium.launch(args=["--no-sandbox", "--disable-web-security"])
+        page = await (await browser.new_context(viewport={"width": 1280, "height": 720})).new_page()
+        observer = PageObserver(capture, pierce=True)
+        observer.yara = yara
+        observer.attach(page)
+        observer.note_document()
+        try:
+            await page.set_content(html, wait_until="load", timeout=timeout_ms)
+        except Exception as exc:  # noqa: BLE001 - rendu partiel : on capture ce qu'on peut
+            capture.console.append({"level": "error", "text": f"render timeout/error: {type(exc).__name__}",
+                                    "location": "ocular-runner"})
+        seen.document = await read(page)
+        with contextlib.suppress(Exception):
+            png = await page.screenshot(full_page=True, timeout=1000 * min(_SCREENSHOT_TIMEOUT_S, left()))
+            seen.screenshots.append((0, "initial", png))
+        if _CAN_ACT_RE.search(html) and not page.is_closed():
+            low, high = capture_observe_seconds()
+            room = left(_AFTER_OBSERVATION_S)
+            await observer.settle(min(low, room), min(high, room), expects_redirect=lambda: announces_redirect(page))
+            last = await read(page)
+            seen.document = last if last[0] else seen.document
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(final_screenshots(page, observer, seen.screenshots),
+                                       min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
+            if not last[0] and not seen.browser_error:
+                seen.incomplete = "page_unreadable"
+        elif not seen.document[0]:
+            seen.incomplete = "page_unreadable"
+        seen.observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
+        if page.is_closed():
+            seen.incomplete = "browser_failed"
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(browser.close(), _ANSWER_TIMEOUT_S)
+
+
+def _same_page(submitted: HtmlScan, displayed: HtmlScan) -> HtmlScan:
+    """Le texte soumis et ce qu'il est devenu sont UNE page : leurs indices se corroborent.
+    Ce qui figure dans les deux n'est compté qu'une fois."""
+    known = {(f.rule, f.match, f.deep) for f in submitted.findings}
+    added = [f for f in displayed.findings if f.source or (f.rule, f.match, f.deep) not in known]
+    return displayed._replace(
+        findings=[*submitted.findings, *added],
+        chars_dropped=max(submitted.chars_dropped, displayed.chars_dropped),
+        findings_dropped=max(submitted.findings_dropped, displayed.findings_dropped))
+
 
 def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple[OcularResult, dict[str, bytes]]:
     started = time.monotonic()
-    log.info("job_id=%s render start html_bytes=%d", job_id, len(html.encode("utf-8")))
-    # L'analyse static ne dépend PAS du navigateur : toujours disponible, même si le rendu échoue.
-    scan = scan_html(html)
-    static_findings = scan.findings
+    raw = html.encode("utf-8", "replace")
+    log.info("job_id=%s render start html_bytes=%d", job_id, len(raw))
+    # Ne dépend PAS du navigateur : toujours disponible, même si le rendu échoue.
+    submitted = scan_html(html)
     yara = YaraScan()
-    yara.read(html.encode("utf-8", "replace"), content="document", source="")
+    yara.read(raw, content="document", source="")
     capture = NetworkCapture()
-    builder = ResultBuilder()
-    dom = DomInfo()
-    render_error: str | None = None
-
+    seen = _Seen(observed=NOTHING_OBSERVED._replace(yara=yara))
     try:
-        with sync_playwright() as p:
-            # isolation réseau assurée par le conteneur (--network none) ; on désactive la
-            # same-origin policy pour que les réponses réseau (y compris cross-origin) soient
-            # bien remontées via l'event "response" (sinon CORS masque le status même quand le
-            # réseau est réellement joignable, cf. task-6-report.md)
-            browser = p.chromium.launch(args=["--no-sandbox", "--disable-web-security"])
-            context = browser.new_context(viewport={"width": 1280, "height": 720})
-            page = context.new_page()
-            capture.attach(page)
-            try:
-                page.set_content(html, wait_until="networkidle", timeout=render_timeout_ms)
-            except Exception as exc:  # rendu partiel : on capture ce qu'on peut
-                render_error = f"render timeout/error: {type(exc).__name__}"
-            try:
-                png = page.screenshot(full_page=True)
-                builder.add_screenshot(0, "initial", png)
-            except Exception as exc:
-                log.warning("job_id=%s screenshot failed err=%s", job_id, type(exc).__name__)
-            try:
-                dom_html = page.content().encode()
-                builder.set_dom(dom_html)
-                yara.read(dom_html, content="document", source="")     # ce que ses scripts ont écrit
-                dom_str = dom_html.decode("utf-8", "replace")
-                dom = DomInfo(
-                    title=page.title(), final_url=page.url,
-                    forms=extract_forms(dom_str), mailtos=extract_mailtos(dom_str),
-                )
-            except Exception as exc:
-                log.warning("job_id=%s dom capture failed err=%s", job_id, type(exc).__name__)
-            browser.close()
-    except Exception as exc:  # échec du navigateur lui-même : on rend quand même les findings static
-        render_error = f"browser failure: {type(exc).__name__}"
+        deadline = started + _BUDGET_S
+        asyncio.run(asyncio.wait_for(_open(html, capture, yara, seen, render_timeout_ms, deadline),
+                                     deadline + _FINISH_TIMEOUT_S - time.monotonic()))
+    except Exception as exc:  # noqa: BLE001 - navigateur absent, mort ou figé : on rend ce qu'on a
+        seen.incomplete = seen.incomplete or "browser_failed"
+        capture.console.append({"level": "error", "text": f"browser failure: {type(exc).__name__}",
+                                "location": "ocular-runner"})
         log.warning("job_id=%s browser failure err=%s", job_id, type(exc).__name__)
 
-    if render_error:
-        capture.console.append({"level": "error", "text": render_error, "location": "ocular-runner"})
-
-    found = yara.report()
+    dom_html, title, final_url = seen.document
+    scan = _same_page(submitted, scan_page(dom_html, seen.observed))
+    builder = ResultBuilder()
+    for shot in seen.screenshots:
+        builder.add_screenshot(*shot)
+    builder.set_dom(dom_html)
     result, blobs = builder.build(
         job_id=job_id,
         profile="analysis",
         target="inline-html",
-        input_hash=sha256_ref(html.encode()),
-        verdict=compute_capture_verdict(static_findings, yara=found, unread=scan.chars_dropped > 0),
-        dom_info=dom,
+        input_hash=sha256_ref(raw),
+        verdict=page_verdict(dom_html, scan, seen.observed, seen.browser_error or seen.incomplete is not None),
+        dom_info=dom_info(dom_html or raw, title, final_url, capture.redirect_chain(), seen.observed),
         stealth=StealthInfo(engine="chromium"),
-        static_findings=scan._replace(yara=found),
+        static_findings=scan,
         network=capture.network,
         console=capture.console,
-        truncation=capture.truncation(),
+        truncation=with_dropped(capture.truncation(), seen.observed.dropped),
+        downloads=seen.observed.downloads,
+        scripts=seen.observed.scripts,
+        incomplete=seen.incomplete,
     )
     duration_ms = int((time.monotonic() - started) * 1000)
     log.info("job_id=%s render done verdict=%s duration_ms=%d",
@@ -93,14 +171,15 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
     return result, blobs
 
 
-def main() -> None:
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job-id", required=True)
     args = ap.parse_args()
     html = sys.stdin.read()
     result, blobs = render_html(html, args.job_id)
     emit_wrapper(result, blobs)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    leave(main())
