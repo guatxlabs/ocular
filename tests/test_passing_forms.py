@@ -116,6 +116,32 @@ async def test_a_lost_answer_is_asked_again(monkeypatch, then, missing):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failures,looks,missing", [(1, 9, 0), (99, 9, 1), (99, 1, 1)])
+async def test_a_frame_that_only_fails_is_missing(monkeypatch, failures, looks, missing):
+    """Une erreur isolée : elle changeait de document. Toujours, ou à la fin : on n'en sait rien."""
+    class Frame:
+        url = "https://site.test/"
+
+        def __init__(self, failures):
+            self.failures = failures
+
+        def is_detached(self):
+            return False
+
+        async def evaluate(self, _js, _args):
+            self.failures -= 1
+            if self.failures >= 0:
+                raise RuntimeError("lecture impossible")
+            return [], "1"
+    page = _Page()
+    page.main_frame = Frame(0)
+    page.frames = [page.main_frame, Frame(failures)]
+    camoufox = passing_forms._CamoufoxLooks(page, None, lambda *_: None)
+    cut = sum([(await camoufox.look())[1] for _ in range(looks)])
+    assert cut + (await camoufox.last_look())[1] == missing
+
+
+@pytest.mark.asyncio
 async def test_a_page_that_never_answers_well_is_missing_once(monkeypatch):
     async def look():
         raise RuntimeError("réponse trop profonde")

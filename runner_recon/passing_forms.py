@@ -283,6 +283,7 @@ class _CamoufoxLooks(_Looks):
         self._page, self._label = page, label
         self._received: dict[Any, tuple[str, int]] = {}     # iframe -> document, dernier numéro reçu
         self._silent: dict[Any, float] = {}     # iframe qui n'a pas répondu -> depuis quand
+        self._failing: dict[Any, int] = {}      # iframe -> erreurs de suite
 
     async def look(self) -> tuple[list[PassingForm], int]:
         page, cut = self._page, 0
@@ -304,10 +305,13 @@ class _CamoufoxLooks(_Looks):
             del self._silent[frame]
             cut += 1                    # partie avec ce qu'elle avait relevé
         for frame, answer in zip(frames, answers):
-            if isinstance(answer, asyncio.TimeoutError):
-                self._silent.setdefault(frame, asked)
             if isinstance(answer, BaseException):
-                continue                # hors délai dépassé : elle changeait de document
+                # Une erreur isolée : elle changeait de document. Encore et encore : elle se tait.
+                self._failing[frame] = self._failing.get(frame, 0) + 1
+                if isinstance(answer, asyncio.TimeoutError) or self._failing[frame] >= _MAX_FAILURES:
+                    self._silent.setdefault(frame, asked)
+                continue
+            self._failing.pop(frame, None)
             forms, its_document = answer
             since = self._silent.pop(frame, None)
             # Un document né depuis : celui qui se taisait a emporté ce qu'il avait relevé.
@@ -329,7 +333,10 @@ class _CamoufoxLooks(_Looks):
 
     async def last_look(self) -> tuple[list[PassingForm], int]:
         found, cut = await self.look()
-        return found, cut + len(self._silent)
+        if any(not frame.is_detached() for frame in self._failing if frame not in self._silent):
+            more, cut_again = await self.look()         # elle changeait peut-être de document
+            found, cut = found + more, cut + cut_again
+        return found, cut + len(self._silent.keys() | {f for f in self._failing if not f.is_detached()})
 
 
 class FormWatch:
