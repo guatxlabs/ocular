@@ -34,6 +34,8 @@ _MAX_KEPT_CHARS = 2 * 1024 * 1024       # tous ensemble : leur analyse suit l'é
 _MAX_FIELDS = 1000
 _MAX_NODES = 300_000
 _MAX_RETRIES = 3
+_MAX_FAILURES = 3
+_CLOCKS_S = 0.2                  # Firefox arrondit l'heure de naissance d'un document
 _BINDING = "ocularForm"
 _WORLD = "ocular-forms"          # contexte isolé : son nom et son contenu sont hors de portée de la page
 _READ_ATTRIBUTES = ("type", "name", "action", "method")
@@ -53,12 +55,18 @@ class _Looks:
     def __init__(self) -> None:
         self.late = self.closed_roots = self._was_late = False
         self._answered_at: Optional[float] = None
+        self._failures = 0
+
+    def failed(self) -> bool:
+        """Échoue encore et encore : ce n'est plus une page qui s'en va. Vrai une seule fois."""
+        self._failures += 1
+        return self._failures == _MAX_FAILURES
 
     def displayed(self) -> None:
         self._answered_at = self._answered_at or time.monotonic()
 
     def answered(self) -> None:
-        now = time.monotonic()
+        now, self._failures = time.monotonic(), 0
         self._was_late = self._answered_at is not None and now - self._answered_at > _LATE_S
         self.late = self.late or self._was_late
         self._answered_at = now
@@ -156,15 +164,14 @@ class _ChromiumLooks(_Looks):
         # document, puis après chaque réponse tardive, seul cas où l'on doive le savoir.
         shown = self._shown.get("loaderId")
         whole = self._was_late or shown != self._explored
+        if whole:
+            self._explored = shown
+            self.closed_roots = await self._has_closed_roots() or self.closed_roots
         _, tree, *searches = await asyncio.gather(
-            send("DOM.enable"), send("DOM.getDocument", {"depth": -1, "pierce": True} if whole else {"depth": 0}),
+            send("DOM.enable"), send("DOM.getDocument", {"depth": 0}),
             *(send("DOM.performSearch", {"query": query}) for query in ("<form", "<input")))
         self._learn(tree["root"], None)
         self._root = tree["root"]["nodeId"]
-        if whole:
-            self._explored = shown
-            self.closed_roots = self.closed_roots or any(
-                node.get("shadowRootType") == "closed" for _, node in self._nodes.values())
         cut = sum(search["resultCount"] > _MAX_FIELDS for search in searches)
         answers = await asyncio.gather(*(
             send("DOM.getSearchResults", {"searchId": search["searchId"], "fromIndex": 0,
@@ -212,6 +219,24 @@ class _ChromiumLooks(_Looks):
             node_id = parent
         return above
 
+    async def _has_closed_roots(self) -> bool:
+        """À part de la recherche : une page trop imbriquée fait échouer cette lecture-ci, et elle seule.
+        Dans le doute, il y en a, et la page n'a pas répondu."""
+        try:
+            tree = await self._session.send("DOM.getDocument", {"depth": -1, "pierce": True})
+        except Exception:  # noqa: BLE001 - la réponse ne tient pas dans le protocole
+            self.late = True
+            return True
+        todo = [tree["root"]]
+        while todo:
+            node = todo.pop()
+            if node.get("shadowRootType") == "closed":
+                return True
+            todo += [*node.get("children", ()), *node.get("shadowRoots", ())]
+            if "contentDocument" in node:
+                todo.append(node["contentDocument"])
+        return False
+
     def _in_shadow(self, node_id: int) -> bool:
         above = self._above(node_id)
         return bool(above) and self._nodes.get(above[-1], (None, {}))[1].get("nodeType") == 11
@@ -257,7 +282,7 @@ class _CamoufoxLooks(_Looks):
         super().__init__()
         self._page, self._label = page, label
         self._received: dict[Any, tuple[str, int]] = {}     # iframe -> document, dernier numéro reçu
-        self._silent: set[Any] = set()
+        self._silent: dict[Any, float] = {}     # iframe qui n'a pas répondu -> depuis quand
 
     async def look(self) -> tuple[list[PassingForm], int]:
         page, cut = self._page, 0
@@ -269,17 +294,24 @@ class _CamoufoxLooks(_Looks):
                 frame.evaluate(TAKE_FORMS_JS, [_MAX_AROUND_CHARS, _MAX_KEPT, *self._received.get(frame, ("", 0))]), _FRAME_TIMEOUT_S)
         if main not in frames:
             return [], 0
+        asked = time.time()
         # Une iframe muette ou détachée n'empêche pas de lire les autres.
         answers = await asyncio.gather(*map(ask, frames), return_exceptions=True)
         shown = answers[frames.index(main)]
         document, address = (None if isinstance(shown, BaseException) else str(shown[1])), str(page.url)
         found = []
+        for frame in [f for f in self._silent if f.is_detached()]:
+            del self._silent[frame]
+            cut += 1                    # partie avec ce qu'elle avait relevé
         for frame, answer in zip(frames, answers):
+            if isinstance(answer, asyncio.TimeoutError):
+                self._silent.setdefault(frame, asked)
             if isinstance(answer, BaseException):
-                self._silent.add(frame)
-                continue
-            self._silent.discard(frame)
+                continue                # hors délai dépassé : elle changeait de document
             forms, its_document = answer
+            since = self._silent.pop(frame, None)
+            # Un document né depuis : celui qui se taisait a emporté ce qu'il avait relevé.
+            cut += since is not None and float(its_document) / 1000 > since + _CLOCKS_S
             same, last = self._received.get(frame, ("", 0))
             last = last if same == its_document else 0
             for number, html, in_shadow in forms:
@@ -297,7 +329,7 @@ class _CamoufoxLooks(_Looks):
 
     async def last_look(self) -> tuple[list[PassingForm], int]:
         found, cut = await self.look()
-        return found, cut + sum(not frame.is_detached() for frame in self._silent)
+        return found, cut + len(self._silent)
 
 
 class FormWatch:
@@ -362,7 +394,7 @@ class FormWatch:
                 looks.answered()
                 self._tell(found, cut)
             except Exception:  # noqa: BLE001 - page partie, morte ou figée : la prochaine le dira
-                pass
+                self.missing += looks.failed() and not page.is_closed()
             finally:                    # interrompu à la fin de l'observation : retenu aussi
                 after = self._departures()
                 # Une réponse reçue PENDANT le départ n'a pas été retenue par lui.

@@ -33,6 +33,10 @@ const w = new Worker(URL.createObjectURL(new Blob(["postMessage(navigator.userAg
 w.onmessage = (e) => { document.title = JSON.stringify({agent: navigator.userAgent, worker: e.data, pilote: navigator.webdriver,
   marques: (navigator.userAgentData?.brands || []).map((b) => b.brand), wasm: typeof WebAssembly}); };
 </script>""",
+    # Un arbre trop imbriqué pour être lu d'un coup ; le porteur du shadow root s'en va avec le formulaire.
+    "/profonde": PASSING % b"document.getElementById('h').attachShadow({mode: 'closed'})" + b"""<script>
+let fond = document.body; for (let i = 0; i < 300; i++) fond = fond.appendChild(document.createElement("b"));
+setTimeout(() => { document.getElementById("h").remove(); }, 6000)</script>""",
     "/perdue": b"<title>non</title><p>Une page ordinaire, avec assez de mots.</p>",
 })
 class H2(H):
@@ -61,7 +65,7 @@ def seen(tmp_path_factory):
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
     names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
-             "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs"]
+             "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -114,6 +118,10 @@ def test_a_page_kept_out_of_reach_while_it_leaves_still_tells(seen, name):
     # Chromium ne la laisse pas lire pendant ce départ : l'observateur posé dedans, lui, a parlé.
     page = json.loads(seen[0][name])
     assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1
+
+
+def test_a_page_too_deep_to_be_read_at_once_still_tells(seen):
+    assert json.loads(seen[0]["profonde"])["verdict"] == "malicious"
 
 
 def test_a_new_address_is_not_a_new_document(seen):

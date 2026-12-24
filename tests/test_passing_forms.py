@@ -80,9 +80,9 @@ async def test_a_closed_shadow_asked_too_late_is_missing(monkeypatch, closed_roo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovers", [True, False])
-async def test_a_lost_answer_is_asked_again(monkeypatch, recovers):
-    """La réponse perdue n'est pas oubliée par la page ; si elle ne revient jamais, elle manque."""
+@pytest.mark.parametrize("then,missing", [("answers", 0), ("silent", 1), ("detached", 1), ("replaced", 1)])
+async def test_a_lost_answer_is_asked_again(monkeypatch, then, missing):
+    """La réponse perdue n'est pas oubliée par la page ; si elle ne peut plus revenir, elle manque."""
     asked = []
 
     class Frame:
@@ -92,18 +92,34 @@ async def test_a_lost_answer_is_asked_again(monkeypatch, recovers):
             return False
 
         async def evaluate(self, _js, args):
+            return [], "1"
+
+    class Inside(Frame):
+        def is_detached(self):
+            return then == "detached" and len(asked) >= 2
+
+        async def evaluate(self, _js, args):
             asked.append(args[2:])
-            if len(asked) == 2 or (len(asked) > 2 and not recovers):
+            if len(asked) == 2 or (len(asked) > 2 and then == "silent"):
                 await asyncio.sleep(10)
-            return [[n, f"<form>{n}", False] for n in range(1, len(asked) + 1) if n > args[3]], "d"
+            born = "9e15" if then == "replaced" and len(asked) > 2 else "1"
+            return [[n, f"<form>{n}", False] for n in range(1, len(asked) + 1) if n > args[3]], born
     monkeypatch.setattr(passing_forms, "_PERIOD_S", 0.01)
     monkeypatch.setattr(passing_forms, "_FRAME_TIMEOUT_S", 0.05)
     page = _Page()
-    page.main_frame = Frame()
-    page.frames = [page.main_frame]
+    page.main_frame, inside = Frame(), Inside()
+    page.frames = [page.main_frame, inside]
     watch = await _run(FormWatch("camoufox", lambda: [page]))
-    assert asked[:3] == [["", 0], ["d", 1], ["d", 1]]
-    assert len(watch.shown) == (len(asked) if recovers else 1) and watch.missing == (not recovers)
+    assert asked[:3] == [["", 0], ["1", 1], ["1", 1]] and watch.missing == missing
+    if then == "answers":
+        assert len(watch.shown) == len(asked)
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_never_answers_well_is_missing_once(monkeypatch):
+    async def look():
+        raise RuntimeError("réponse trop profonde")
+    assert (await _run(_watch(monkeypatch, look))).missing == 1
 
 
 @pytest.mark.asyncio
