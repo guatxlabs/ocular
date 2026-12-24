@@ -81,6 +81,7 @@ _DOWNLOAD_TIMEOUT_S = 15
 _SESSION_DOWNLOAD_TIMEOUT_S = 60
 _FRAME_TIMEOUT_S = 2
 _PIERCE_TIMEOUT_S = 5            # 60 000 nœuds : 1,5 s
+_DOCUMENT_ID_TIMEOUT_S = 2
 _MAX_CLOSED_ROOTS = 200
 _POLL_S = 0.25
 # Silence réseau au-delà duquel une page est tenue pour calme. Couvre l'écart
@@ -95,8 +96,8 @@ class Observed(NamedTuple):
     documents: list[tuple[str, str]]   # (source, html) hors document principal
     dropped: int
     yara: Optional[YaraScan] = None    # ce que les scripts et les fichiers ont déjà donné
-    # Ce que la page montrait à l'ouverture, si elle l'a changé depuis. Source `None` : à la
-    # même adresse, donc le même document (cf. `report.with_earlier`).
+    # Ce que la page montrait à l'ouverture, si elle l'a changé depuis. Source `None` : c'est
+    # le même document (cf. `report.with_earlier`).
     earlier: Optional[tuple[Optional[str], str]] = None
 
 
@@ -687,6 +688,21 @@ async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], 
     joined = {source: "\n".join(parts) for source, parts in texts.items()}
     cut += sum(len(html) > _MAX_DOCUMENT_CHARS for html in joined.values())
     return [(source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut
+
+
+async def document_id(page: Any, engine: str) -> Optional[str]:
+    """Ce qui distingue le DOCUMENT affiché d'un autre, hors de portée de la page : son adresse
+    ne dit rien, `history.pushState` la change sans rien charger. `None` : inconnu."""
+    with contextlib.suppress(Exception):
+        async with asyncio.timeout(_DOCUMENT_ID_TIMEOUT_S):
+            if engine != "chromium":
+                # Camoufox évalue dans un contexte isolé : la page ne peut pas y mentir.
+                return str(await page.evaluate("performance.timeOrigin"))
+            session = await page.context.new_cdp_session(page)
+            tree = await session.send("Page.getFrameTree")
+            await session.detach()
+            return str(tree["frameTree"]["frame"]["loaderId"])
+    return None
 
 
 def _address(popup: Any) -> str:

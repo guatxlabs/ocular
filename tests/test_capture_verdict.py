@@ -227,27 +227,30 @@ _TRAP = ('<p>verify your account</p><form action="https://collecte.example/p"><i
 _PLAIN = b"<p>Une page ordinaire</p>"
 
 
-@pytest.mark.parametrize("shown,first_url,verdict,source", [
-    (_TRAP, "https://page.test/", "malicious", "initial"),                  # effacé
-    (_TRAP, "https://page.test/#a", "malicious", "initial"),                # une ancre n'est pas un départ
-    (_TRAP, "https://avant.test/", "malicious", "https://avant.test/"),     # parti ailleurs
-    ("<script>eval(atob('eA=='))</script>", "https://page.test/", "malicious", None),
+@pytest.mark.parametrize("shown,first_url,other,verdict,source", [
+    (_TRAP, "https://page.test/", False, "malicious", "initial"),                  # effacé
+    (_TRAP, "https://page.test/", True, "malicious", "initial"),                   # rechargé
+    (_TRAP, "https://avant.test/", True, "malicious", "https://avant.test/"),      # parti ailleurs
+    ("<script>eval(atob('eA=='))</script>", "https://page.test/", False, "malicious", None),
+    # `history.pushState` : une autre adresse, mais rien de chargé.
+    ("<script>eval(atob('eA=='))</script>", "https://avant.test/", False, "malicious", None),
     # Le code d'une AUTRE page n'accuse pas celle d'arrivée : même règle que pour une iframe.
-    ("<script>eval(atob('eA=='))</script>", "https://avant.test/", "benign", None),
+    ("<script>eval(atob('eA=='))</script>", "https://avant.test/", True, "benign", None),
 ])
-def test_what_the_page_showed_first_counts(shown, first_url, verdict, source):
+def test_what_the_page_showed_first_counts(shown, first_url, other, verdict, source):
     from runner_recon.report import NOTHING_OBSERVED, dom_info, page_verdict, scan_page, with_earlier
     last = (_PLAIN, "", "https://page.test/")
-    observed = with_earlier(NOTHING_OBSERVED, (shown.encode(), "", first_url), last)
+    observed = with_earlier(NOTHING_OBSERVED, (shown.encode(), "", first_url), last, other)
     assert page_verdict(_PLAIN, scan_page(_PLAIN, observed), observed) == verdict
     assert [f["source"] for f in dom_info(_PLAIN, "", last[2], observed=observed).forms] == ([source] if source else [])
 
 
-def test_an_unchanged_or_unread_first_document_adds_nothing():
-    from runner_recon.report import NOTHING_OBSERVED, with_earlier
+def test_an_unchanged_first_document_adds_nothing_and_an_unread_one_is_missing():
+    from runner_recon.report import NOTHING_OBSERVED, page_verdict, scan_page, with_earlier
     last = (_PLAIN, "", "https://page.test/")
-    for first in (last, (b"", "", "https://page.test/")):
-        assert with_earlier(NOTHING_OBSERVED, first, last) is NOTHING_OBSERVED
+    assert with_earlier(NOTHING_OBSERVED, last, last) is NOTHING_OBSERVED
+    unread = with_earlier(NOTHING_OBSERVED, (b"", "", last[2]), last)
+    assert unread.dropped == 1 and page_verdict(_PLAIN, scan_page(_PLAIN, unread), unread) == "unknown"
 
 
 def test_the_same_clue_in_both_states_is_listed_once():

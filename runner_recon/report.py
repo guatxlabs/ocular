@@ -39,12 +39,26 @@ def _scan(dom_html: bytes) -> HtmlScan:
     return scan_html(dom_html.decode("utf-8", "replace")) if dom_html else HtmlScan([], 0)
 
 
-def with_earlier(observed: Observed, first: tuple[bytes, str, str], last: tuple[bytes, str, str]) -> Observed:
+def with_missing(observed: Observed) -> Observed:
+    """Un document que la page a montré et qu'on n'a pas lu : elle ne peut plus être « benign »."""
+    yara = observed.yara.fork() if observed.yara else YaraScan()
+    yara.skip()
+    return observed._replace(yara=yara, dropped=observed.dropped + 1)
+
+
+def with_earlier(observed: Observed, first: tuple[bytes, str, str], last: tuple[bytes, str, str],
+                 other_document: bool = False) -> Observed:
     """Garde le document lu à l'ouverture (`DOM, titre, adresse`) s'il n'est plus celui de la
-    fin : effacer un faux formulaire, ou partir ailleurs, ne fait pas qu'il n'a pas été montré."""
-    if not first[0] or first[0] == last[0]:
+    fin : effacer un faux formulaire, ou partir ailleurs, ne fait pas qu'il n'a pas été montré.
+    Pas lu, il manque : une page qui se fige à l'ouverture n'est pas innocentée.
+
+    `other_document` : le navigateur en a chargé un autre entre les deux. Dans le doute,
+    c'est la même page, dont tous les indices se corroborent."""
+    if first[0] == last[0]:
         return observed
-    moved = urldefrag(first[2])[0] != urldefrag(last[2])[0]
+    if not first[0]:
+        return with_missing(observed)
+    moved = other_document and urldefrag(first[2])[0] != urldefrag(last[2])[0]
     return observed._replace(earlier=(first[2][:SOURCE_CHARS] if moved else None, first[0].decode("utf-8", "replace")))
 
 

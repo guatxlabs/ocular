@@ -59,6 +59,15 @@ setTimeout(() => { document.body.innerHTML = "<p>Une page ordinaire, avec assez 
     "/etape": b"<!doctype html><title>Etape</title><p>verify your account</p>" + FORM % b"etape" + b"""<script>
 setTimeout(() => { location.href = "/arrivee"; }, 5000)</script>""",
     "/arrivee": b"<!doctype html><title>Arrivee</title><p>Une page ordinaire, avec assez de mots.</p>",
+    # Change d'adresse sans changer de document, et ment sur l'âge de celui-ci.
+    "/adresse": b"""<!doctype html><title>Adresse</title><p>Une page ordinaire, avec assez de mots.</p><script>
+eval(atob("MQ=="));
+Object.defineProperty(window, "performance", {get: () => ({timeOrigin: Math.random(), now: () => 0})});
+setTimeout(() => { history.pushState({}, "", "/autre"); document.documentElement.innerHTML =
+  "<body><p>Une page ordinaire</p><fo" + "rm action='http://adresse.test/p'><input name='carte'></form>"; }, 5000)</script>""",
+    # Se fige plus longtemps que l'écran initial (30 s) et la première lecture (5 s) n'attendent.
+    "/fige": b"""<!doctype html><title>Fige</title><p>Une page ordinaire, avec assez de mots.</p><script>
+setTimeout(() => { const t = Date.now(); while (Date.now() - t < 40000); }, 50)</script>""",
     # Coupé en deux : entier, le formulaire serait lu dans le script lui-même.
     "/ombre": b"""<!doctype html><title>Ombre</title><p>Une page ordinaire, avec assez de mots.</p><div id="h"></div><script>
 document.getElementById("h").attachShadow({mode: "closed"}).innerHTML = "<p>verify your acc" + "ount</p><fo"
@@ -91,7 +100,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("0.0.0.0", 9000), H).serve_forever()
 '''
 
-_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre")
+_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige")
 
 
 @pytest.fixture(scope="module")
@@ -215,3 +224,12 @@ def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(captures, path, ac
     r = captures[path]
     assert r["verdict"] == "malicious"
     assert {f["action"]: f["source"].split(":9000")[-1] for f in r["dom"]["forms"]} == {action: source}
+
+
+def test_a_new_address_is_not_a_new_document(captures):
+    # Un code obscurci, puis un formulaire : une seule page, donc deux indices qui se recoupent.
+    assert captures["/adresse"]["verdict"] == "malicious"
+
+
+def test_a_page_that_blocks_its_first_reading_is_not_cleared(captures):
+    assert captures["/fige"]["verdict"] == "unknown"

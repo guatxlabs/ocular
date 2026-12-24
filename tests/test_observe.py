@@ -429,6 +429,52 @@ async def test_whole_capture_holds_one_deadline(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_busy_page_is_still_read_as_it_opened(monkeypatch):
+    """Occupée au moment de la première lecture, elle y répond pendant l'observation."""
+    import sys
+    import types
+    monkeypatch.setattr(cap, "_FIRST_DOM_TIMEOUT_S", 0.05)
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "1")
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_MAX_S", "1")
+    monkeypatch.setitem(sys.modules, "vision", types.ModuleType("vision"))
+
+    class Page(_Page):
+        reads = 0
+
+        async def goto(self, url, **k):
+            self.fire("framenavigated", self.main_frame)
+
+        async def screenshot(self, **k):
+            return b"png"
+
+        async def evaluate(self, js):
+            return False
+
+        async def title(self):
+            return ""
+
+        async def content(self):
+            Page.reads += 1
+            if Page.reads > 1:
+                return "<p>Une page ordinaire</p>"
+            await asyncio.sleep(0.4)
+            return '<form action="https://collecte.example/p"><input type="password"></form>'
+    page = Page()
+
+    class Ctx:
+        async def new_page(self, *_, **__):
+            return page
+
+    @cap.contextlib.asynccontextmanager
+    async def session():
+        yield Ctx()
+    monkeypatch.setattr(cap, "_camoufox_session", session)
+    monkeypatch.setattr(cap, "_CF_INDICATOR_POLL_ATTEMPTS", 0)
+    result, _ = await asyncio.wait_for(cap.capture_url("https://x.test/"), 10)
+    assert [f["source"] for f in result.dom.forms] == ["initial"] and result.verdict == "suspicious"
+
+
+@pytest.mark.asyncio
 async def test_a_page_that_withholds_its_answer_does_not_stop_the_clock():
     obs, _, _ = _observer()
 

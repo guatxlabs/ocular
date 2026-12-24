@@ -49,7 +49,7 @@ from engine.wrapper import (  # noqa: E402
     emit_wrapper,
 )
 from ocular_settings import capture_observe_seconds, egress_socket  # noqa: E402
-from runner_recon.observe import Observed, PageObserver  # noqa: E402
+from runner_recon.observe import Observed, PageObserver, document_id  # noqa: E402
 from runner_recon.report import (  # noqa: E402
     GOTO_LEFT_THE_PAGE,
     NOTHING_OBSERVED,
@@ -59,6 +59,7 @@ from runner_recon.report import (  # noqa: E402
     scan_page,
     with_dropped,
     with_earlier,
+    with_missing,
 )
 from runner_recon.steps_exec import run_steps  # noqa: E402
 
@@ -67,13 +68,14 @@ Engine = Literal["camoufox", "chromium"]
 # Durée totale visée d'une capture one-shot, lancement compris, sous le timeout du
 # broker (`sandbox/containers.py:TIMEOUTS`, 90 s), et la part que
 # l'observation doit laisser à la suite : DOM, écrans, bilan.
-_CAPTURE_BUDGET_S = 72.0
+_CAPTURE_BUDGET_S = 75.0
 _AFTER_OBSERVATION_S = 30.0
 _FINISH_TIMEOUT_S = 18.0         # un téléchargement en cours a 15 s
 _SCREENSHOT_TIMEOUT_S = 5.0
 # Une page figée ne répond plus à rien. Playwright borne ses écrans, pas ses lectures.
 _FIRST_SCREENSHOT_TIMEOUT_S = 30.0
 _FIRST_DOM_TIMEOUT_S = 5.0
+_REREAD_S = 0.3
 _TURNSTILE_TIMEOUT_S = 40.0      # résolution normale : moins de 20 s
 _ANSWER_TIMEOUT_S = 2.0
 
@@ -438,6 +440,26 @@ async def _capture_dom(page: Any, url: str) -> tuple[bytes, str, str]:
         return b"", "", url
 
 
+async def _first_document(page: Any, url: str, console: list[dict], timeout: float,
+                          engine: str) -> tuple[tuple[bytes, str, str], Optional[str]]:
+    """Le document à l'ouverture, et ce qui l'identifie. Une page qui part ailleurs refuse
+    d'être lue le temps du départ : on relit celle d'arrivée. L'identité se prend APRÈS la
+    lecture : prise entre deux pages, elle les confond au lieu de les séparer à tort."""
+    until = time.monotonic() + timeout
+    while True:
+        first = await bounded_dom(page, url, console, max(0.1, until - time.monotonic()))
+        if first[0] or page.is_closed() or time.monotonic() + _REREAD_S >= until:
+            return first, await document_id(page, engine) if first[0] else None
+        await asyncio.sleep(_REREAD_S)
+
+
+async def _other_document(page: Any, engine: str, first: tuple[bytes, str, str], first_id: Optional[str]) -> bool:
+    """À demander AVANT la dernière lecture, pour la même raison. À la même adresse, la
+    réponse ne changerait rien (cf. `with_earlier`)."""
+    last_id = await document_id(page, engine) if first_id and page.url != first[2] else None
+    return last_id is not None and last_id != first_id
+
+
 async def bounded_dom(page: Any, url: str, console: list[dict],
                        timeout: Optional[float] = None) -> tuple[bytes, str, str]:
     """`_capture_dom` en temps borné, pour les deux chemins : une page peut retenir
@@ -573,6 +595,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
 
     contacts = ContactedHosts()
     page = await browser.new_page(contacts)
+    reading: Optional[asyncio.Task] = None
     try:
         observer = PageObserver(capture, pierce=engine == "chromium")
         observer.attach(page)
@@ -586,21 +609,24 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         def left(reserve: float = 0.0) -> float:
             return max(1.0, started + _CAPTURE_BUDGET_S - reserve - time.monotonic())
 
-        # Document lu dès maintenant, au cas où la page ne se laisserait plus lire à la fin.
-        first = (b"", "", url)
-
-        async def read_now() -> tuple[bytes, str, str]:
-            return await bounded_dom(page, url, [], min(_FIRST_DOM_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
+        # Document demandé dès maintenant : la page peut l'effacer, ou ne plus se laisser lire
+        # à la fin. La demande attend PENDANT l'observation : une page occupée y répond dès
+        # qu'elle se libère, donc avant qu'un visiteur ait pu s'en servir.
+        def read_now() -> asyncio.Task[tuple[tuple[bytes, str, str], Optional[str]]]:
+            return asyncio.create_task(
+                _first_document(page, url, capture.console, left(_AFTER_OBSERVATION_S), engine))
+        opening_seen = True
 
         try:
             png0 = await page.screenshot(full_page=False, timeout=1000 * min(
                 _FIRST_SCREENSHOT_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
             screenshots.append((0, "initial", png0))
-            first = await read_now()
         except Exception as exc:  # noqa: BLE001 - page morte ou figée : le trafic reste
             if shared:
                 raise
             capture.console.append({"level": "warning", "text": f"écran initial: {type(exc).__name__}"})
+            opening_seen = False        # figée tout ce temps : personne n'a vu ce qu'elle montrait
+        reading = read_now()
 
         # Turnstile : détection vision (template matching, retry le temps du
         # rendu async du widget) + mapping viewport->écran + clic OS xdotool +
@@ -615,7 +641,8 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
                     solve_turnstile(page, screenshots, capture.console, vision, next_index=len(screenshots)),
                     min(_TURNSTILE_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
                 if turnstile_solved:
-                    first = await read_now()
+                    reading.cancel()
+                    reading = read_now()
         except NeedsOwnBrowser:
             raise
         except Exception as exc:
@@ -632,6 +659,10 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
                                   min(high, spent + left(_AFTER_OBSERVATION_S)),
                                   expects_redirect=lambda: announces_redirect(page), since=since)
 
+        first, first_id = (b"", "", url), None
+        if (await asyncio.wait({reading}, timeout=min(_FIRST_DOM_TIMEOUT_S, left(_FINISH_TIMEOUT_S))))[0]:
+            first, first_id = reading.result()
+        moved = await _other_document(page, engine, first, first_id)
         last = await bounded_dom(
             page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         unread = not last[0]
@@ -640,11 +671,15 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
-        observed = with_earlier(await observer.finish(min(_FINISH_TIMEOUT_S, left())), first, shown)
+        observed = with_earlier(await observer.finish(min(_FINISH_TIMEOUT_S, left())), first, shown, moved)
+        if not opening_seen:
+            observed = with_missing(observed)
         lost = await _is_lost(page, unread)
         if shared and (lost or unread):
             raise NeedsOwnBrowser(url)
     finally:
+        if reading is not None:
+            reading.cancel()
         if shared:
             # Ferme le CONTEXTE (cookies, stockage, popups), pas seulement la page.
             with contextlib.suppress(Exception):
@@ -807,7 +842,7 @@ async def capture_scripted(
         # (`goto`, clic sur un lien) sont voulues par l'analyste, pas des
         # redirections de la cible.
         redirect_chain = capture.redirect_chain()
-        first = await bounded_dom(page, url, [], _FIRST_DOM_TIMEOUT_S)
+        first, first_id = await _first_document(page, url, capture.console, _FIRST_DOM_TIMEOUT_S, "camoufox")
         journal = await run_steps(
             page, validated_steps, screenshot_cb=screenshot_cb, deadline=deadline,
             on_action=observer.note_action,
@@ -835,9 +870,10 @@ async def capture_scripted(
         # (`_DOM_FINALIZE_TIMEOUT_S`) : sur dépassement, dom vide + warning
         # console, mais on continue jusqu'à `emit_wrapper` (résultat partiel
         # garanti, jamais de stdout vide).
+        moved = await _other_document(page, "camoufox", first, first_id)
         dom_html, title, final_url = last = await bounded_dom(page, url, capture.console)
         browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
-        observed = with_earlier(await observer.finish(_FINISH_TIMEOUT_S), first, last)
+        observed = with_earlier(await observer.finish(_FINISH_TIMEOUT_S), first, last, moved)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 
         builder.set_dom(dom_html)
