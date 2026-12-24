@@ -1,22 +1,23 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Formulaires qu'une page ne montre qu'un moment : dans le document principal, une iframe,
-une popup ou un shadow DOM, même fermé.
+"""Formulaires et textes qu'une page ne montre qu'un moment : dans le document principal, une
+iframe, une popup ou un shadow DOM, même fermé.
 
-Un observateur posé dans la page, en contexte isolé, signale chaque formulaire qui apparaît, et
-on n'en garde que lui et ce qui l'entoure. Interroger la page de l'extérieur ne suffit pas :
+Un observateur posé dans la page, en contexte isolé, signale chaque formulaire qui apparaît, avec
+ce qui l'entoure, et chaque texte qui s'en va. Interroger la page de l'extérieur ne suffit pas :
 huit pages lourdes dans un navigateur retardent chaque réponse de plusieurs secondes. On le fait
-en plus, chaque seconde, pour les shadow roots fermés de Chromium, invisibles à tout script."""
+en plus, chaque seconde, pour les shadow roots que l'observateur ne voit pas naître."""
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
+import re
 import time
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple, Optional
 
-from engine.browser_js import TAKE_FORMS_JS, WATCH_FORMS_JS
+from engine.browser_js import OWN_MARK, SHARE_CLOSED_ROOTS_JS, WATCH_BY_CONSOLE_JS, WATCH_PAGE_JS
 from engine.verdict import SHADOW_SOURCE
 from runner_recon.observe import MAX_FRAMES, SOURCE_CHARS, _quietly
 
@@ -39,6 +40,9 @@ _CLOCKS_S = 0.2                  # Firefox arrondit l'heure de naissance d'un do
 _BINDING = "ocularForm"
 _WORLD = "ocular-forms"          # contexte isolé : son nom et son contenu sont hors de portée de la page
 _READ_ATTRIBUTES = ("type", "name", "action", "method")
+# Écrit dans le HTML de la page, un shadow root ne passe pas par `attachShadow`.
+_WRITTEN_ROOT_RE = re.compile(r"""shadowrootmode\s*=(?!\s*["']?open\b)""", re.IGNORECASE)
+_TYPED_VALUE_RE = re.compile(r"""(<input\b[^<>]{0,4096}?\s)value="[^"]{0,65536}["]""", re.IGNORECASE)
 
 
 class PassingForm(NamedTuple):
@@ -46,6 +50,13 @@ class PassingForm(NamedTuple):
     html: str
     document: Optional[str]         # identité du document principal à ce moment (cf. `observe.document_id`)
     address: str = ""               # la sienne
+
+
+class PassingText(NamedTuple):
+    source: Optional[str]
+    text: str
+    document: Optional[str]
+    address: str = ""
 
 
 class _Looks:
@@ -56,6 +67,7 @@ class _Looks:
         self.late = self.closed_roots = self._was_late = False
         self._answered_at: Optional[float] = None
         self._failures = 0
+        self.since = 0.0                # rien de ce qu'un document né avant a montré ne compte
 
     def failed(self) -> bool:
         """Échoue encore et encore : ce n'est plus une page qui s'en va. Vrai une seule fois."""
@@ -83,12 +95,14 @@ class _Looks:
 
 
 class _ChromiumLooks(_Looks):
-    """Le domaine DOM n'est ouvert que le temps d'une question : entre deux, Chromium enverrait
-    chaque changement de la page, et une page animée en fait des milliers."""
+    """La page montre à l'observateur les shadow roots fermés qu'elle crée. Le domaine DOM n'est
+    ouvert que le temps d'une question : entre deux, Chromium enverrait chaque changement de la page,
+    et une page animée en fait des milliers."""
 
     def __init__(self, page: Any, label: Optional[str], tell: Callable[..., None]) -> None:
         super().__init__()
         self._page, self._label, self._tell = page, label, tell
+        self._written_root = False
         self._session: Any = None
         self._shown: dict = {}                  # le document principal affiché
         self._sent = 0
@@ -115,15 +129,18 @@ class _ChromiumLooks(_Looks):
         session.on("DOM.setChildNodes", lambda e: [self._learn(n, e["parentId"]) for n in e["nodes"]])
         session.on("Runtime.bindingCalled", self._on_form)
         session.on("Page.frameNavigated", lambda e: self._on_document(e["frame"]))
-        source = (f"({WATCH_FORMS_JS})((html, inShadow) => {_BINDING}(JSON.stringify("
-                  f"[html, inShadow, window === window.top ? '' : location.href || 'iframe'])), {_MAX_AROUND_CHARS}, {_MAX_KEPT})")
+        source = (f"({WATCH_PAGE_JS})((kind, value, inShadow) => {_BINDING}(JSON.stringify("
+                  "[kind, value, inShadow, window === window.top ? '' : location.href || 'iframe'])), "
+                  f"{_MAX_AROUND_CHARS}, {_MAX_KEPT}, {OWN_MARK!r})")
         await session.send("Page.enable")
         self._on_document((await session.send("Page.getFrameTree"))["frameTree"]["frame"])
         await asyncio.gather(
             session.send("Runtime.enable"),
             session.send("Runtime.addBinding", {"name": _BINDING, "executionContextName": _WORLD}),
             session.send("Page.addScriptToEvaluateOnNewDocument", {
-                "source": source, "worldName": _WORLD, "runImmediately": True}))
+                "source": source, "worldName": _WORLD, "runImmediately": True}),
+            session.send("Page.addScriptToEvaluateOnNewDocument", {
+                "source": f"{SHARE_CLOSED_ROOTS_JS}({OWN_MARK!r})", "runImmediately": True}))
         self._session = session
 
     def _on_document(self, frame: dict) -> None:
@@ -135,12 +152,12 @@ class _ChromiumLooks(_Looks):
 
     def _on_form(self, event: dict) -> None:
         """Seul le contexte isolé peut appeler : ce n'est pas la page qui parle."""
-        html, in_shadow, frame = json.loads(event["payload"])
-        if html is None:
-            self._tell([], 1)
-        else:
-            self._tell([self._form(frame[:SOURCE_CHARS] or self._label or (SHADOW_SOURCE if in_shadow else None),
-                                   html)])
+        kind, value, in_shadow, frame = json.loads(event["payload"])
+        if kind == "closed":
+            self._has_a_written_root()
+            return
+        source = frame[:SOURCE_CHARS] or self._label or (SHADOW_SOURCE if in_shadow else None)
+        self._tell(*_told(kind, self._form(source, value)))
 
     async def look(self) -> tuple[list[PassingForm], int]:
         try:
@@ -167,6 +184,7 @@ class _ChromiumLooks(_Looks):
         if whole:
             self._explored = shown
             self.closed_roots = await self._has_closed_roots() or self.closed_roots
+            await self._read_what_was_sent()
         _, tree, *searches = await asyncio.gather(
             send("DOM.enable"), send("DOM.getDocument", {"depth": 0}),
             *(send("DOM.performSearch", {"query": query}) for query in ("<form", "<input")))
@@ -237,6 +255,24 @@ class _ChromiumLooks(_Looks):
                 todo.append(node["contentDocument"])
         return False
 
+    def _has_a_written_root(self) -> None:
+        """Fermé et écrit en HTML : l'observateur ne le voit pas, et deux lectures peuvent l'encadrer."""
+        if not self._written_root:
+            self._written_root = True
+            self._tell([], 1)
+
+    async def _read_what_was_sent(self) -> None:
+        """Un shadow root écrit dans le HTML d'un document a pu être retiré : le HTML reçu le dit encore."""
+        frames, trees = [], [(await self._session.send("Page.getFrameTree"))["frameTree"]]
+        while trees and len(frames) <= MAX_FRAMES:
+            tree = trees.pop()
+            frames.append(tree["frame"])
+            trees += tree.get("childFrames", ())
+        sent = await asyncio.gather(*(self._session.send("Page.getResourceContent", {
+            "frameId": frame["id"], "url": frame["url"]}) for frame in frames), return_exceptions=True)
+        if any(_WRITTEN_ROOT_RE.search(answer["content"]) for answer in sent if isinstance(answer, dict)):
+            self._has_a_written_root()
+
     def _in_shadow(self, node_id: int) -> bool:
         above = self._above(node_id)
         return bool(above) and self._nodes.get(above[-1], (None, {}))[1].get("nodeType") == 11
@@ -277,13 +313,39 @@ def _collects(node: dict) -> Optional[str]:
     return repr([attributes.get(key) for key in _READ_ATTRIBUTES])
 
 
+def _told(kind: str, form: PassingForm) -> tuple[list[PassingForm], int, list[PassingText]]:
+    if kind == "text":
+        return [], 0, [PassingText(form.source, form.html, form.document, form.address)]
+    return ([form], 0, []) if kind == "form" else ([], 1, [])
+
+
 class _CamoufoxLooks(_Looks):
+    """L'observateur est posé par le contexte, popups comprises, dès la naissance de chaque document."""
+
     def __init__(self, page: Any, label: Optional[str], tell: Callable[..., None]) -> None:
         super().__init__()
-        self._page, self._label = page, label
-        self._received: dict[Any, tuple[str, int]] = {}     # iframe -> document, dernier numéro reçu
+        self._page, self._label, self._tell = page, label, tell
         self._silent: dict[Any, float] = {}     # iframe qui n'a pas répondu -> depuis quand
         self._failing: dict[Any, int] = {}      # iframe -> erreurs de suite
+
+    async def open(self) -> None:
+        if self._label is not None:
+            return                              # popup : même contexte
+        self._page.context.on("console", self._on_console)
+        arguments = json.dumps([_MAX_AROUND_CHARS, _MAX_KEPT, OWN_MARK])
+        await self._page.context.add_init_script(f"({WATCH_BY_CONSOLE_JS})({arguments})")
+
+    def _on_console(self, message: Any) -> None:
+        said = str(message.text)
+        if not said.startswith(OWN_MARK):
+            return                              # la page, qui ne connaît pas cette marque
+        kind, value, in_shadow, frame, document, address = json.loads(said[len(OWN_MARK):])
+        if kind == "closed" or float(document) / 1000 < self.since - _CLOCKS_S:
+            return                              # ici, aucun shadow root n'est hors de portée
+        page = message.page
+        label = None if page in (None, self._page) else str(page.url or "popup")[:SOURCE_CHARS]
+        source = frame[:SOURCE_CHARS] or label or (SHADOW_SOURCE if in_shadow else None)
+        self._tell(*_told(kind, PassingForm(source, value, None if frame else document, address)))
 
     async def look(self) -> tuple[list[PassingForm], int]:
         page, cut = self._page, 0
@@ -292,15 +354,12 @@ class _CamoufoxLooks(_Looks):
 
         async def ask(frame: Any) -> Any:
             return await asyncio.wait_for(
-                frame.evaluate(TAKE_FORMS_JS, [_MAX_AROUND_CHARS, _MAX_KEPT, *self._received.get(frame, ("", 0))]), _FRAME_TIMEOUT_S)
+                frame.evaluate(WATCH_BY_CONSOLE_JS, [_MAX_AROUND_CHARS, _MAX_KEPT, OWN_MARK]), _FRAME_TIMEOUT_S)
         if main not in frames:
             return [], 0
         asked = time.time()
         # Une iframe muette ou détachée n'empêche pas de lire les autres.
         answers = await asyncio.gather(*map(ask, frames), return_exceptions=True)
-        shown = answers[frames.index(main)]
-        document, address = (None if isinstance(shown, BaseException) else str(shown[1])), str(page.url)
-        found = []
         for frame in [f for f in self._silent if f.is_detached()]:
             del self._silent[frame]
             cut += 1                    # partie avec ce qu'elle avait relevé
@@ -312,24 +371,10 @@ class _CamoufoxLooks(_Looks):
                     self._silent.setdefault(frame, asked)
                 continue
             self._failing.pop(frame, None)
-            forms, its_document = answer
             since = self._silent.pop(frame, None)
-            # Un document né depuis : celui qui se taisait a emporté ce qu'il avait relevé.
-            cut += since is not None and float(its_document) / 1000 > since + _CLOCKS_S
-            same, last = self._received.get(frame, ("", 0))
-            last = last if same == its_document else 0
-            for number, html, in_shadow in forms:
-                if number <= last:
-                    continue            # déjà reçu : l'accusé de réception s'était perdu
-                last = number
-                if html is None:
-                    cut += 1
-                    continue
-                source = (str(frame.url or "iframe")[:SOURCE_CHARS] if frame != main
-                          else self._label or (SHADOW_SOURCE if in_shadow else None))
-                found.append(PassingForm(source, html, document, address))
-            self._received[frame] = (its_document, last)
-        return found, cut
+            # Un document né depuis : celui qui se taisait a pu montrer ce que personne n'a vu.
+            cut += since is not None and float(answer) / 1000 > since + _CLOCKS_S
+        return [], cut
 
     async def last_look(self) -> tuple[list[PassingForm], int]:
         found, cut = await self.look()
@@ -342,11 +387,13 @@ class _CamoufoxLooks(_Looks):
 class FormWatch:
     """`pages` : la page soumise, puis ses popups. `departures` : un départ est-il en cours, et
     combien ont été demandés ; Chromium ne laisse rien lire pendant ce temps. `written` : la page est
-    écrite dans `about:blank`, et non chargée d'une adresse."""
+    écrite dans `about:blank`, et non chargée d'une adresse. `typed` : quelqu'un y saisit, et ce qu'il
+    saisit n'est pas gardé."""
 
     def __init__(self, engine: str, pages: Callable[[], Sequence[Any]],
-                 departures: Callable[[], tuple[bool, int]] = lambda: (False, 0), written: bool = False) -> None:
-        self._written = written
+                 departures: Callable[[], tuple[bool, int]] = lambda: (False, 0), written: bool = False,
+                 typed: bool = False) -> None:
+        self._written, self._typed = written, typed
         self._followed: list[_Looks] = []
         self._looks = _ChromiumLooks if engine == "chromium" else _CamoufoxLooks
         self._pages, self._departures = pages, departures
@@ -357,6 +404,7 @@ class FormWatch:
         self._task: Optional[asyncio.Task] = None
         self._stopped = asyncio.Event()
         self.shown: list[PassingForm] = []
+        self.texts: list[PassingText] = []
         self.missing = 0
 
     async def start(self) -> None:
@@ -416,16 +464,25 @@ class FormWatch:
         return self.missing + sum(
             looks.late and (closed_roots or looks.closed_roots) for looks in self._followed if self._holds_back)
 
-    def _tell(self, found: Sequence[PassingForm], cut: int = 0) -> None:
+    def forget(self) -> None:
+        """L'analyste demande une autre adresse : rien de ce qu'il a vu avant n'accuse celle-ci."""
+        self.shown, self.texts, self.missing, self._chars = [], [], 0, 0
+        for looks in self._followed:
+            looks.since = time.time()
+
+    def _tell(self, found: Sequence[PassingForm], cut: int = 0, texts: Sequence[PassingText] = ()) -> None:
         self.missing += cut
-        for form in found:
-            if form in self.shown:
+        for told, kept in [*((form, self.shown) for form in found), *((text, self.texts) for text in texts)]:
+            if self._typed and isinstance(told, PassingForm):
+                told = told._replace(html=_TYPED_VALUE_RE.sub(r"\1", told.html))
+            if told in kept:
                 continue
-            if len(self.shown) >= _MAX_KEPT or self._chars + len(form.html) > _MAX_KEPT_CHARS:
+            size = len(told[1])
+            if len(kept) >= _MAX_KEPT or self._chars + size > _MAX_KEPT_CHARS:
                 self.missing += 1
                 return
-            self._chars += len(form.html)
-            self.shown.append(form)
+            self._chars += size
+            kept.append(told)
 
     async def stop(self) -> None:
         if self._stopped.is_set():

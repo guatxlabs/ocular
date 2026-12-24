@@ -40,6 +40,15 @@ setTimeout(() => { lieu.innerHTML = "<p>verify your acc" + "ount</p><fo"
   + "<input name=localName><input name=outerHTML><input name=parentNode><input name=getAttribute></form>"
   + "<img name=querySelectorAll id=nodeType>"; }, 3000);
 setTimeout(() => { lieu.innerHTML = ""; }, 6000);</script>"""
+BRIEF = b"""<!doctype html><title>Bref</title><p>Une page ordinaire, avec assez de mots.</p><div id="h"></div><script>
+setTimeout(() => { %s.innerHTML = "<p>verify your acc" + "ount</p><fo"
+  + "rm action='http://bref.test/p'><input type='pass" + "word'></form>";
+  setTimeout(() => { %s; }, 400); }, 3300);</script>"""
+ALERT = b"""<!doctype html><title>Alerte</title><p>Une page ordinaire, avec assez de mots.</p>
+<form action="/entrer"><input type="password"></form><p id="t">Bienvenue parmi nous</p><script>
+const t = document.getElementById("t");
+setTimeout(() => { t.innerHTML = "Votre comp" + "te sera <b>suspen" + "du</b> ce soir"; }, 2500);
+setTimeout(() => { t.textContent = "Bienvenue parmi nous"; }, 4500);</script>"""
 PAGES = {
     "/hop": b"""<!doctype html><title>Leurre</title><script src="/ext.js"></script>
 <iframe src="/cadre"></iframe><div id="h"></div><script>
@@ -100,6 +109,18 @@ document.getElementById("h").attachShadow({mode: "closed"}).innerHTML = "<p>veri
     # D'un autre site : hors d'atteinte si Chromium lui donnait un processus à part.
     "/passe-ailleurs": b"""<!doctype html><title>Ailleurs</title><p>Une page ordinaire, avec assez de mots.</p>
 <iframe sandbox="allow-scripts allow-forms" src="http://ailleurs.test:9000/passe-page"></iframe>""",
+    # Montrés moins longtemps qu'il ne s'écoule entre deux lectures, puis emportés par le départ de l'iframe.
+    "/bref": BRIEF % (b"document.getElementById('h')", b"location.href = '/calme'"),
+    "/bref-ombre": BRIEF % (b"document.getElementById('h').attachShadow({mode: 'closed'})", b"location.href = '/calme'"),
+    # Un shadow root posé sur un élément déjà là ne se signale pas.
+    "/bref-vide": BRIEF % (b"(window.r = document.getElementById('h').attachShadow({mode: 'closed'}))", b"r.innerHTML = ''"),
+    "/bref-cadre": b"""<!doctype html><title>Cadre</title><p>Une page ordinaire, avec assez de mots.</p>
+<iframe src="/bref"></iframe>""",
+    "/bref-cadre-ombre": b"""<!doctype html><title>Cadre</title><p>Une page ordinaire, avec assez de mots.</p>
+<iframe src="/bref-ombre"></iframe>""",
+    # Le formulaire reste, le texte qui presse passe.
+    "/alerte": ALERT, "/alerte-cadre": b"""<!doctype html><title>Cadre</title><p>Une page ordinaire, avec assez de mots.</p>
+<iframe src="/alerte"></iframe>""",
     # Montré pendant un départ, une fois la page déjà lue.
     "/passe-depart": PASSING % b"document.getElementById('h')"
         + b"<script>setTimeout(() => { location.href = '/lente'; }, 2500)</script>",
@@ -139,7 +160,8 @@ http.server.ThreadingHTTPServer(("0.0.0.0", 9000), H).serve_forever()
 '''
 
 _PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige", "/attente", "/retenue", "/impasse",
-          "/passe-page", "/passe-ombre", "/passe-cadre", "/passe-depart", "/passe-ailleurs")
+          "/passe-page", "/passe-ombre", "/passe-cadre", "/passe-depart", "/passe-ailleurs",
+          "/bref-vide", "/bref-cadre", "/bref-cadre-ombre", "/alerte", "/alerte-cadre")
 
 
 @pytest.fixture(scope="module")
@@ -265,6 +287,9 @@ def test_quiet_page_stays_benign(captures):
     ("/passe-ombre", "http://passe.test/p", "shadow-dom"),
     ("/passe-cadre", "http://passe.test/p", "/passe-page"),
     ("/passe-ailleurs", "http://passe.test/p", "/passe-page"),
+    ("/bref-vide", "http://bref.test/p", "shadow-dom"),
+    ("/bref-cadre", "http://bref.test/p", "/bref"),
+    ("/bref-cadre-ombre", "http://bref.test/p", "/bref-ombre"),
 ])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(captures, path, action, source):
     r = captures[path]
@@ -280,3 +305,10 @@ def test_a_new_address_is_not_a_new_document(captures):
 
 def test_a_page_that_blocks_its_first_reading_is_not_cleared(captures):
     assert captures["/fige"]["verdict"] == "unknown"
+
+
+@pytest.mark.parametrize("path", ["/alerte", "/alerte-cadre"])
+def test_a_text_that_hurries_counts_even_once_gone(captures, path):
+    """Seul, un champ de mot de passe n'accuse personne."""
+    r = captures[path]
+    assert "Account suspended text" in {f["rule"] for f in r["static_findings"]} and r["verdict"] == "suspicious"

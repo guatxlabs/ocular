@@ -913,6 +913,8 @@ async def capture_scripted(
 
         openings = _Openings(page, url, capture.console, "camoufox")
         openings.watch(_FIRST_DOM_TIMEOUT_S)
+        forms = FormWatch("camoufox", lambda: [page, *observer.popups], typed=True)
+        await forms.start()
         await _open_page(page, url, timeout_ms, capture.console, contacts)
         await openings.read(_FIRST_DOM_TIMEOUT_S)
 
@@ -968,11 +970,13 @@ async def capture_scripted(
         # (`_DOM_FINALIZE_TIMEOUT_S`) : sur dépassement, dom vide + warning
         # console, mais on continue jusqu'à `emit_wrapper` (résultat partiel
         # garanti, jamais de stdout vide).
+        await forms.stop()
         last_id = await document_id(page, "camoufox")
         dom_html, title, final_url = last = await bounded_dom(page, url, capture.console)
         browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         observed = with_earlier(await observer.finish(_FINISH_TIMEOUT_S),
                                 await openings.documents(_ANSWER_TIMEOUT_S), last, last_id)
+        observed = with_passing(observed, forms, last, last_id)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 
         builder.set_dom(dom_html)

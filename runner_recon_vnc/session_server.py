@@ -44,7 +44,8 @@ from engine.result import Download, Incomplete, OcularResult, StealthInfo, Trunc
 from engine.urlnorm import url_input_hash
 from engine.verdict import compute_capture_verdict, worst_verdict, yara_verdict
 from engine.wrapper import NetworkCapture, ResultBuilder, wrapper_payload
-from runner_recon.observe import Observed, PageObserver
+from runner_recon.observe import Observed, PageObserver, document_id
+from runner_recon.passing_forms import FormWatch
 from runner_recon.report import (
     GOTO_LEFT_THE_PAGE,
     NOTHING_OBSERVED,
@@ -53,6 +54,7 @@ from runner_recon.report import (
     page_verdict,
     scan_page,
     with_dropped,
+    with_passing,
 )
 
 
@@ -140,6 +142,8 @@ _state: dict[str, Any] = {
     "guard": None, "boot_error": None,
     # Ce que la page fait hors de son document, les hôtes qu'elle joint, et ses relais.
     "observer": None, "contacts": None, "routed": None,
+    # Ce qu'elle ne montre qu'un moment, depuis la dernière adresse demandée.
+    "forms": None,
 }
 
 # Sérialise `_ensure_browser` : depuis que le navigateur démarre à l'amorçage,
@@ -314,7 +318,9 @@ async def _launch_browser() -> None:
     cap = NetworkCapture(keep="last")
     observer = PageObserver(cap, interactive=True, run=_bounded_scan)
     observer.attach(page)
-    _state.update(cm=cm, page=page, cap=cap, observer=observer, contacts=contacts, routed=routed)
+    forms = FormWatch("camoufox", lambda: [page, *observer.popups], typed=True)
+    await forms.start()
+    _state.update(forms=forms, cm=cm, page=page, cap=cap, observer=observer, contacts=contacts, routed=routed)
     # Le plein écran de la fenêtre est assuré par matchbox-window-manager, démarré
     # dans entrypoint_vnc.sh (kiosk) : la fenêtre couvre exactement l'Xvfb (défaut
     # 1920x1080, OCULAR_SESSION_SCREEN), plus de crop bas/droite. Rien à faire ici.
@@ -354,6 +360,18 @@ def _what_is_missing(page: Any) -> Optional[Incomplete]:
     return "no_egress" if contacts and contacts.filter_lost else None
 
 
+def _forget_what_was_shown() -> bool:
+    forms = _state.get("forms")
+    if forms is not None:
+        forms.forget()
+    return forms is not None
+
+
+def _with_what_was_shown(observed: Observed, dom: bytes, url: str, last_id: Optional[str]) -> Observed:
+    forms = _state.get("forms")
+    return with_passing(observed, forms, (dom, "", url), last_id) if forms is not None else observed
+
+
 @app.post("/goto", dependencies=[Depends(require_session_secret)])
 async def goto(body: dict[str, Any]) -> dict[str, Any]:
     # Valider AVANT de démarrer le navigateur / muter l'état : un body sans `url`
@@ -363,6 +381,7 @@ async def goto(body: dict[str, Any]) -> dict[str, Any]:
         return JSONResponse({"error": "url requis"}, status_code=400)
     await _ensure_browser()
     _state["target"], _state["kind"] = url, "url"
+    _forget_what_was_shown()
     try:
         await _state["page"].goto(url, wait_until="domcontentloaded", timeout=45000)
     except Exception as exc:  # pragma: no cover - dépend du réseau/cible réelle
@@ -381,6 +400,10 @@ async def load(body: dict[str, Any]) -> dict[str, Any]:
     await _ensure_browser()
     _state["target"], _state["kind"] = "inline-html", "html"
     _state["html_input"] = html
+    if _forget_what_was_shown():
+        # Dans un document neuf : écrit par-dessus la page d'avant, il hériterait de son adresse.
+        with contextlib.suppress(Exception):
+            await _state["page"].goto("about:blank", timeout=5000)
     if _state.get("observer"):
         _state["observer"].note_document()
     try:
@@ -418,9 +441,10 @@ async def load(body: dict[str, Any]) -> dict[str, Any]:
 _LIVE_ANALYSIS: dict[str, dict[str, Any]] = {}
 
 
-def _analyze_dom(dom: str, documents: list[tuple[str, str]], url: str) -> dict[str, Any]:
+def _analyze_dom(dom: str, seen: Observed, url: str) -> dict[str, Any]:
     """Analyse complète de ce qui est à l'écran : le document courant, son shadow DOM,
-    ses iframes et ses fenêtres, lus et jugés comme par `/capture`. SYNCHRONE et pure : appelée via
+    ses iframes et ses fenêtres, avec ce qu'ils n'ont montré qu'un moment, lus et jugés
+    comme par `/capture`. SYNCHRONE et pure : appelée via
     `run_in_threadpool` pour ne jamais tenir la boucle d'évènements (celle qui
     pilote Camoufox et sert `/health`, `/goto`, `/capture`).
 
@@ -435,7 +459,6 @@ def _analyze_dom(dom: str, documents: list[tuple[str, str]], url: str) -> dict[s
     Le verdict, lui, porte sur toutes les règles vues : en noyer une sous les
     répétitions d'une autre ne la fait pas disparaître."""
     page = dom.encode("utf-8", "replace")
-    seen = NOTHING_OBSERVED._replace(documents=documents)
     scan, info = scan_page(page, seen), dom_info(page, "", url, observed=seen)
     kept = scan.findings[:max_findings()]
     return {
@@ -509,7 +532,7 @@ def _no_analysis() -> dict[str, Any]:
             "forms": [], "mailtos": [], "yara": [], "verdict": "unknown"}
 
 
-async def _live_analysis(dom: str, documents: list[tuple[str, str]], url: str) -> tuple[dict[str, Any], bool]:
+async def _live_analysis(dom: str, seen: Observed, url: str) -> tuple[dict[str, Any], bool]:
     """`_analyze_dom` mémoïsé sur l'empreinte de ce qu'il lit, déporté hors de la
     boucle, à UNE SEULE analyse en vol pour tout le conteneur.
 
@@ -525,7 +548,7 @@ async def _live_analysis(dom: str, documents: list[tuple[str, str]], url: str) -
     une optimisation. Le réseau et la console, eux, restent ceux du tour courant
     (ils viennent du tampon de capture, pas de l'analyse)."""
     # `repr` sépare les morceaux : du texte ne passe pas d'un document à l'autre sans être vu.
-    digest = hashlib.sha256(repr((url, dom, documents)).encode("utf-8", "replace")).hexdigest()
+    digest = hashlib.sha256(repr((url, dom, seen.documents, seen.earlier, seen.texts)).encode("utf-8", "replace")).hexdigest()
     cached = _LIVE_ANALYSIS.get(digest)
     if cached is not None:
         return cached, False
@@ -540,7 +563,7 @@ async def _live_analysis(dom: str, documents: list[tuple[str, str]], url: str) -
         if _LIVE_ANALYSIS or running is None:
             return _last_analysis(), True
     if running is None:
-        running = _LIVE_INFLIGHT[digest] = asyncio.ensure_future(_analyze(digest, dom, documents, url))
+        running = _LIVE_INFLIGHT[digest] = asyncio.ensure_future(_analyze(digest, dom, seen, url))
         # Consomme un échec que plus personne n'attendrait.
         running.add_done_callback(lambda task: task.cancelled() or task.exception())
     try:
@@ -551,9 +574,9 @@ async def _live_analysis(dom: str, documents: list[tuple[str, str]], url: str) -
         return _last_analysis(), True
 
 
-async def _analyze(digest: str, dom: str, documents: list[tuple[str, str]], url: str) -> dict[str, Any]:
+async def _analyze(digest: str, dom: str, seen: Observed, url: str) -> dict[str, Any]:
     try:
-        analysis = await _bounded_scan(_analyze_dom, dom, documents, url)
+        analysis = await _bounded_scan(_analyze_dom, dom, seen, url)
         _LIVE_ANALYSIS.clear()  # une seule entrée : le DOM courant
         _LIVE_ANALYSIS[digest] = analysis
         return analysis
@@ -573,8 +596,9 @@ _ANALYSIS_WAIT_S = 1.5
 _OBSERVED_TIMEOUT_S = 4.0
 
 
-async def _on_screen(page: Any, observer: Optional[PageObserver]) -> tuple[str, list[tuple[str, str]], int]:
-    """Le document courant ; ceux qu'il embarque ou a ouverts ; combien il en manque."""
+async def _on_screen(page: Any, observer: Optional[PageObserver]) -> tuple[str, Observed, int]:
+    """Le document courant ; ceux qu'il embarque ou a ouverts, et ce qui n'y est plus ; combien il en
+    manque."""
     async def main() -> tuple[str, int]:
         try:
             return await asyncio.wait_for(page.content(), _CONTENT_TIMEOUT_S), 0
@@ -586,8 +610,10 @@ async def _on_screen(page: Any, observer: Optional[PageObserver]) -> tuple[str, 
             return await observer.documents() if observer else ([], 0)
         except Exception:  # noqa: BLE001 - page morte
             return [], 1
-    (dom, unread), (documents, missing) = await asyncio.gather(main(), others())
-    return dom, documents, unread + missing
+    (dom, unread), (documents, missing), last_id = await asyncio.gather(main(), others(), document_id(page, "camoufox"))
+    seen = _with_what_was_shown(NOTHING_OBSERVED._replace(documents=documents), dom.encode("utf-8", "replace"),
+                                str(getattr(page, "url", "") or ""), last_id)
+    return dom, seen, unread + missing + seen.dropped
 
 
 def _unseen_hosts() -> list[str]:
@@ -807,9 +833,9 @@ async def live() -> dict[str, Any]:
         }
 
     observer = _state.get("observer")
-    dom, documents, missing = await _on_screen(page, observer)
+    dom, on_screen, missing = await _on_screen(page, observer)
 
-    analysis, stale = await _live_analysis(dom, documents, str(getattr(page, "url", "") or ""))
+    analysis, stale = await _live_analysis(dom, on_screen, str(getattr(page, "url", "") or ""))
     network = cap.network if cap else []
     console = cap.console if cap else []
     forms, mailtos = analysis["forms"], analysis["mailtos"]
@@ -897,6 +923,7 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
         browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         observer = _state.get("observer")
         observed = await observer.finish(_OBSERVED_TIMEOUT_S, final=False) if observer else NOTHING_OBSERVED
+        observed = _with_what_was_shown(observed, dom, final, await document_id(page, "camoufox"))
     except Exception as exc:  # pragma: no cover - dépend de l'état réel de la page
         return JSONResponse({"error": type(exc).__name__}, status_code=502)
 

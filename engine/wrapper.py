@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel
 
+from engine.browser_js import OWN_MARK
 from engine.result import (
     DEFAULT_CLIP_COUNTER,
     FIELD_VOLUME,
@@ -672,6 +673,8 @@ class NetworkCapture:
                 entry["status"] = resp.status
 
         def _on_console(msg: Any) -> None:
+            if str(msg.text).startswith(OWN_MARK):
+                return              # nos scripts, pas la page
             entry = {"level": msg.type, "text": msg.text}
             self.clip(entry, ConsoleEntry)
             self._admit("console", entry, _max_console_entries())

@@ -5,11 +5,16 @@ sont couverts par les tests d'intégration des captures."""
 from __future__ import annotations
 
 import asyncio
+import json
+import time
+from types import SimpleNamespace
 
 import pytest
 
+from engine.browser_js import OWN_MARK
+
 from runner_recon import passing_forms
-from runner_recon.passing_forms import FormWatch, PassingForm
+from runner_recon.passing_forms import FormWatch, PassingForm, PassingText
 from runner_recon.report import NOTHING_OBSERVED, dom_info, page_verdict, scan_page, with_passing
 
 _TRAP = '<p>verify your account</p><form action="http://x.test/p"><input type="password"></form>'
@@ -17,8 +22,22 @@ _PLAIN = b"<html><body><p>Une page ordinaire, avec assez de mots.</p></body></ht
 _LAST = (_PLAIN, "", "https://site.test/")
 
 
+class _Context:
+    def __init__(self):
+        self.say = None
+
+    def on(self, _event, listener):
+        self.say = lambda text, page=None: listener(SimpleNamespace(text=text, page=page))
+
+    async def add_init_script(self, _script):
+        pass
+
+
 class _Page:
     url = "https://site.test/"
+
+    def __init__(self):
+        self.context = _Context()
 
     def is_closed(self) -> bool:
         return False
@@ -81,8 +100,8 @@ async def test_a_closed_shadow_asked_too_late_is_missing(monkeypatch, closed_roo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("then,missing", [("answers", 0), ("silent", 1), ("detached", 1), ("replaced", 1)])
-async def test_a_lost_answer_is_asked_again(monkeypatch, then, missing):
-    """La réponse perdue n'est pas oubliée par la page ; si elle ne peut plus revenir, elle manque."""
+async def test_a_silent_frame_is_missing_unless_it_speaks_again(monkeypatch, then, missing):
+    """Un shadow root posé sur un élément déjà là n'est vu qu'en reparcourant la page."""
     asked = []
 
     class Frame:
@@ -91,28 +110,62 @@ async def test_a_lost_answer_is_asked_again(monkeypatch, then, missing):
         def is_detached(self):
             return False
 
-        async def evaluate(self, _js, args):
-            return [], "1"
+        async def evaluate(self, _js, _args):
+            return "1"
 
     class Inside(Frame):
         def is_detached(self):
             return then == "detached" and len(asked) >= 2
 
-        async def evaluate(self, _js, args):
-            asked.append(args[2:])
+        async def evaluate(self, _js, _args):
+            asked.append(1)
             if len(asked) == 2 or (len(asked) > 2 and then == "silent"):
                 await asyncio.sleep(10)
-            born = "9e15" if then == "replaced" and len(asked) > 2 else "1"
-            return [[n, f"<form>{n}", False] for n in range(1, len(asked) + 1) if n > args[3]], born
+            return "9e15" if then == "replaced" and len(asked) > 2 else "1"
     monkeypatch.setattr(passing_forms, "_PERIOD_S", 0.01)
     monkeypatch.setattr(passing_forms, "_FRAME_TIMEOUT_S", 0.05)
     page = _Page()
     page.main_frame, inside = Frame(), Inside()
     page.frames = [page.main_frame, inside]
     watch = await _run(FormWatch("camoufox", lambda: [page]))
-    assert asked[:3] == [["", 0], ["1", 1], ["1", 1]] and watch.missing == missing
-    if then == "answers":
-        assert len(watch.shown) == len(asked)
+    assert watch.missing == missing
+
+
+def _said(kind, value, frame="", born=None, in_shadow=False, mark=OWN_MARK):
+    return mark + json.dumps([kind, value, in_shadow, frame, str(1000 * (born or time.time())), "https://site.test/"])
+
+
+@pytest.mark.asyncio
+async def test_only_our_own_messages_are_heard():
+    page = _Page()
+    page.main_frame, page.frames = None, []
+    watch = FormWatch("camoufox", lambda: [page])
+    await watch.start()
+    page.context.say(_said("form", _TRAP, mark="ocular-deviné"))
+    page.context.say(_said("form", _TRAP, frame="https://cadre.test/"))
+    page.context.say(_said("text", "Votre compte est suspendu"))
+    page.context.say(_said("lost", ""))
+    await watch.stop()
+    assert [form.source for form in watch.shown] == ["https://cadre.test/"]
+    assert [told.text for told in watch.texts] == ["Votre compte est suspendu"] and watch.missing == 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_address_forgets_what_the_previous_one_showed():
+    """Même dit en retard, par un document né avant."""
+    page = _Page()
+    page.main_frame, page.frames = None, []
+    watch = FormWatch("camoufox", lambda: [page], typed=True)
+    await watch.start()
+    page.context.say(_said("form", _TRAP))
+    before = time.time() - 5
+    watch.forget()
+    page.context.say(_said("form", _TRAP, born=before))
+    page.context.say(_said("text", "Votre compte est suspendu", born=before))
+    assert not (watch.shown or watch.texts or watch.missing)
+    page.context.say(_said("form", '<input type="password" value="saisi" name="p">'))
+    await watch.stop()
+    assert [form.html for form in watch.shown] == ['<input type="password"  name="p">']
 
 
 @pytest.mark.asyncio
@@ -132,7 +185,7 @@ async def test_a_frame_that_only_fails_is_missing(monkeypatch, failures, looks, 
             self.failures -= 1
             if self.failures >= 0:
                 raise RuntimeError("lecture impossible")
-            return [], "1"
+            return "1"
     page = _Page()
     page.main_frame = Frame(0)
     page.frames = [page.main_frame, Frame(failures)]
@@ -198,3 +251,28 @@ def test_an_earlier_state_of_a_frame_adds_only_what_is_new():
     observed, _ = _judged(PassingForm("https://cadre.test/", _TRAP, "1"), documents=[later])
     alone = scan_page(_PLAIN, NOTHING_OBSERVED._replace(documents=[later]))
     assert len(observed.earlier) == 1 and scan_page(_PLAIN, observed).findings == alone.findings
+
+
+_LOGIN = b'<html><body><form action="/in"><input type="password"></form></body></html>'
+
+
+@pytest.mark.parametrize("source,document,verdict", [
+    (None, "1", "suspicious"),
+    ("shadow-dom", "1", "suspicious"),
+    ("https://cadre.test/", "1", "benign"),       # le champ est dans un autre document
+    (None, "0", "benign"),                        # d'une page quittée depuis
+])
+def test_a_passing_text_weighs_only_where_it_was(source, document, verdict):
+    watch = FormWatch("camoufox", lambda: [])
+    watch.texts = [PassingText(source, "Votre compte est suspendu", document, "https://avant.test/")]
+    observed = with_passing(NOTHING_OBSERVED, watch, (_LOGIN, "", "https://site.test/"), "1")
+    scan = scan_page(_LOGIN, observed)
+    assert page_verdict(_LOGIN, scan, observed) == verdict
+    assert "Account suspended text" in {f.rule for f in scan.findings}
+
+
+def test_code_quoted_in_a_passing_text_accuses_nobody():
+    watch = FormWatch("camoufox", lambda: [])
+    watch.texts = [PassingText(None, "eval(atob('MQ==')) puis unescape('%41') : un cours de JavaScript", "1")]
+    observed = with_passing(NOTHING_OBSERVED, watch, _LAST, "1")
+    assert page_verdict(_PLAIN, scan_page(_PLAIN, observed), observed) == "benign"

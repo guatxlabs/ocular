@@ -78,6 +78,13 @@ const t = setInterval(() => {{ const d = Date.now(); while (Date.now() - d < 200
 </script>""").verdict == "malicious"
 
 
+def test_a_text_that_hurries_counts_even_once_gone(monkeypatch):
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "7")
+    assert _judge("""<form action="/entrer"><input type="password"></form><p id=t></p><script>
+setTimeout(() => { t.textContent = 'Votre comp' + 'te est suspendu' }, 1500);
+setTimeout(() => { t.textContent = '' }, 2600)</script>""").verdict == "suspicious"
+
+
 def test_a_file_made_by_the_page_is_recorded():
     result = _judge("""<script>const a = document.createElement('a'); a.download = 'facture.exe';
 a.href = URL.createObjectURL(new Blob(['MZ' + 'x'.repeat(500)])); document.body.append(a); a.click()</script>""")

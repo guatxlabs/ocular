@@ -47,13 +47,16 @@ import socketserver
 
 HTML = b"""<!doctype html><html><body>
 <form id="f" action="http://efface.test/p" method="post"><input type="password"></form>
-<button id="go" onclick="document.getElementById('f').remove(); fetch('/beacon?x=1').then(function(){
+<button id="go" onclick="montre(); document.getElementById('f').remove(); fetch('/beacon?x=1').then(function(){
   var d = document.createElement('div'); d.id = 'done'; d.textContent = 'done';
   document.body.appendChild(d);
 }).catch(function(e){
   var d = document.createElement('div'); d.id = 'done'; d.textContent = 'error: ' + String(e);
   document.body.appendChild(d);
-})">go</button>
+})">go</button><div id="h"></div>
+<script>function montre() { const h = document.getElementById("h");
+  h.innerHTML = "<fo" + "rm action='http://bref.test/p'><input type='pass" + "word'></form>";
+  setTimeout(() => { h.remove(); }, 400); }</script>
 </body></html>"""
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -187,8 +190,9 @@ def test_scripted_run_captures_post_click_call():
             beacon_reqs = [n for n in result["network"] if "/beacon" in n["url"]]
             assert beacon_reqs, result["network"]
 
-            # Montré à l'ouverture, retiré par le clic : il compte.
-            assert [(f["action"], f["source"]) for f in result["dom"]["forms"]] == [("http://efface.test/p", "initial")]
+            # Montré à l'ouverture et retiré par le clic, ou montré un instant par le clic : il compte.
+            assert [(f["action"], f["source"]) for f in result["dom"]["forms"]] == [
+                ("http://efface.test/p", "initial"), ("http://bref.test/p", "initial")]
             assert result["verdict"] == "suspicious"
 
             # (c) dynamic_steps cohérent : le click ok:true, le capture porte

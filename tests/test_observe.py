@@ -617,6 +617,9 @@ class _SharedPage(_Page):
     async def goto(self, url, **k):
         self.url = url
 
+    async def add_init_script(self, script):
+        pass
+
     async def screenshot(self, **k):
         return b"png"
 

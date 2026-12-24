@@ -99,6 +99,8 @@ class Observed(NamedTuple):
     # Ce que la page montrait à l'ouverture, si elle l'a changé depuis. Source `None` : c'est
     # le même document (cf. `report.with_earlier`).
     earlier: tuple[tuple[Optional[str], str], ...] = ()
+    # Textes qu'elle a montrés un moment, par document.
+    texts: tuple[tuple[Optional[str], str], ...] = ()
 
 
 class PageObserver:

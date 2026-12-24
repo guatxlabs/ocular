@@ -9,6 +9,7 @@ AUCUN contenu utilisateur n'est interpolé dans ces chaînes (elles sont exécut
 telles quelles via `page.evaluate`)."""
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 # Présence d'un challenge Cloudflare Turnstile dans le DOM (booléen).
@@ -42,28 +43,40 @@ SHADOW_HTML_JS = """() => {
 }"""
 
 
-# Signale par `emit(html, dans un shadow root)` chaque formulaire ou champ, dès qu'il apparaît,
-# avec ce qui l'entoure tant que l'ensemble reste sous `around` ; `emit(null)` au-delà de `max`.
+# Ce par quoi nos scripts se font reconnaître : tiré au sort, et jamais à portée de la page.
+OWN_MARK = "ocular-" + secrets.token_hex(16)
+
+# Signale par `emit(genre, valeur, dans un shadow root)` ce que la page ne montre qu'un moment :
+# - `form` : chaque formulaire ou champ, dès qu'il apparaît, avec ce qui l'entoure tant que
+#   l'ensemble reste sous `around` ;
+# - `text` : un texte affiché, quand il s'en va. Celui qui reste se lit à la fin ;
+# - `lost`, `text-lost` : au-delà de `max` formulaires, ou du volume de texte ;
+# - `closed` : la page a de quoi porter un shadow root fermé que personne ne voit d'ici.
 # L'observateur vit avec le document : même effacé aussitôt, sur une machine saturée, un
-# formulaire est vu. À n'évaluer que dans un contexte isolé, où la page ne le voit pas. Rend de
-# quoi reparcourir la page : un shadow root posé sur un élément déjà là ne se signale pas.
+# formulaire est vu. À n'évaluer que dans un contexte isolé, où la page ne le voit pas. Un shadow
+# root posé sur un élément déjà là ne se signale pas : `SHARE_CLOSED_ROOTS_JS` le montre à Chromium,
+# et Firefox, qui les ouvre tous, reparcourt la page cinq fois par seconde. Rend de quoi la
+# reparcourir aussitôt.
 #
 # Un champ nommé `outerHTML` ou `localName` MASQUE cette propriété du formulaire, même en contexte
 # isolé : tout se lit donc par les prototypes.
-WATCH_FORMS_JS = """(emit, around, max) => {
-  const known = new WeakMap(), roots = new WeakSet(), attributes = ['type', 'name', 'action', 'method'];
+WATCH_PAGE_JS = """(emit, around, max, mark) => {
+  const known = new WeakMap(), roots = new WeakSet(), closed = new WeakMap();
+  const attributes = ['type', 'name', 'action', 'method'], told = new Set();
+  const wordless = new Set(['script', 'style', 'noscript', 'template']);
   const getter = (type, name) => {
     const { get } = Object.getOwnPropertyDescriptor(type.prototype, name);
     return (node) => get.call(node);
   };
   const nameOf = getter(Element, 'localName'), outer = getter(Element, 'outerHTML');
-  const inner = getter(ShadowRoot, 'innerHTML'), parentOf = getter(Node, 'parentNode');
+  const inner = getter(ShadowRoot, 'innerHTML'), parentOf = getter(Node, 'parentNode'), hostOf = getter(ShadowRoot, 'host');
   const kindOf = getter(Node, 'nodeType'), connected = getter(Node, 'isConnected');
+  const lastOf = getter(Node, 'lastChild'), before = getter(Node, 'previousSibling'), dataOf = getter(CharacterData, 'data');
   const call = (type, name) => (node, ...rest) => type.prototype[name].call(node, ...rest);
   const read = call(Element, 'getAttribute'), contains = call(Node, 'contains'), rootOf = call(Node, 'getRootNode');
   const all = { 1: call(Element, 'querySelectorAll'), 9: call(Document, 'querySelectorAll'),
                 11: call(DocumentFragment, 'querySelectorAll') };
-  let left = max, sent = 0;
+  let left = max, sent = 0, room = 8 * around;
   const send = (el, inShadow, before) => {
     // Beaucoup de formulaires : de moins en moins de contexte, plutôt que des formulaires perdus.
     const limit = sent < 8 * around ? around : around / 16;
@@ -75,8 +88,8 @@ WATCH_FORMS_JS = """(emit, around, max) => {
     }
     if (html === before) return [at, html];
     sent += html.length;
-    if (html.length <= 16 * around && left-- > 0) emit(html, inShadow);
-    else if (left > -2) { left = -2; emit(null, false); }
+    if (html.length <= 16 * around && left-- > 0) emit('form', html, inShadow);
+    else if (left > -2) { left = -2; emit('lost', '', false); }
     return [at, html];
   };
   const visit = (el, kept) => {
@@ -92,44 +105,182 @@ WATCH_FORMS_JS = """(emit, around, max) => {
     // Le texte qui l'accompagne arrive parfois après lui.
     setTimeout(() => { if (connected(el)) send(el, inShadow, html); }, 700);
   };
+  const shadowOf = (el) => {
+    const shadow = closed.get(el) || el.openOrClosedShadowRoot || el.shadowRoot;
+    return shadow && kindOf(shadow) === 11 ? shadow : null;
+  };
+  const textOf = (node) => {
+    if (typeof node === 'string') return node;
+    const words = [], todo = [node];
+    // Un texte trop long pour être rendu en entier dépasse aussi ce qu'on garde : `tell` le dira.
+    for (let size = 0, seen = 0; todo.length; seen++) {
+      if (size > 8 * around || seen > 200000) return 'x'.repeat(8 * around + 1);
+      const at = todo.pop(), kind = kindOf(at);
+      if (kind === 3) { const text = dataOf(at); words.push(text); size += text.length; continue; }
+      if (kind === 1 && wordless.has(nameOf(at))) continue;
+      for (let child = lastOf(at); child; child = before(child)) todo.push(child);
+      const shadow = kind === 1 && shadowOf(at);
+      if (shadow) todo.push(shadow);
+    }
+    return words.join(' ');
+  };
+  const plain = (nodes) => nodes.map(textOf).join(' ').replace(/\\s+/g, ' ').trim();
+  const tell = (text, inShadow) => {
+    if (text.length < 12 || told.has(text) || room < 0) return;
+    room -= text.length;
+    told.add(text);
+    if (room < 0) emit('text-lost', '', false);
+    // Des morceaux qui se recouvrent : aucune phrase n'est coupée en deux.
+    else for (let at = 0; at === 0 || at + 200 < text.length; at += around - 200) emit('text', text.slice(at, at + around), inShadow);
+  };
   const look = (el, kept) => {
     visit(el, kept);
-    const shadow = el.openOrClosedShadowRoot || el.shadowRoot;
-    if (shadow && kindOf(shadow) === 11) follow(shadow, kept);
+    const shadow = shadowOf(el);
+    if (shadow) follow(shadow, kept);
   };
   const walk = (root, kept) => { for (const el of all[kindOf(root)](root, '*')) look(el, kept); };
   const follow = (root, kept) => {
     if (!roots.has(root)) {
       roots.add(root);
       new MutationObserver((changes) => {
-        const seen = [];
+        const seen = [], gone = [], come = [], never = new Set();
         for (const change of changes) {
+          if (change.target === document) listen();
           // Déjà retiré : jamais affiché, le navigateur n'a pas eu la main entre les deux.
-          if (change.type === 'attributes' && connected(change.target)) visit(change.target, seen);
-          for (const el of change.addedNodes) if (kindOf(el) === 1 && connected(el)) { look(el, seen); walk(el, seen); }
+          if (change.type === 'attributes') { if (connected(change.target)) visit(change.target, seen); continue; }
+          if (change.type === 'characterData') {
+            if (!never.has(change.target)) gone.push(change.oldValue || '');
+            come.push(change.target);
+            continue;
+          }
+          for (const node of change.removedNodes) {
+            if (connected(node) || never.has(node)) continue;
+            gone.push(node);
+            // Parti avec un shadow root que personne n'avait encore vu.
+            if (kindOf(node) === 1) for (const el of [node, ...all[1](node, '*')]) {
+              const shadow = shadowOf(el);
+              if (shadow && !roots.has(shadow)) follow(shadow, seen);
+            }
+          }
+          for (const node of change.addedNodes) {
+            if (!connected(node)) { never.add(node); continue; }
+            come.push(node);
+            if (kindOf(node) === 1) { look(node, seen); walk(node, seen); }
+          }
         }
-      }).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: attributes});
+        if (!gone.length || room < 0) return;
+        const text = plain(gone);
+        if (text.length > 8 * around || !plain(come).includes(text)) tell(text, kindOf(root) === 11);
+      }).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: attributes,
+                        characterData: true, characterDataOldValue: true});
     }
     walk(root, kept);
   };
-  follow(document, []);
-  return () => follow(document, []);
+  // Montré par `SHARE_CLOSED_ROOTS_JS`. Sur `performance` et non sur la fenêtre, dont
+  // `document.open()` retire tous les écouteurs.
+  performance.addEventListener(mark, (event) => {
+    event.stopImmediatePropagation();
+    const root = rootOf(event.relatedTarget);
+    if (kindOf(root) !== 11) {
+      // Du HTML. Le mot en fin de texte : sa valeur viendra d'un autre appel.
+      if (/shadowrootmode\\s*(=(?!\\s*["']?open\\b)|$)/i.test(dataOf(event.relatedTarget))) emit('closed', '', false);
+      return;
+    }
+    closed.set(hostOf(root), root);
+    follow(root, []);
+  });
+  let timer = 0;
+  const again = () => {
+    const start = performance.now();
+    listen();
+    follow(document, []);
+    if (!('openOrClosedShadowRoot' in Element.prototype)) return;
+    clearTimeout(timer);
+    // Une page énorme n'y passe pas plus d'un vingtième de son temps.
+    timer = setTimeout(again, Math.max(200, 20 * (performance.now() - start)));
+  };
+  const leave = () => {
+    again();
+    // Le document principal est lu par ailleurs ; une iframe qui part emporte ce qu'elle montrait.
+    if (window !== window.top) tell(plain([document]), false);
+  };
+  const listen = () => {
+    // Firefox garde la même fenêtre pour le premier vrai document d'une iframe.
+    for (const moment of ['DOMContentLoaded', 'load']) window.addEventListener(moment, again, true);
+    window.addEventListener('pagehide', leave, true);
+  };
+  again();
+  return again;
 }"""
 
-# Camoufox : pas de canal pour signaler, on relève ce qui s'est accumulé. Une réponse peut se
-# perdre : rien n'est oublié avant d'avoir été accusé (`received`, `last`). Rend
-# `[[[numéro, html, dans un shadow root], …], identité du document]`.
-TAKE_FORMS_JS = """([around, max, received, last]) => {
-  // `hasOwn` : un élément de la page nommé ainsi répondrait à la place.
-  if (!Object.hasOwn(globalThis, '__shownForms')) {
-    Object.defineProperty(globalThis, '__shownForms', {value: {found: [], count: 0}});
+# Pour Chromium, où aucun script n'atteint un shadow root fermé qu'il n'a pas créé. Seul script posé
+# dans le monde de la page : il remplace de quoi en créer un, et montre à l'observateur un nœud
+# posé dedans, le temps d'un événement dont elle ne voit rien. Elle peut remarquer le remplacement
+# en le cherchant ; `__proto__: null` l'empêche seulement de s'y glisser. Ce navigateur-là, elle le reconnaît déjà à bien d'autres signes.
+SHARE_CLOSED_ROOTS_JS = """((mark) => {
+  const apply = Reflect.apply, here = window, Shown = Comment, Told = MouseEvent, Hook = Proxy, Trusted = here.TrustedHTML;
+  const getter = (name) => Object.getOwnPropertyDescriptor(here, name).get;
+  const gone = getter('closed'), channel = getter('performance'), parent = getter('parent'), opener = getter('opener');
+  const { appendChild, removeChild } = Node.prototype, { dispatchEvent } = EventTarget.prototype;
+  const { includes, slice } = String.prototype, lower = String.prototype.toLowerCase;
+  // Une fonction prise dans une iframe ou une popup sert encore après leur départ : l'événement va à
+  // la première fenêtre encore là. Lues par nos accesseurs, celles-ci sont hors d'atteinte de la page.
+  const windows = [here], channels = [];
+  for (let i = 0; i < windows.length && i < 20; i++) {
+    try {
+      channels[i] = apply(channel, windows[i], []);
+      const up = apply(parent, windows[i], []), next = up === windows[i] ? apply(opener, up, []) : up;
+      if (next && next.document) windows[i + 1] = next;
+    } catch (e) {}
   }
-  const own = globalThis.__shownForms, id = String(performance.timeOrigin);
-  if (received === id) own.found = own.found.filter(([number]) => number > last);
-  if (own.again) own.again();
-  else own.again = (%s)((html, inShadow) => own.found.push([++own.count, html, inShadow]), around, max);
-  return [own.found, id];
-}""" % WATCH_FORMS_JS
+  const show = (node) => {
+    let at = 0;
+    while (at < channels.length - 1 && apply(gone, windows[at], [])) at++;
+    apply(dispatchEvent, channels[at], [new Told(mark, { __proto__: null, relatedTarget: node })]);
+  };
+  const wrap = (owner, name, after) => {
+    const own = Object.getOwnPropertyDescriptor(owner, name);
+    if (!own || !own.value) return;
+    own.value = new Hook(own.value, { __proto__: null, apply(target, self, args) {
+      const result = apply(target, self, args);
+      try { after(result, args); } catch (e) {}
+      return result;
+    } });
+    Object.defineProperty(owner, name, own);
+  };
+  wrap(Element.prototype, 'attachShadow', (root) => {
+    const node = new Shown('');
+    apply(appendChild, root, [node]);
+    try { show(node); } finally { apply(removeChild, root, [node]); }
+  });
+  // Écrit en HTML, un shadow root ne passe pas par `attachShadow` : on ne peut que le dire.
+  let written = '';
+  const html = (_, args) => {
+    for (let i = 0; i < args.length; i++) {
+      if (typeof args[i] === 'string') written += args[i];
+      else if (Trusted && args[i] instanceof Trusted) written += apply(Trusted.prototype.toString, args[i], []);
+    }
+    if (apply(includes, apply(lower, written, []), ['shadowrootmode'])) { const text = written; written = ''; show(new Shown(text)); }
+    written = apply(slice, written, [-20]);
+  };
+  for (const name of ['write', 'writeln']) wrap(Document.prototype, name, html);
+  wrap(Document, 'parseHTMLUnsafe', html);
+  for (const type of [Element, ShadowRoot]) wrap(type.prototype, 'setHTMLUnsafe', html);
+})"""
+
+# Pose l'observateur dans Camoufox, ou le fait reparcourir la page s'il y est déjà. Il parle par la
+# console, seul canal qui parte aussitôt et survive au départ d'une iframe ; la page ne voit pas ces
+# messages-là. Rend l'identité du document.
+WATCH_BY_CONSOLE_JS = """([around, max, mark]) => {
+  // `hasOwn` : un élément de la page nommé ainsi répondrait à la place.
+  if (!Object.hasOwn(globalThis, '__ocular')) {
+    const say = console.debug.bind(console), top = window === window.top;
+    const emit = (kind, value, inShadow) => say(mark + JSON.stringify(
+      [kind, value, inShadow, top ? '' : location.href || 'iframe', String(performance.timeOrigin), location.href]));
+    Object.defineProperty(globalThis, '__ocular', {value: {again: (%s)(emit, around, max, mark)}});
+  } else globalThis.__ocular.again();
+  return String(performance.timeOrigin);
+}""" % WATCH_PAGE_JS
 
 
 def shadow_html(answer: Any) -> tuple[str, bool]:

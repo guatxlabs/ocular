@@ -11,15 +11,15 @@ import contextlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Union
 from urllib.parse import urljoin
 
 from engine.result import DomInfo, Truncation, Verdict
 from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
-from engine.verdict import SHADOW_SOURCE, compute_capture_verdict
+from engine.verdict import _URGENCY, SHADOW_SOURCE, compute_capture_verdict
 from engine.yara_scan import YaraScan
 from runner_recon.observe import SOURCE_CHARS, Observed
-from runner_recon.passing_forms import FormWatch
+from runner_recon.passing_forms import FormWatch, PassingForm, PassingText
 
 # Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
 # fichier, ou la page est partie ailleurs avant d'avoir fini de charger. Rejouer
@@ -56,11 +56,13 @@ class Opening:
     passing: bool = False
 
 
-def with_missing(observed: Observed) -> Observed:
+def with_missing(observed: Observed, count: int = 1) -> Observed:
     """Un document que la page a montré et qu'on n'a pas lu : elle ne peut plus être « benign »."""
+    if not count:
+        return observed
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.skip()
-    return observed._replace(yara=yara, dropped=observed.dropped + 1)
+    return observed._replace(yara=yara, dropped=observed.dropped + count)
 
 
 def with_earlier(observed: Observed, openings: Sequence[Opening], last: PageDocument,
@@ -88,21 +90,27 @@ def with_earlier(observed: Observed, openings: Sequence[Opening], last: PageDocu
 
 def with_passing(observed: Observed, watch: FormWatch, last: PageDocument,
                  last_id: Optional[str] = None, closed_roots: bool = False) -> Observed:
-    """Garde les formulaires montrés un moment, dans la page ou ce qu'elle embarque, et qui n'y
-    sont plus. Celui d'une page quittée est jugé à part, sous l'adresse de celle-ci."""
-    for _ in range(watch.unseen(closed_roots)):
-        observed = with_missing(observed)
+    """Garde les formulaires et les textes montrés un moment, dans la page ou ce qu'elle embarque, et
+    qui n'y sont plus. Ceux d'une page quittée sont jugés à part, sous l'adresse de celle-ci."""
+    def place(told: Union[PassingForm, PassingText]) -> tuple[Optional[str], bool]:
+        moved = None not in (told.document, last_id) and told.document != last_id
+        return (told.address[:SOURCE_CHARS] if moved and told.source in (None, SHADOW_SOURCE) else told.source), moved
+
+    observed = with_missing(observed, watch.unseen(closed_roots))
     final = {None: [last[0].decode("utf-8", "replace")]}
     for source, html in observed.documents:
         final.setdefault(source, []).append(html)
     earlier = list(observed.earlier)
     for form in watch.shown:
-        moved = None not in (form.document, last_id) and form.document != last_id
-        source = form.address[:SOURCE_CHARS] if moved and form.source in (None, SHADOW_SOURCE) else form.source
+        source, moved = place(form)
         still_there = not moved and any(form.html in html for html in final.get(source, ()))
         if not still_there and (source, form.html) not in earlier:
             earlier.append((source, form.html))
-    return observed._replace(earlier=tuple(earlier))
+    texts: dict[Optional[str], list[str]] = {}
+    for told in watch.texts:
+        texts.setdefault(place(told)[0], []).append(told.text)
+    return observed._replace(earlier=tuple(earlier),
+                             texts=tuple((source, "\n".join(shown)) for source, shown in texts.items()))
 
 
 def same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
@@ -179,6 +187,15 @@ def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
         known |= {(source, f.rule, f.match, f.deep) for f in scan.findings}
         dropped += scan.chars_dropped
         unkept += scan.findings_dropped
+    for source, shown in observed.texts:
+        # Du texte n'est pas du code : seul ce qui presse le lecteur y accuse. Une règle YARA, elle,
+        # peut réunir ce texte et le script de la page.
+        within = dom_html if source in (None, SHADOW_SOURCE) else "\n".join(
+            html for place, html in observed.documents if place == source).encode("utf-8", "replace")
+        yara.read(within + b"\n" + shown.encode("utf-8", "replace"), content="document", source=source or "")
+        already = {f.rule for f in findings if (f.source or None) == source}
+        findings += [f.model_copy(update={"source": source}) for f in scan_html(shown).findings
+                     if f.rule in _URGENCY - already]
     return HtmlScan(findings, dropped, yara.report(), unkept)
 
 

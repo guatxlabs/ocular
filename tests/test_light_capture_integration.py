@@ -37,6 +37,29 @@ w.onmessage = (e) => { document.title = JSON.stringify({agent: navigator.userAge
     "/profonde": PASSING % b"document.getElementById('h').attachShadow({mode: 'closed'})" + b"""<script>
 let fond = document.body; for (let i = 0; i < 300; i++) fond = fond.appendChild(document.createElement("b"));
 setTimeout(() => { document.getElementById("h").remove(); }, 6000)</script>""",
+    # Le porteur du shadow root part avec lui, avant toute question.
+    "/bref-hote": BRIEF % (b"document.getElementById('h').attachShadow({mode: 'closed'})", b"document.getElementById('h').remove()"),
+    # La page glisse une valeur de son cru dans tout objet que nos scripts fabriqueraient chez elle.
+    "/bref-pollue": b"<script>Object.prototype.view = 5</script>" + BRIEF % (
+        b"document.getElementById('h').attachShadow({mode: 'closed'})", b"document.getElementById('h').remove()"),
+    # Fonction prise dans une iframe d'iframe disparue, et faux canal posé à la place du vrai.
+    "/bref-ailleurs": BRIEF % (b"""(() => { window.performance = new EventTarget();
+const f = document.body.appendChild(document.createElement('iframe')), d = f.contentDocument;
+const { attachShadow } = d.body.appendChild(d.createElement('iframe')).contentWindow.Element.prototype;
+f.remove(); return attachShadow.call(document.getElementById('h'), {mode: 'closed'}); })()""", b"document.getElementById('h').remove()"),
+    # Le même texte, dans un élément neuf dix fois par seconde.
+    "/alerte-refaite": b"""<title>Alerte</title><p>Une page ordinaire, avec assez de mots.</p>
+<form action="/entrer"><input type="password"></form><p id="t"></p><script>const t = document.getElementById("t");
+const i = setInterval(() => { t.innerHTML = "<b>Votre compte est suspen" + "du</b>"; }, 100);
+setTimeout(() => { clearInterval(i); t.innerHTML = ""; }, 4000);</script>""",
+    # Le nom de l'attribut d'un côté, sa valeur de l'autre.
+    "/ecrite-coupee": b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><script>
+document.write("<div id='h'><template shadowrootmode"); document.write("=closed><p>verify your acc" + "ount</p></template></div>");
+setTimeout(() => { document.getElementById("h").remove(); }, 400)</script>""",
+    # Écrit en HTML, il ne passe par aucune fonction de la page.
+    "/ecrite": b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><div id="h"><template shadowrootmode="closed">
+<p>verify your account</p><form action="http://ecrite.test/p"><input type="password"></form></template></div>
+<script>setTimeout(() => { document.getElementById("h").remove(); }, 400)</script>""",
     "/perdue": b"<title>non</title><p>Une page ordinaire, avec assez de mots.</p>",
 })
 class H2(H):
@@ -65,7 +88,8 @@ def seen(tmp_path_factory):
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
     names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
-             "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde"]
+             "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde",
+             "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs", "ecrite", "ecrite-coupee", "alerte-refaite", "alerte", "alerte-cadre"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -107,7 +131,8 @@ def test_a_light_capture_sees_what_a_full_one_sees(seen):
 
 
 @pytest.mark.parametrize("name", ["efface", "etape", "ombre", "retenue", "passe-page", "passe-ombre", "passe-cadre",
-                                  "passe-ailleurs"])
+                                  "passe-ailleurs", "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue",
+                                  "bref-ailleurs"])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(seen, name):
     page = json.loads(seen[0][name])
     assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1
@@ -122,6 +147,16 @@ def test_a_page_kept_out_of_reach_while_it_leaves_still_tells(seen, name):
 
 def test_a_page_too_deep_to_be_read_at_once_still_tells(seen):
     assert json.loads(seen[0]["profonde"])["verdict"] == "malicious"
+
+
+@pytest.mark.parametrize("name", ["alerte", "alerte-cadre", "alerte-refaite"])
+def test_a_text_that_hurries_counts_even_once_gone(seen, name):
+    assert json.loads(seen[0][name])["verdict"] == "suspicious"
+
+
+@pytest.mark.parametrize("name", ["ecrite", "ecrite-coupee"])
+def test_a_closed_shadow_root_written_in_html_is_never_cleared(seen, name):
+    assert json.loads(seen[0][name])["verdict"] == "unknown"
 
 
 def test_a_new_address_is_not_a_new_document(seen):
