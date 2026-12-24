@@ -159,13 +159,32 @@ async def test_a_new_address_forgets_what_the_previous_one_showed():
     await watch.start()
     page.context.say(_said("form", _TRAP))
     before = time.time() - 5
-    watch.forget()
+    watch.forget(None)
     page.context.say(_said("form", _TRAP, born=before))
     page.context.say(_said("text", "Votre compte est suspendu", born=before))
     assert not (watch.shown or watch.texts or watch.missing)
     page.context.say(_said("form", '<input type="password" value="saisi" name="p">'))
     await watch.stop()
     assert [form.html for form in watch.shown] == ['<input type="password"  name="p">']
+
+
+@pytest.mark.asyncio
+async def test_an_address_that_changes_nothing_forgets_nothing():
+    """Elle a livré un fichier, ou n'a pas répondu : la page d'avant est toujours là, et parle encore."""
+    page = _Page()
+    page.main_frame, page.frames = None, []
+    watch = FormWatch("camoufox", lambda: [page])
+    await watch.start()
+    old = time.time() - 60
+    page.context.say(_said("form", _TRAP, born=old))
+    for _ in range(2):
+        watch.forget(str(1000 * old))
+    page.context.say(_said("text", "Votre compte est suspendu", born=old))
+    page.context.say(_said("lost", "", born=old))
+    still, after = watch.seen_on(str(1000 * old)), watch.seen_on(str(1000 * time.time()))
+    await watch.stop()
+    assert (len(still.shown), len(still.texts), still.unseen(False)) == (1, 1, 1)
+    assert not (after.shown or after.texts or after.unseen(False))
 
 
 @pytest.mark.asyncio

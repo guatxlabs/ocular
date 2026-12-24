@@ -24,6 +24,10 @@ pytestmark = pytest.mark.integration
 _ROOT = Path(__file__).resolve().parent.parent
 _IMAGE = "ocular-runner-analysis:latest"
 _MORE = r'''
+WRITTEN = b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><script>
+const ROOT = "<div id='h'><template shadowroot" + "mode=closed><p>verify your acc" + "ount</p></template></div>";
+%s
+setTimeout(() => { e.remove(); }, 400)</script>"""
 PAGES.update({
     "/calme": b"<!doctype html><title>Calme</title><p>Une page ordinaire, avec assez de mots.</p>",
     "/blanche": b"<!doctype html><title>Une page blanche, titre compris</title><div id=root></div>",
@@ -56,6 +60,13 @@ setTimeout(() => { clearInterval(i); t.innerHTML = ""; }, 4000);</script>""",
     "/ecrite-coupee": b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><script>
 document.write("<div id='h'><template shadowrootmode"); document.write("=closed><p>verify your acc" + "ount</p></template></div>");
 setTimeout(() => { document.getElementById("h").remove(); }, 400)</script>""",
+    # Un objet qui se lit comme du HTML, la copie d'un élément, et une iframe tout écrite.
+    "/ecrite-objet": WRITTEN % b"document.write({toString: () => ROOT}); const e = document.getElementById('h');",
+    "/ecrite-copie": WRITTEN % b"""const o = document.createElement('div');
+o.attachShadow({mode: 'closed', clonable: true}).innerHTML = "<p>verify your acc" + "ount</p>";
+const e = o.cloneNode(true); document.body.append(e);""",
+    "/ecrite-cadre": WRITTEN % b"""const e = document.createElement('iframe'); e.srcdoc = ROOT;
+document.body.append(e);""",
     # Écrit en HTML, il ne passe par aucune fonction de la page.
     "/ecrite": b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><div id="h"><template shadowrootmode="closed">
 <p>verify your account</p><form action="http://ecrite.test/p"><input type="password"></form></template></div>
@@ -89,7 +100,8 @@ def seen(tmp_path_factory):
     names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
              "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde",
-             "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs", "ecrite", "ecrite-coupee", "alerte-refaite", "alerte", "alerte-cadre"]
+             "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs", "ecrite", "ecrite-coupee", "ecrite-objet", "ecrite-copie", "ecrite-cadre",
+             "alerte-refaite", "alerte", "alerte-cadre"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -154,7 +166,7 @@ def test_a_text_that_hurries_counts_even_once_gone(seen, name):
     assert json.loads(seen[0][name])["verdict"] == "suspicious"
 
 
-@pytest.mark.parametrize("name", ["ecrite", "ecrite-coupee"])
+@pytest.mark.parametrize("name", ["ecrite", "ecrite-coupee", "ecrite-objet", "ecrite-copie", "ecrite-cadre"])
 def test_a_closed_shadow_root_written_in_html_is_never_cleared(seen, name):
     assert json.loads(seen[0][name])["verdict"] == "unknown"
 

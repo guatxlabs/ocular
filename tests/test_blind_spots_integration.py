@@ -73,6 +73,10 @@ class H(http.server.BaseHTTPRequestHandler):
             except OSError: pass
             self.close_connection = True
             return
+        if path == "/vide":
+            self.send_response(204)
+            self.end_headers()
+            return
         body = PAGES.get(path, "ok").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/javascript" if path.endswith(".js") else "text/html; charset=utf-8")
@@ -148,6 +152,9 @@ def results(tmp_path_factory) -> dict[str, dict]:
             time.sleep(4)
             out[f"live-{page}"] = ask("GET", "/live")
             out[f"session-{page}"] = ask("POST", "/capture", "{}")["result"]
+            if page == "ephemere":
+                ask("POST", "/goto", json.dumps({"url": "http://localhost:9000/vide"}))
+                out["live-toujours-la"] = ask("GET", "/live")
         return out
 
     _run("network", "create", net, check=True)
@@ -216,6 +223,10 @@ def test_a_session_remembers_what_was_shown_for_a_while(results):
     live, saved = results["live-ephemere"], results["session-ephemere"]
     assert live["verdict"] == saved["verdict"] == "malicious"
     assert [f["action"] for f in live["forms"]] == [f["action"] for f in saved["dom"]["forms"]] == ["http://bref.test/p"]
+
+
+def test_an_address_that_opens_nothing_does_not_clear_the_page(results):
+    assert results["live-toujours-la"]["verdict"] == "malicious"
 
 
 def test_what_the_previous_address_showed_is_not_held_against_the_next(results):

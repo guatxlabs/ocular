@@ -63,6 +63,7 @@ OWN_MARK = "ocular-" + secrets.token_hex(16)
 WATCH_PAGE_JS = """(emit, around, max, mark) => {
   const known = new WeakMap(), roots = new WeakSet(), closed = new WeakMap();
   const attributes = ['type', 'name', 'action', 'method'], told = new Set();
+  const written = /shadowrootmode\\s*(=(?!\\s*["']?open\\b)|$)/i;
   const wordless = new Set(['script', 'style', 'noscript', 'template']);
   const getter = (type, name) => {
     const { get } = Object.getOwnPropertyDescriptor(type.prototype, name);
@@ -94,6 +95,7 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
   };
   const visit = (el, kept) => {
     const name = nameOf(el);
+    if (name === 'iframe' && written.test(read(el, 'srcdoc') || '')) emit('closed', '', false);
     if (name !== 'form' && (name !== 'input' || (read(el, 'type') || '').toLowerCase() === 'hidden')) return;
     const now = JSON.stringify(attributes.map((a) => read(el, a)));
     if (known.get(el) === now) return;
@@ -171,7 +173,7 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
         if (!gone.length || room < 0) return;
         const text = plain(gone);
         if (text.length > 8 * around || !plain(come).includes(text)) tell(text, kindOf(root) === 11);
-      }).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: attributes,
+      }).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: [...attributes, 'srcdoc'],
                         characterData: true, characterDataOldValue: true});
     }
     walk(root, kept);
@@ -183,7 +185,7 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
     const root = rootOf(event.relatedTarget);
     if (kindOf(root) !== 11) {
       // Du HTML. Le mot en fin de texte : sa valeur viendra d'un autre appel.
-      if (/shadowrootmode\\s*(=(?!\\s*["']?open\\b)|$)/i.test(dataOf(event.relatedTarget))) emit('closed', '', false);
+      if (written.test(dataOf(event.relatedTarget))) emit('closed', '', false);
       return;
     }
     closed.set(hostOf(root), root);
@@ -238,34 +240,62 @@ SHARE_CLOSED_ROOTS_JS = """((mark) => {
     while (at < channels.length - 1 && apply(gone, windows[at], [])) at++;
     apply(dispatchEvent, channels[at], [new Told(mark, { __proto__: null, relatedTarget: node })]);
   };
-  const wrap = (owner, name, after) => {
+  const unread = () => show(new Shown('shadowrootmode'));
+  const wrap = (owner, name, after, before) => {
     const own = Object.getOwnPropertyDescriptor(owner, name);
-    if (!own || !own.value) return;
+    if (!own || typeof own.value !== 'function') return;
     own.value = new Hook(own.value, { __proto__: null, apply(target, self, args) {
+      if (before) before(args);
       const result = apply(target, self, args);
       try { after(result, args); } catch (e) {}
       return result;
     } });
     Object.defineProperty(owner, name, own);
   };
+  const property = (type, name) => {
+    const own = Object.getOwnPropertyDescriptor(type.prototype, name);
+    return own ? own.get : () => undefined;
+  };
+  const mode = property(ShadowRoot, 'mode'), clonable = property(ShadowRoot, 'clonable');
   wrap(Element.prototype, 'attachShadow', (root) => {
     const node = new Shown('');
     apply(appendChild, root, [node]);
     try { show(node); } finally { apply(removeChild, root, [node]); }
+    // Ses copies naîtront sans passer par ici.
+    if (apply(clonable, root, []) && apply(mode, root, []) === 'closed') unread();
   });
   // Écrit en HTML, un shadow root ne passe pas par `attachShadow` : on ne peut que le dire.
+  const factory = here.trustedTypes, trusted = Trusted && Trusted.prototype.toString;
+  const policy = factory ? property(TrustedTypePolicyFactory, 'defaultPolicy') : () => null;
   let written = '';
-  const html = (_, args) => {
-    for (let i = 0; i < args.length; i++) {
-      if (typeof args[i] === 'string') written += args[i];
-      else if (Trusted && args[i] instanceof Trusted) written += apply(Trusted.prototype.toString, args[i], []);
+  const textOf = (value) => {
+    if (trusted) try { return apply(trusted, value, []); } catch (e) {}
+    return null;
+  };
+  // Un objet peut se lire autrement à chaque fois : lu une seule, et c'est ce texte que la page écrit.
+  const fixed = (every) => (args) => {
+    for (let i = 0; i < (every ? args.length : 1); i++) {
+      const kind = typeof args[i];
+      if (args[i] !== null && (kind === 'object' || kind === 'function') && textOf(args[i]) === null) args[i] = `${args[i]}`;
     }
+  };
+  const html = (every) => (_, args) => {
+    for (let i = 0; i < (every ? args.length : 1); i++) {
+      const text = typeof args[i] === 'string' ? args[i] : textOf(args[i]);
+      if (text !== null) written += text;
+    }
+    // Une politique par défaut réécrit ce qu'on lui donne.
+    if (factory && apply(policy, factory, [])) unread();
     if (apply(includes, apply(lower, written, []), ['shadowrootmode'])) { const text = written; written = ''; show(new Shown(text)); }
     written = apply(slice, written, [-20]);
   };
-  for (const name of ['write', 'writeln']) wrap(Document.prototype, name, html);
-  wrap(Document, 'parseHTMLUnsafe', html);
-  for (const type of [Element, ShadowRoot]) wrap(type.prototype, 'setHTMLUnsafe', html);
+  for (const name of ['write', 'writeln']) wrap(Document.prototype, name, html(true), fixed(true));
+  for (const owner of [Document, Element.prototype, ShadowRoot.prototype, CharacterData.prototype])
+    for (const name of Object.getOwnPropertyNames(owner)) {
+      if (!name.includes('HTML') || name === 'getHTML' || name === 'insertAdjacentHTML') continue;
+      if (name.startsWith('stream')) wrap(owner, name, unread);      // écrit plus tard, morceau par morceau
+      else wrap(owner, name, html(false), fixed(false));
+    }
 })"""
 
 # Pose l'observateur dans Camoufox, ou le fait reparcourir la page s'il y est déjà. Il parle par la

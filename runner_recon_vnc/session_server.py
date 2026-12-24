@@ -360,16 +360,16 @@ def _what_is_missing(page: Any) -> Optional[Incomplete]:
     return "no_egress" if contacts and contacts.filter_lost else None
 
 
-def _forget_what_was_shown() -> bool:
+async def _forget_what_was_shown() -> bool:
     forms = _state.get("forms")
     if forms is not None:
-        forms.forget()
+        forms.forget(await document_id(_state["page"], "camoufox"))
     return forms is not None
 
 
 def _with_what_was_shown(observed: Observed, dom: bytes, url: str, last_id: Optional[str]) -> Observed:
     forms = _state.get("forms")
-    return with_passing(observed, forms, (dom, "", url), last_id) if forms is not None else observed
+    return with_passing(observed, forms.seen_on(last_id), (dom, "", url), last_id) if forms is not None else observed
 
 
 @app.post("/goto", dependencies=[Depends(require_session_secret)])
@@ -381,7 +381,7 @@ async def goto(body: dict[str, Any]) -> dict[str, Any]:
         return JSONResponse({"error": "url requis"}, status_code=400)
     await _ensure_browser()
     _state["target"], _state["kind"] = url, "url"
-    _forget_what_was_shown()
+    await _forget_what_was_shown()
     try:
         await _state["page"].goto(url, wait_until="domcontentloaded", timeout=45000)
     except Exception as exc:  # pragma: no cover - dépend du réseau/cible réelle
@@ -400,7 +400,7 @@ async def load(body: dict[str, Any]) -> dict[str, Any]:
     await _ensure_browser()
     _state["target"], _state["kind"] = "inline-html", "html"
     _state["html_input"] = html
-    if _forget_what_was_shown():
+    if await _forget_what_was_shown():
         # Dans un document neuf : écrit par-dessus la page d'avant, il hériterait de son adresse.
         with contextlib.suppress(Exception):
             await _state["page"].goto("about:blank", timeout=5000)
