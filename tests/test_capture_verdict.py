@@ -229,7 +229,7 @@ _PLAIN = b"<p>Une page ordinaire</p>"
 
 @pytest.mark.parametrize("shown,first_url,other,verdict,source", [
     (_TRAP, "https://page.test/", False, "malicious", "initial"),                  # effacé
-    (_TRAP, "https://page.test/", True, "malicious", "initial"),                   # rechargé
+    (_TRAP, "https://page.test/", True, "malicious", "https://page.test/"),        # rechargé
     (_TRAP, "https://avant.test/", True, "malicious", "https://avant.test/"),      # parti ailleurs
     ("<script>eval(atob('eA=='))</script>", "https://page.test/", False, "malicious", None),
     # `history.pushState` : une autre adresse, mais rien de chargé.
@@ -238,23 +238,33 @@ _PLAIN = b"<p>Une page ordinaire</p>"
     ("<script>eval(atob('eA=='))</script>", "https://avant.test/", True, "benign", None),
 ])
 def test_what_the_page_showed_first_counts(shown, first_url, other, verdict, source):
-    from runner_recon.report import NOTHING_OBSERVED, dom_info, page_verdict, scan_page, with_earlier
+    from runner_recon.report import NOTHING_OBSERVED, Opening, dom_info, page_verdict, scan_page, with_earlier
     last = (_PLAIN, "", "https://page.test/")
-    observed = with_earlier(NOTHING_OBSERVED, (shown.encode(), "", first_url), last, other)
+    observed = with_earlier(NOTHING_OBSERVED, [Opening((shown.encode(), "", first_url), "1")], last, "2" if other else "1")
     assert page_verdict(_PLAIN, scan_page(_PLAIN, observed), observed) == verdict
     assert [f["source"] for f in dom_info(_PLAIN, "", last[2], observed=observed).forms] == ([source] if source else [])
 
 
 def test_an_unchanged_first_document_adds_nothing_and_an_unread_one_is_missing():
-    from runner_recon.report import NOTHING_OBSERVED, page_verdict, scan_page, with_earlier
+    from runner_recon.report import NOTHING_OBSERVED, Opening, page_verdict, scan_page, with_earlier
     last = (_PLAIN, "", "https://page.test/")
-    assert with_earlier(NOTHING_OBSERVED, last, last) is NOTHING_OBSERVED
-    unread = with_earlier(NOTHING_OBSERVED, (b"", "", last[2]), last)
+    assert with_earlier(NOTHING_OBSERVED, [Opening(last, "1")], last, "1") is NOTHING_OBSERVED
+    unread = with_earlier(NOTHING_OBSERVED, [Opening((b"", "", last[2])), Opening(last, "1")], last, "1")
     assert unread.dropped == 1 and page_verdict(_PLAIN, scan_page(_PLAIN, unread), unread) == "unknown"
 
 
 def test_the_same_clue_in_both_states_is_listed_once():
-    from runner_recon.report import NOTHING_OBSERVED, scan_page, with_earlier
+    from runner_recon.report import NOTHING_OBSERVED, Opening, scan_page, with_earlier
     last = (_TRAP.encode() + b"<p>suite</p>", "", "https://page.test/")
-    observed = with_earlier(NOTHING_OBSERVED, (_TRAP.encode(), "", last[2]), last)
+    observed = with_earlier(NOTHING_OBSERVED, [Opening((_TRAP.encode(), "", last[2]))] * 2, last)
     assert len(scan_page(last[0], observed).findings) == len(scan_page(last[0], NOTHING_OBSERVED).findings)
+
+
+def test_a_page_read_while_loading_is_judged_alone():
+    """Un texte de passage ne se recoupe pas avec le champ mot de passe d'une page saine."""
+    from runner_recon.report import NOTHING_OBSERVED, Opening, page_verdict, scan_page, with_earlier
+    login = b'<form action="/entrer"><input type="password"></form>'
+    last = (login, "", "https://page.test/")
+    for loading, verdict in (("<code>confirm your identity</code>", "benign"), (_TRAP, "malicious")):
+        observed = with_earlier(NOTHING_OBSERVED, [Opening((loading.encode(), "", last[2]), passing=True)], last)
+        assert page_verdict(login, scan_page(login, observed), observed) == verdict

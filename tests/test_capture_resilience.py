@@ -244,6 +244,20 @@ async def test_what_the_page_showed_first_survives_its_death(dying, frozen, caus
     assert _LOGIN.encode() in blobs.values()
 
 
+@pytest.mark.parametrize("scripted", [False, True], ids=["capture", "script"])
+async def test_a_form_shown_with_a_challenge_survives_its_solving(dying, monkeypatch, scripted):
+    """Un kit peut poser un vrai challenge sur son formulaire, puis tout effacer une fois résolu."""
+    page = _Dying("never")
+
+    async def solve(*_, **__):
+        page._html = "<p>rien à voir</p>"
+        return True
+    monkeypatch.setattr(cap, "solve_turnstile", solve)
+    dying(page)
+    result, _ = await (cap.capture_scripted("https://a.test/", []) if scripted else cap.capture_url("https://a.test/"))
+    assert [f["action"] for f in result.dom.forms] == ["http://collecte.test/p"] and result.verdict != "benign"
+
+
 @pytest.mark.parametrize("frozen", [False, True])
 async def test_an_early_reading_never_makes_a_page_benign(dying, frozen):
     dying(_Dying("later", frozen=frozen, html="<p>rien à voir</p>"))

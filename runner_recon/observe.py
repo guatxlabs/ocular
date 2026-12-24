@@ -98,7 +98,7 @@ class Observed(NamedTuple):
     yara: Optional[YaraScan] = None    # ce que les scripts et les fichiers ont déjà donné
     # Ce que la page montrait à l'ouverture, si elle l'a changé depuis. Source `None` : c'est
     # le même document (cf. `report.with_earlier`).
-    earlier: Optional[tuple[Optional[str], str]] = None
+    earlier: tuple[tuple[Optional[str], str], ...] = ()
 
 
 class PageObserver:

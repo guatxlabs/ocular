@@ -893,3 +893,28 @@ async def test_unread_closed_shadow_roots_are_reported(monkeypatch):
     assert (await closed_shadows(many, "shadow-dom"))[1] == 3 and len(session.asked) == 2
     monkeypatch.setattr(observe, "_PIERCE_TIMEOUT_S", 0.05)
     assert await closed_shadows(_debugged(None)[0], "shadow-dom") == ([], 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("every,missing", [(None, False), (0.02, True)])
+async def test_a_page_cannot_put_off_its_reading_by_changing_address(monkeypatch, every, missing):
+    monkeypatch.setattr(cap, "_DISPLAYED_S", 0.05)
+    page = _Page()
+
+    async def content():
+        return "<p>x</p>"
+
+    async def title():
+        return ""
+    page.content, page.title = content, title
+    openings = cap._Openings(page, "https://x.test/", [], "camoufox")
+    openings.watch(1)
+    page.fire("framenavigated", page.main_frame)
+    for _ in range(40):
+        await asyncio.sleep(every or 0.02)
+        if every:
+            page.fire("framenavigated", page.main_frame)
+    read = await openings.documents(1)
+    openings.close()
+    assert read[0].document[0] == b"<p>x</p>" and read[0].passing
+    assert any(not o.document[0] for o in read) == missing and len(read) <= cap._MAX_OPENINGS + 1

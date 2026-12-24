@@ -30,6 +30,7 @@ _PAYLOAD = b"MZ" + b"A" * 5000          # signature PE, contenu inerte
 
 _SITE = r'''
 import http.server
+import time
 PAYLOAD = b"MZ" + b"A" * 5000
 FORM = b'<form action="http://%s.test/p" method="post"><input type="password" name="p"></form>'
 PAGES = {
@@ -59,6 +60,14 @@ setTimeout(() => { document.body.innerHTML = "<p>Une page ordinaire, avec assez 
     "/etape": b"<!doctype html><title>Etape</title><p>verify your account</p>" + FORM % b"etape" + b"""<script>
 setTimeout(() => { location.href = "/arrivee"; }, 5000)</script>""",
     "/arrivee": b"<!doctype html><title>Arrivee</title><p>Une page ordinaire, avec assez de mots.</p>",
+    # Part, mais le serveur d'arrivée tarde : le formulaire reste affiché en attendant.
+    "/attente": b"<!doctype html><title>Attente</title><p>verify your account</p>" + FORM % b"attente" + b"""<script>
+location.href = "/lente";</script>""",
+    "/lente": b"<!doctype html><title>Lente</title><p>Une page ordinaire, avec assez de mots.</p>",
+    # Un script lent à venir retient la fin du chargement, puis efface tout.
+    "/retenue": b"<!doctype html><title>Retenue</title><p>verify your account</p>" + FORM % b"retenue"
+        + b"<script src=/lent.js></script>",
+    "/lent.js": b"document.documentElement.innerHTML = '<body><p>Une page ordinaire, avec assez de mots.</p>';",
     # Change d'adresse sans changer de document, et ment sur l'âge de celui-ci.
     "/adresse": b"""<!doctype html><title>Adresse</title><p>Une page ordinaire, avec assez de mots.</p><script>
 eval(atob("MQ=="));
@@ -82,6 +91,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "/hop")
             self.end_headers()
             return
+        if path in ("/lente", "/lent.js"):
+            time.sleep(8)
         self.send_response(200)
         if path.startswith("/dl/"):
             self.send_header("Content-Type", "application/octet-stream")
@@ -100,7 +111,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("0.0.0.0", 9000), H).serve_forever()
 '''
 
-_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige")
+_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige", "/attente", "/retenue")
 
 
 @pytest.fixture(scope="module")
@@ -218,6 +229,8 @@ def test_quiet_page_stays_benign(captures):
 @pytest.mark.parametrize("path,action,source", [
     ("/efface", "http://efface.test/p", "initial"),
     ("/etape", "http://etape.test/p", "/etape"),
+    ("/attente", "http://attente.test/p", "/attente"),
+    ("/retenue", "http://retenue.test/p", "/retenue"),
     ("/ombre", "http://ferme.test/p", "shadow-dom"),
 ])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(captures, path, action, source):

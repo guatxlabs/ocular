@@ -60,7 +60,7 @@ def seen(tmp_path_factory):
     suffix = uuid.uuid4().hex[:8]
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
     names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
-             "efface", "etape", "ombre", "adresse"]
+             "efface", "etape", "ombre", "adresse", "attente", "retenue"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -100,10 +100,15 @@ def test_a_light_capture_sees_what_a_full_one_sees(seen):
     assert {"t500", "t2500", "t5000"} <= urls
 
 
-@pytest.mark.parametrize("name", ["efface", "etape", "ombre"])
+@pytest.mark.parametrize("name", ["efface", "etape", "ombre", "retenue"])
 def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(seen, name):
     page = json.loads(seen[0][name])
     assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1
+
+
+def test_a_page_kept_out_of_reach_while_it_leaves_is_not_cleared(seen):
+    # Chromium ne la laisse pas lire pendant ce départ : elle est rejouée en capture complète.
+    assert json.loads(seen[0]["attente"])["verdict"] == "unknown"
 
 
 def test_a_new_address_is_not_a_new_document(seen):

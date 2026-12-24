@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Optional
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urljoin
 
 from engine.result import DomInfo, Truncation, Verdict
 from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
@@ -39,6 +41,20 @@ def _scan(dom_html: bytes) -> HtmlScan:
     return scan_html(dom_html.decode("utf-8", "replace")) if dom_html else HtmlScan([], 0)
 
 
+PageDocument = tuple[bytes, str, str]      # DOM, titre, adresse
+
+
+@dataclass
+class Opening:
+    """Une lecture d'avant la dernière, remplie au fil de l'eau : une page qui se fige ensuite
+    n'efface pas ce qu'on en a lu. DOM vide : pas lue."""
+    document: PageDocument
+    id: Optional[str] = None
+    # Lue en plein chargement : jugée seule. Une page y porte des textes et du code qu'elle
+    # retire aussitôt (traductions, amorçage), et qui n'accusent pas ce qu'elle devient.
+    passing: bool = False
+
+
 def with_missing(observed: Observed) -> Observed:
     """Un document que la page a montré et qu'on n'a pas lu : elle ne peut plus être « benign »."""
     yara = observed.yara.fork() if observed.yara else YaraScan()
@@ -46,20 +62,27 @@ def with_missing(observed: Observed) -> Observed:
     return observed._replace(yara=yara, dropped=observed.dropped + 1)
 
 
-def with_earlier(observed: Observed, first: tuple[bytes, str, str], last: tuple[bytes, str, str],
-                 other_document: bool = False) -> Observed:
-    """Garde le document lu à l'ouverture (`DOM, titre, adresse`) s'il n'est plus celui de la
-    fin : effacer un faux formulaire, ou partir ailleurs, ne fait pas qu'il n'a pas été montré.
+def with_earlier(observed: Observed, openings: Sequence[Opening], last: PageDocument,
+                 last_id: Optional[str] = None) -> Observed:
+    """Garde ce qui a été lu à l'ouverture (et après un challenge) et n'est plus là à la fin :
+    effacer un faux formulaire, ou partir ailleurs, ne fait pas qu'il n'a pas été montré.
     Pas lu, il manque : une page qui se fige à l'ouverture n'est pas innocentée.
 
-    `other_document` : le navigateur en a chargé un autre entre les deux. Dans le doute,
-    c'est la même page, dont tous les indices se corroborent."""
-    if first[0] == last[0]:
-        return observed
-    if not first[0]:
-        return with_missing(observed)
-    moved = other_document and urldefrag(first[2])[0] != urldefrag(last[2])[0]
-    return observed._replace(earlier=(first[2][:SOURCE_CHARS] if moved else None, first[0].decode("utf-8", "replace")))
+    L'identité du document (cf. `observe.document_id`) dit s'il a changé, jamais son adresse,
+    que la page choisit. Inconnue, c'est la même page, dont tous les indices se corroborent."""
+    earlier: list[tuple[Optional[str], str]] = []
+    for opening in openings:
+        dom, _, address = opening.document
+        if dom == last[0]:
+            continue
+        if not dom:
+            observed = with_missing(observed)
+            continue
+        moved = opening.passing or (None not in (opening.id, last_id) and opening.id != last_id)
+        entry = (address[:SOURCE_CHARS] if moved else None, dom.decode("utf-8", "replace"))
+        if entry not in earlier:
+            earlier.append(entry)
+    return observed._replace(earlier=tuple(earlier)) if earlier else observed
 
 
 def same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
@@ -96,7 +119,7 @@ def dom_info(
         except ValueError:
             return form["action"], form["method"]
     seen = {key_of(f, final_url) for f in forms}
-    earlier = [(observed.earlier[0] or "initial", observed.earlier[1])] if observed.earlier else []
+    earlier = [(source or "initial", html) for source, html in observed.earlier]
     for source, html in [*observed.documents, *earlier]:
         base = source if source.startswith(("http://", "https://")) else final_url
         for form in extract_forms(html):
@@ -119,8 +142,7 @@ def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.read(dom_html, content="document", source="")
     others = list(observed.documents)
-    if observed.earlier:
-        moved_from, shown = observed.earlier
+    for moved_from, shown in observed.earlier:
         if moved_from is None:
             yara.read(shown.encode("utf-8", "replace"), content="document", source="")
             main = same_page(scan_html(shown), main)

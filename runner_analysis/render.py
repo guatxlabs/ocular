@@ -26,6 +26,7 @@ from runner_recon.capture import announces_redirect, bounded_dom, final_screensh
 from runner_recon.observe import Observed, PageObserver
 from runner_recon.report import (
     NOTHING_OBSERVED,
+    Opening,
     dom_info,
     is_browser_error_page,
     page_verdict,
@@ -143,7 +144,7 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         log.warning("job_id=%s browser failure err=%s", job_id, type(exc).__name__)
 
     dom_html, title, final_url = seen.document
-    observed = with_earlier(seen.observed, seen.first, seen.document)
+    observed = with_earlier(seen.observed, [Opening(seen.first)], seen.document)
     scan = same_page(submitted, scan_page(dom_html, observed))
     builder = ResultBuilder()
     for shot in seen.screenshots:
