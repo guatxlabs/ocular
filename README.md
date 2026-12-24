@@ -74,7 +74,7 @@ n'a ni script ni cadre, il est jugé dès son affichage.
 |---|---|
 | redirections | HTTP, `location`, `meta refresh`, y compris tardives, avec âge et titulaire des domaines |
 | téléchargements | nom, empreinte sha256, taille, type d'après la **signature**, déclenché avec ou sans clic, fabriqué dans la page (HTML smuggling) ou non. Le fichier n'est **jamais conservé** |
-| formulaires | document principal, iframes, popups et shadow DOM, ouverts ou fermés, avec leur origine |
+| formulaires | document principal, iframes, popups et shadow DOM, ouverts ou fermés, avec leur origine ; et ceux de la page d'ouverture, même retirés ensuite |
 | scripts externes | URL, empreinte, taille, motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
 | règles YARA | documents, scripts et fichiers sont comparés à des règles qui reconnaissent des contenus malveillants connus (voir plus bas) |
 | Web Workers | code (empreinte, taille, motifs) et URL demandées. C'est le worker qui les déclare : un worker hostile peut mentir ou se taire |

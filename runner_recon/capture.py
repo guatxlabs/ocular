@@ -58,6 +58,7 @@ from runner_recon.report import (  # noqa: E402
     page_verdict,
     scan_page,
     with_dropped,
+    with_earlier,
 )
 from runner_recon.steps_exec import run_steps  # noqa: E402
 
@@ -66,7 +67,7 @@ Engine = Literal["camoufox", "chromium"]
 # Durée totale visée d'une capture one-shot, lancement compris, sous le timeout du
 # broker (`sandbox/containers.py:TIMEOUTS`, 90 s), et la part que
 # l'observation doit laisser à la suite : DOM, écrans, bilan.
-_CAPTURE_BUDGET_S = 75.0
+_CAPTURE_BUDGET_S = 72.0
 _AFTER_OBSERVATION_S = 30.0
 _FINISH_TIMEOUT_S = 18.0         # un téléchargement en cours a 15 s
 _SCREENSHOT_TIMEOUT_S = 5.0
@@ -573,7 +574,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
     contacts = ContactedHosts()
     page = await browser.new_page(contacts)
     try:
-        observer = PageObserver(capture)
+        observer = PageObserver(capture, pierce=engine == "chromium")
         observer.attach(page)
 
         await _open_page(page, url, timeout_ms, capture.console, contacts)
@@ -634,12 +635,12 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         last = await bounded_dom(
             page, url, capture.console, min(_DOM_FINALIZE_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
         unread = not last[0]
-        dom_html, title, final_url = first if unread else last
+        dom_html, title, final_url = shown = first if unread else last
         browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
-        observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
+        observed = with_earlier(await observer.finish(min(_FINISH_TIMEOUT_S, left())), first, shown)
         lost = await _is_lost(page, unread)
         if shared and (lost or unread):
             raise NeedsOwnBrowser(url)
@@ -806,6 +807,7 @@ async def capture_scripted(
         # (`goto`, clic sur un lien) sont voulues par l'analyste, pas des
         # redirections de la cible.
         redirect_chain = capture.redirect_chain()
+        first = await bounded_dom(page, url, [], _FIRST_DOM_TIMEOUT_S)
         journal = await run_steps(
             page, validated_steps, screenshot_cb=screenshot_cb, deadline=deadline,
             on_action=observer.note_action,
@@ -833,9 +835,9 @@ async def capture_scripted(
         # (`_DOM_FINALIZE_TIMEOUT_S`) : sur dépassement, dom vide + warning
         # console, mais on continue jusqu'à `emit_wrapper` (résultat partiel
         # garanti, jamais de stdout vide).
-        dom_html, title, final_url = await bounded_dom(page, url, capture.console)
+        dom_html, title, final_url = last = await bounded_dom(page, url, capture.console)
         browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
-        observed = await observer.finish(_FINISH_TIMEOUT_S)
+        observed = with_earlier(await observer.finish(_FINISH_TIMEOUT_S), first, last)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 
         builder.set_dom(dom_html)

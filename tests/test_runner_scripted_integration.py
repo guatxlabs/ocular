@@ -46,7 +46,8 @@ import http.server
 import socketserver
 
 HTML = b"""<!doctype html><html><body>
-<button id="go" onclick="fetch('/beacon?x=1').then(function(){
+<form id="f" action="http://efface.test/p" method="post"><input type="password"></form>
+<button id="go" onclick="document.getElementById('f').remove(); fetch('/beacon?x=1').then(function(){
   var d = document.createElement('div'); d.id = 'done'; d.textContent = 'done';
   document.body.appendChild(d);
 }).catch(function(e){
@@ -185,6 +186,10 @@ def test_scripted_run_captures_post_click_call():
             # (preuve de l'exécution post-clic, pas juste la navigation initiale)
             beacon_reqs = [n for n in result["network"] if "/beacon" in n["url"]]
             assert beacon_reqs, result["network"]
+
+            # Montré à l'ouverture, retiré par le clic : il compte.
+            assert [(f["action"], f["source"]) for f in result["dom"]["forms"]] == [("http://efface.test/p", "initial")]
+            assert result["verdict"] == "suspicious"
 
             # (c) dynamic_steps cohérent : le click ok:true, le capture porte
             # le screenshot_ref de 'apres'

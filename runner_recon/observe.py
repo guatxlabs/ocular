@@ -57,7 +57,7 @@ _MAX_DOCUMENT_CHARS = 1024 * 1024
 # Cumul sur tous les documents secondaires : chacun est balayé, et le balayage
 # coûte ~0,5 s de CPU par Mio — vingt iframes pleines dépasseraient l'échéance.
 _MAX_DOCUMENTS_TOTAL_CHARS = 3 * 1024 * 1024
-_SOURCE_CHARS = 500
+SOURCE_CHARS = 500
 # La page choisit l'adresse de ses popups : non bornée, elle gonflerait le résultat
 # jusqu'à en faire délester le reste.
 _POPUP_URL_CHARS = 2000
@@ -95,6 +95,9 @@ class Observed(NamedTuple):
     documents: list[tuple[str, str]]   # (source, html) hors document principal
     dropped: int
     yara: Optional[YaraScan] = None    # ce que les scripts et les fichiers ont déjà donné
+    # Ce que la page montrait à l'ouverture, si elle l'a changé depuis. Source `None` : à la
+    # même adresse, donc le même document (cf. `report.with_earlier`).
+    earlier: Optional[tuple[Optional[str], str]] = None
 
 
 class PageObserver:
@@ -340,7 +343,7 @@ class PageObserver:
 
     async def _read_worker_urls(self, worker: Any) -> None:
         urls = await asyncio.wait_for(worker.evaluate(WORKER_URLS_JS, _MAX_WORKER_URLS + 1), _BODY_TIMEOUT_S)
-        initiator = str(worker.url)[:_SOURCE_CHARS]
+        initiator = str(worker.url)[:SOURCE_CHARS]
         for url in _items(urls)[:_MAX_WORKER_URLS + 1]:
             if not isinstance(url, str) or not url.startswith(("http://", "https://")) \
                     or hash((initiator, url)) in self._worker_urls:
@@ -560,7 +563,7 @@ class PageObserver:
                 return None
             html, cut = shadow_html(answer)     # `content()` rend une simple chaîne
             missing += cut or len(html) > _MAX_DOCUMENT_CHARS
-            return (source[:_SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) if html and html.strip() else None
+            return (source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) if html and html.strip() else None
 
         kept, total = [], 0
         closed = [closed_shadows(page, SHADOW_SOURCE if page is self._page else str(page.url or "popup"))
@@ -683,7 +686,7 @@ async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], 
         cut = max(0, len(roots) - _MAX_CLOSED_ROOTS)
     joined = {source: "\n".join(parts) for source, parts in texts.items()}
     cut += sum(len(html) > _MAX_DOCUMENT_CHARS for html in joined.values())
-    return [(source[:_SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut
+    return [(source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut
 
 
 def _address(popup: Any) -> str:

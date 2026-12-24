@@ -10,13 +10,13 @@ import asyncio
 import contextlib
 import re
 from typing import Any, Optional
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin
 
 from engine.result import DomInfo, Truncation, Verdict
 from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
 from engine.verdict import compute_capture_verdict
 from engine.yara_scan import YaraScan
-from runner_recon.observe import Observed
+from runner_recon.observe import SOURCE_CHARS, Observed
 
 # Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
 # fichier, ou la page est partie ailleurs avant d'avoir fini de charger. Rejouer
@@ -39,6 +39,26 @@ def _scan(dom_html: bytes) -> HtmlScan:
     return scan_html(dom_html.decode("utf-8", "replace")) if dom_html else HtmlScan([], 0)
 
 
+def with_earlier(observed: Observed, first: tuple[bytes, str, str], last: tuple[bytes, str, str]) -> Observed:
+    """Garde le document lu à l'ouverture (`DOM, titre, adresse`) s'il n'est plus celui de la
+    fin : effacer un faux formulaire, ou partir ailleurs, ne fait pas qu'il n'a pas été montré."""
+    if not first[0] or first[0] == last[0]:
+        return observed
+    moved = urldefrag(first[2])[0] != urldefrag(last[2])[0]
+    return observed._replace(earlier=(first[2][:SOURCE_CHARS] if moved else None, first[0].decode("utf-8", "replace")))
+
+
+def same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
+    """Deux états d'UNE page : leurs indices se corroborent. Ce qui figure dans les deux
+    n'est compté qu'une fois."""
+    known = {(f.rule, f.match, f.deep) for f in earlier.findings if not f.source}
+    added = [f for f in later.findings if f.source or (f.rule, f.match, f.deep) not in known]
+    return later._replace(
+        findings=[*earlier.findings, *added],
+        chars_dropped=max(earlier.chars_dropped, later.chars_dropped),
+        findings_dropped=max(earlier.findings_dropped, later.findings_dropped))
+
+
 def dom_info(
     dom_html: bytes, title: str, final_url: str, redirect_chain: Optional[list[str]] = None,
     observed: Observed = NOTHING_OBSERVED,
@@ -49,7 +69,8 @@ def dom_info(
 
     Un formulaire trouvé dans une iframe, une popup ou un shadow DOM porte
     `source` ; il n'est pas répété s'il figure déjà dans le document principal
-    (dont les scripts contiennent souvent le HTML qu'ils injectent)."""
+    (dont les scripts contiennent souvent le HTML qu'ils injectent). `initial` : la page
+    l'a montré, puis retiré."""
     dom_str = dom_html.decode("utf-8", "replace") if dom_html else ""
     forms, mailtos = extract_forms(dom_str), extract_mailtos(dom_str)
 
@@ -61,7 +82,8 @@ def dom_info(
         except ValueError:
             return form["action"], form["method"]
     seen = {key_of(f, final_url) for f in forms}
-    for source, html in observed.documents:
+    earlier = [(observed.earlier[0] or "initial", observed.earlier[1])] if observed.earlier else []
+    for source, html in [*observed.documents, *earlier]:
         base = source if source.startswith(("http://", "https://")) else final_url
         for form in extract_forms(html):
             key = key_of(form, base)
@@ -80,10 +102,18 @@ def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
     détection secondaire NOMME son document : le verdict ne corrobore qu'à
     l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`)."""
     main = _scan(dom_html)
-    findings, dropped, unkept = list(main.findings), main.chars_dropped, main.findings_dropped
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.read(dom_html, content="document", source="")
-    for source, html in observed.documents:
+    others = list(observed.documents)
+    if observed.earlier:
+        moved_from, shown = observed.earlier
+        if moved_from is None:
+            yara.read(shown.encode("utf-8", "replace"), content="document", source="")
+            main = same_page(scan_html(shown), main)
+        else:
+            others.append((moved_from, shown))
+    findings, dropped, unkept = list(main.findings), main.chars_dropped, main.findings_dropped
+    for source, html in others:
         yara.read(html.encode("utf-8", "replace"), content="document", source=source)
         scan = scan_html(html)
         findings += [f.model_copy(update={"source": source}) for f in scan.findings]

@@ -59,7 +59,8 @@ def seen(tmp_path_factory):
                    cwd=_ROOT, check=True, capture_output=True, timeout=900)
     suffix = uuid.uuid4().hex[:8]
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
-    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue"]
+    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
+             "efface", "etape", "ombre"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -97,6 +98,12 @@ def test_a_light_capture_sees_what_a_full_one_sees(seen):
     assert late["dom"]["title"] == "Connexion"
     urls = {n["url"].rsplit("/", 1)[-1] for n in json.loads(seen[0]["minuteur"])["network"]}
     assert {"t500", "t2500", "t5000"} <= urls
+
+
+@pytest.mark.parametrize("name", ["efface", "etape", "ombre"])
+def test_a_trap_shown_only_for_a_while_or_out_of_reach_counts(seen, name):
+    page = json.loads(seen[0][name])
+    assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1
 
 
 @pytest.mark.parametrize("name,doubts", [

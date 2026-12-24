@@ -17,14 +17,23 @@ from typing import Any, Optional
 from playwright.async_api import async_playwright
 
 from engine.result import Incomplete, OcularResult, StealthInfo
-from engine.static import HtmlScan, scan_html
+from engine.static import scan_html
 from engine.wrapper import NetworkCapture, ResultBuilder, emit_wrapper, sha256_ref
 from engine.yara_scan import YaraScan
 from ocular_logging import get_logger
 from ocular_settings import capture_observe_seconds
 from runner_recon.capture import announces_redirect, bounded_dom, final_screenshots, leave
 from runner_recon.observe import Observed, PageObserver
-from runner_recon.report import NOTHING_OBSERVED, dom_info, is_browser_error_page, page_verdict, scan_page, with_dropped
+from runner_recon.report import (
+    NOTHING_OBSERVED,
+    dom_info,
+    is_browser_error_page,
+    page_verdict,
+    same_page,
+    scan_page,
+    with_dropped,
+    with_earlier,
+)
 
 # CRITIQUE : stdout du runner = wrapper JSON pur consommé par broker/launcher.py.
 # Tous les logs partent donc sur stderr, jamais sur stdout — garanti par
@@ -113,17 +122,6 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
             await asyncio.wait_for(browser.close(), _ANSWER_TIMEOUT_S)
 
 
-def _same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
-    """Le texte soumis et ce qu'il devient sont UNE page : leurs indices se corroborent.
-    Ce qui figure dans les deux n'est compté qu'une fois."""
-    known = {(f.rule, f.match, f.deep) for f in earlier.findings if not f.source}
-    added = [f for f in later.findings if f.source or (f.rule, f.match, f.deep) not in known]
-    return later._replace(
-        findings=[*earlier.findings, *added],
-        chars_dropped=max(earlier.chars_dropped, later.chars_dropped),
-        findings_dropped=max(earlier.findings_dropped, later.findings_dropped))
-
-
 def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple[OcularResult, dict[str, bytes]]:
     started = time.monotonic()
     raw = html.encode("utf-8", "replace")
@@ -145,13 +143,8 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         log.warning("job_id=%s browser failure err=%s", job_id, type(exc).__name__)
 
     dom_html, title, final_url = seen.document
-    shown, earlier = seen.observed, submitted
-    if seen.first[0] != dom_html:
-        first = seen.first[0].decode("utf-8", "replace")
-        yara.read(seen.first[0], content="document", source="")
-        earlier = _same_page(submitted, scan_html(first))
-        shown = shown._replace(documents=[*shown.documents, ("initial", first)])     # pour ses formulaires
-    scan = _same_page(earlier, scan_page(dom_html, seen.observed))
+    observed = with_earlier(seen.observed, seen.first, seen.document)
+    scan = same_page(submitted, scan_page(dom_html, observed))
     builder = ResultBuilder()
     for shot in seen.screenshots:
         builder.add_screenshot(*shot)
@@ -161,15 +154,15 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         profile="analysis",
         target="inline-html",
         input_hash=sha256_ref(raw),
-        verdict=page_verdict(dom_html, scan, seen.observed, seen.browser_error or seen.incomplete is not None),
-        dom_info=dom_info(dom_html or raw, title, final_url, capture.redirect_chain(), shown),
+        verdict=page_verdict(dom_html, scan, observed, seen.browser_error or seen.incomplete is not None),
+        dom_info=dom_info(dom_html or raw, title, final_url, capture.redirect_chain(), observed),
         stealth=StealthInfo(engine="chromium"),
         static_findings=scan,
         network=capture.network,
         console=capture.console,
-        truncation=with_dropped(capture.truncation(), seen.observed.dropped),
-        downloads=seen.observed.downloads,
-        scripts=seen.observed.scripts,
+        truncation=with_dropped(capture.truncation(), observed.dropped),
+        downloads=observed.downloads,
+        scripts=observed.scripts,
         incomplete=seen.incomplete,
     )
     duration_ms = int((time.monotonic() - started) * 1000)
