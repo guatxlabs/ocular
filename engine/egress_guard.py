@@ -259,8 +259,9 @@ class EgressGuard:
             self._listener = None
         if self._server is None:
             return
+        # Sans attendre les tunnels ouverts : un site qui ne raccroche pas retiendrait le conteneur
+        # jusqu'à l'échéance d'inactivité. La fin de la boucle les coupe.
         self._server.close()
-        await self._server.wait_closed()
         self._server = None
 
     # -- gestion d'une connexion cliente -------------------------------

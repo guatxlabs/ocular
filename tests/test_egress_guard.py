@@ -417,3 +417,30 @@ async def test_a_second_request_glued_to_the_first_is_cut_off(guard, monkeypatch
         writer.close()
     finally:
         server.close()
+
+
+async def test_stopping_does_not_wait_for_a_site_that_never_hangs_up(monkeypatch):
+    """Navigateur fermé, le site garde le tunnel ouvert. Attendre qu'il raccroche retenait le
+    conteneur jusqu'à l'échéance d'inactivité, une minute, résultats déjà écrits."""
+    hung_up = asyncio.Event()
+
+    async def silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await hung_up.wait()
+        writer.close()
+
+    site = await asyncio.start_server(silent, "127.0.0.1", 0)
+    monkeypatch.setattr(egress_guard_mod, "resolve_allowed_ip", lambda host, port: "127.0.0.1")
+    guard = EgressGuard()
+    port = await guard.start()
+    try:
+        reader, writer = await _open_client(port)
+        writer.write(f"CONNECT site.example:{site.sockets[0].getsockname()[1]} HTTP/1.1\r\n\r\n".encode())
+        await writer.drain()
+        assert "200" in await _read_status_line(reader)
+        writer.close()
+        await asyncio.wait_for(guard.stop(), timeout=3)
+        with pytest.raises(OSError):
+            await _open_client(port)
+    finally:
+        hung_up.set()
+        site.close()
