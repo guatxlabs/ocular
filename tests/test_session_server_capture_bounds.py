@@ -165,13 +165,13 @@ def test_concurrent_captures_do_not_starve_the_live_panel():
     verrou = threading.Lock()
     vrai = report.scan_html
 
-    def _spy(html):
+    def _spy(html, *address):
         with verrou:
             pic["cur"] += 1
             pic["peak"] = max(pic["peak"], pic["cur"])
         time.sleep(0.05)
         try:
-            return vrai(html)
+            return vrai(html, *address)
         finally:
             with verrou:
                 pic["cur"] -= 1

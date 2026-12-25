@@ -44,7 +44,7 @@ from engine.result import Download, Incomplete, OcularResult, StealthInfo, Trunc
 from engine.urlnorm import url_input_hash
 from engine.verdict import compute_capture_verdict, worst_verdict, yara_verdict
 from engine.wrapper import NetworkCapture, ResultBuilder, wrapper_payload
-from runner_recon.observe import Observed, PageObserver, document_id
+from runner_recon.observe import Observed, PageObserver, document_id, read_page
 from runner_recon.passing_forms import FormWatch
 from runner_recon.report import (
     GOTO_LEFT_THE_PAGE,
@@ -196,7 +196,7 @@ def build_capture_result(
         builder.add_screenshot(0, "interactive", png)
     builder.set_dom(dom)
 
-    scan = scan_page(dom, observed)
+    scan = scan_page(dom, observed, final)
 
     if kind == "url":
         profile = "capture"
@@ -459,7 +459,7 @@ def _analyze_dom(dom: str, seen: Observed, url: str) -> dict[str, Any]:
     Le verdict, lui, porte sur toutes les règles vues : en noyer une sous les
     répétitions d'une autre ne la fait pas disparaître."""
     page = dom.encode("utf-8", "replace")
-    scan, info = scan_page(page, seen), dom_info(page, "", url, observed=seen)
+    scan, info = scan_page(page, seen, url), dom_info(page, "", url, observed=seen)
     kept = scan.findings[:max_findings()]
     return {
         "findings": [f.model_dump(mode="json") for f in kept],
@@ -548,7 +548,8 @@ async def _live_analysis(dom: str, seen: Observed, url: str) -> tuple[dict[str, 
     une optimisation. Le réseau et la console, eux, restent ceux du tour courant
     (ils viennent du tampon de capture, pas de l'analyse)."""
     # `repr` sépare les morceaux : du texte ne passe pas d'un document à l'autre sans être vu.
-    digest = hashlib.sha256(repr((url, dom, seen.documents, seen.earlier, seen.texts)).encode("utf-8", "replace")).hexdigest()
+    digest = hashlib.sha256(repr((url, dom, seen.documents, seen.shadow_address, seen.earlier, seen.texts))
+                            .encode("utf-8", "replace")).hexdigest()
     cached = _LIVE_ANALYSIS.get(digest)
     if cached is not None:
         return cached, False
@@ -596,24 +597,24 @@ _ANALYSIS_WAIT_S = 1.5
 _OBSERVED_TIMEOUT_S = 4.0
 
 
-async def _on_screen(page: Any, observer: Optional[PageObserver]) -> tuple[str, Observed, int]:
+async def _on_screen(page: Any, observer: Optional[PageObserver]) -> tuple[str, Observed, int, str]:
     """Le document courant ; ceux qu'il embarque ou a ouverts, et ce qui n'y est plus ; combien il en
-    manque."""
-    async def main() -> tuple[str, int]:
+    manque ; et où il se trouvait quand on l'a lu."""
+    async def main() -> tuple[tuple[str, str], int]:
         try:
-            return await asyncio.wait_for(page.content(), _CONTENT_TIMEOUT_S), 0
+            return await asyncio.wait_for(read_page(page), _CONTENT_TIMEOUT_S), 0
         except Exception:  # noqa: BLE001 - page occupée ou en train de changer
-            return "", 1
+            return ("", str(getattr(page, "url", "") or "")), 1
 
-    async def others() -> tuple[list[tuple[str, str]], int]:
+    async def others() -> tuple[list[tuple[str, str]], int, str]:
         try:
-            return await observer.documents() if observer else ([], 0)
+            return await observer.documents() if observer else ([], 0, "")
         except Exception:  # noqa: BLE001 - page morte
-            return [], 1
-    (dom, unread), (documents, missing), last_id = await asyncio.gather(main(), others(), document_id(page, "camoufox"))
-    seen = _with_what_was_shown(NOTHING_OBSERVED._replace(documents=documents), dom.encode("utf-8", "replace"),
-                                str(getattr(page, "url", "") or ""), last_id)
-    return dom, seen, unread + missing + seen.dropped
+            return [], 1, ""
+    ((dom, address), unread), (documents, missing, shadow_address), last_id = await asyncio.gather(main(), others(), document_id(page, "camoufox"))
+    seen = _with_what_was_shown(NOTHING_OBSERVED._replace(documents=documents, shadow_address=shadow_address),
+                                dom.encode("utf-8", "replace"), address, last_id)
+    return dom, seen, unread + missing + seen.dropped, address
 
 
 def _unseen_hosts() -> list[str]:
@@ -833,9 +834,9 @@ async def live() -> dict[str, Any]:
         }
 
     observer = _state.get("observer")
-    dom, on_screen, missing = await _on_screen(page, observer)
+    dom, on_screen, missing, address = await _on_screen(page, observer)
 
-    analysis, stale = await _live_analysis(dom, on_screen, str(getattr(page, "url", "") or ""))
+    analysis, stale = await _live_analysis(dom, on_screen, address)
     network = cap.network if cap else []
     console = cap.console if cap else []
     forms, mailtos = analysis["forms"], analysis["mailtos"]
@@ -913,9 +914,9 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
         with contextlib.suppress(Exception):
             await page.wait_for_load_state("networkidle", timeout=5000)
         png = await page.screenshot(full_page=True)
-        dom = (await page.content()).encode()
+        html, final = await read_page(page)
+        dom = html.encode()
         title = await page.title()
-        final = page.url
         try:
             challenge_present = bool(await page.evaluate(_CF_INDICATOR_JS))
         except Exception:  # pragma: no cover - page instable

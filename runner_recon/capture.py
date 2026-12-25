@@ -50,7 +50,7 @@ from engine.wrapper import (  # noqa: E402
     is_main_frame_navigation,
 )
 from ocular_settings import capture_observe_seconds, egress_socket  # noqa: E402
-from runner_recon.observe import Observed, PageObserver, document_id  # noqa: E402
+from runner_recon.observe import Observed, PageObserver, document_id, read_page  # noqa: E402
 from runner_recon.passing_forms import FormWatch  # noqa: E402
 from runner_recon.report import (  # noqa: E402
     GOTO_LEFT_THE_PAGE,
@@ -191,7 +191,7 @@ def build_result(
         builder.add_screenshot(step, phase, png)
     builder.set_dom(dom_html)
 
-    scan = scan_page(dom_html, observed)
+    scan = scan_page(dom_html, observed, final_url)
 
     return builder.build(
         job_id="",
@@ -439,10 +439,9 @@ async def _capture_dom(page: Any, url: str) -> tuple[bytes, str, str]:
     refactor les appelants prédéclaraient `final_url = url` et ne l'écrasaient
     qu'en cas de succès -> même comportement ici."""
     try:
-        dom_html = (await page.content()).encode()
+        dom_html, final_url = await read_page(page)
         title = await page.title()
-        final_url = page.url
-        return dom_html, title, final_url
+        return dom_html.encode(), title, final_url
     except Exception as exc:
         log.warning("url=%s dom capture failed err=%s", url, type(exc).__name__)
         return b"", "", url
@@ -980,7 +979,7 @@ async def capture_scripted(
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 
         builder.set_dom(dom_html)
-        scan = scan_page(dom_html, observed)
+        scan = scan_page(dom_html, observed, final_url)
         return builder.build(
             job_id="",
             profile="capture",

@@ -144,7 +144,7 @@ def seen(tmp_path_factory):
              "ecrite-japonais", "ecrite-data", "ecrite-300",
              "js-ombre", "js-corps", "js-adresse", "js-page", "js-lent", "js-vide",
              "js-popup", "js-popup-blanche", "js-popup-ombre",
-             "alerte-refaite", "alerte", "alerte-cadre"]
+             "alerte-refaite", "alerte", "alerte-cadre", "chez-soi", "chez-le-collecteur"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -200,6 +200,12 @@ def test_a_page_kept_out_of_reach_while_it_leaves_still_tells(seen, name):
     # Chromium ne la laisse pas lire pendant ce départ : l'observateur posé dedans, lui, a parlé.
     page = json.loads(seen[0][name])
     assert page["verdict"] == "malicious" and len(page["dom"]["forms"]) == 1
+
+
+@pytest.mark.parametrize("name,verdict", [("chez-soi", "benign"), ("chez-le-collecteur", "suspicious")])
+def test_a_form_is_external_only_when_it_leaves_the_site_that_shows_it(seen, name, verdict):
+    page = json.loads(seen[0][name])
+    assert page["verdict"] == verdict and any(f["action"].endswith(":9000/p") for f in page["dom"]["forms"])
 
 
 def test_a_page_too_deep_to_be_read_at_once_still_tells(seen):

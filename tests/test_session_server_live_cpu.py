@@ -72,9 +72,9 @@ def test_live_analyzes_once_for_two_polls_of_the_same_dom(live_client, monkeypat
     calls = {"analyze": 0, "forms": 0, "mailtos": 0}
 
     def _counting(name, fn):
-        def _wrapped(html):
+        def _wrapped(html, *address):
             calls[name] += 1
-            return fn(html)
+            return fn(html, *address)
         return _wrapped
 
     monkeypatch.setattr(report, "scan_html", _counting("analyze", report.scan_html))
@@ -100,9 +100,9 @@ def test_live_reanalyzes_when_the_dom_changes(live_client, monkeypatch):
     calls = {"n": 0}
     real_analyze = report.scan_html
 
-    def _counting(html):
+    def _counting(html, *address):
         calls["n"] += 1
-        return real_analyze(html)
+        return real_analyze(html, *address)
 
     monkeypatch.setattr(report, "scan_html", _counting)
 
@@ -127,9 +127,9 @@ def test_live_analysis_runs_off_the_event_loop_thread():
     seen: dict[str, int | None] = {"analyze_thread": None, "loop_thread": None}
     original = report.scan_html
 
-    def _spy(html):
+    def _spy(html, *address):
         seen["analyze_thread"] = threading.get_ident()
-        return original(html)
+        return original(html, *address)
 
     async def _scenario():
         seen["loop_thread"] = threading.get_ident()

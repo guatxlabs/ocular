@@ -220,6 +220,12 @@ class _ChromiumLooks(_Looks):
         if not frame.get("parentId"):
             self._shown = frame
 
+    def _name(self) -> Optional[str]:
+        """D'une popup : où elle est, et non où elle s'est ouverte."""
+        if self._label is None:
+            return None
+        return (str(self._shown.get("url") or "") + str(self._shown.get("urlFragment") or "") or self._label)[:SOURCE_CHARS]
+
     def _form(self, source: Optional[str], html: str) -> PassingForm:
         return PassingForm(source, html, str(self._shown.get("loaderId")), str(self._shown.get("url", "")))
 
@@ -232,7 +238,7 @@ class _ChromiumLooks(_Looks):
         if kind == "filled":
             self._filled.add(self._worlds.get(event.get("executionContextId", 0), ""))
             return
-        source = frame[:SOURCE_CHARS] or self._label or (SHADOW_SOURCE if in_shadow else None)
+        source = frame[:SOURCE_CHARS] or self._name() or (SHADOW_SOURCE if in_shadow else None)
         self._tell(*_told(kind, self._form(source, value)))
 
     async def look(self) -> tuple[list[PassingForm], int]:
@@ -387,7 +393,7 @@ class _ChromiumLooks(_Looks):
             if node.get("nodeType") == 9:
                 return str(node.get("documentURL") or "iframe")[:SOURCE_CHARS]
             shadow = shadow or "shadowRootType" in node
-        return self._label or (SHADOW_SOURCE if shadow else None)
+        return self._name() or (SHADOW_SOURCE if shadow else None)
 
 
 async def _data(url: str) -> bytes:
@@ -479,7 +485,7 @@ class _CamoufoxLooks(_Looks):
         if kind in ("closed", "filled", "popup", "gone", "left"):
             return
         kind = "text" if kind == "shown" else kind
-        label = None if page in (None, self._page) else str(page.url or "popup")[:SOURCE_CHARS]
+        label = None if page in (None, self._page) else str(address or page.url or "popup")[:SOURCE_CHARS]
         if relayed:
             label = str(address or "popup")[:SOURCE_CHARS]
         source = frame[:SOURCE_CHARS] or label or (SHADOW_SOURCE if in_shadow else None)

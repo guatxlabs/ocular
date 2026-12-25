@@ -18,7 +18,7 @@ from engine.result import DomInfo, Truncation, Verdict
 from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
 from engine.verdict import _URGENCY, SHADOW_SOURCE, compute_capture_verdict
 from engine.yara_scan import YaraScan
-from runner_recon.observe import SOURCE_CHARS, Observed
+from runner_recon.observe import SOURCE_CHARS, Observed, same_origin
 from runner_recon.passing_forms import FormWatch, PassingForm, PassingText
 
 # Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
@@ -31,7 +31,7 @@ GOTO_LEFT_THE_PAGE = ("ownload is starting", "interrupted by another navigation"
 NOTHING_OBSERVED = Observed(downloads=[], scripts=[], popups=[], documents=[], dropped=0)
 
 
-def _scan(dom_html: bytes) -> HtmlScan:
+def _scan(dom_html: bytes, address: str = "") -> HtmlScan:
     """Factorisé entre le chemin 3a (`build_result`) et le chemin scripté 3c
     (`capture_scripted`) — même calcul de findings statiques à partir du DOM
     capturé, une seule implémentation.
@@ -39,7 +39,7 @@ def _scan(dom_html: bytes) -> HtmlScan:
     Rend l'`HtmlScan` COMPLET (détections + part du document non balayée) et non
     la seule liste : c'est ce qui garantit que le marqueur de troncature suit les
     détections jusqu'au résultat, sans avoir à le rebrancher tier par tier."""
-    return scan_html(dom_html.decode("utf-8", "replace")) if dom_html else HtmlScan([], 0)
+    return scan_html(dom_html.decode("utf-8", "replace"), address) if dom_html else HtmlScan([], 0)
 
 
 PageDocument = tuple[bytes, str, str]      # DOM, titre, adresse
@@ -73,16 +73,16 @@ def with_earlier(observed: Observed, openings: Sequence[Opening], last: PageDocu
 
     L'identité du document (cf. `observe.document_id`) dit s'il a changé, jamais son adresse,
     que la page choisit. Inconnue, c'est la même page, dont tous les indices se corroborent."""
-    earlier: list[tuple[Optional[str], str]] = []
+    earlier: list[tuple[Optional[str], str, str]] = []
     for opening in openings:
         dom, _, address = opening.document
-        if dom == last[0]:
-            continue
+        if dom == last[0] and same_origin(address, last[2]):
+            continue            # la même page servie par deux sites se juge sur chacun
         if not dom:
             observed = with_missing(observed)
             continue
         moved = opening.passing or (None not in (opening.id, last_id) and opening.id != last_id)
-        entry = (address[:SOURCE_CHARS] if moved else None, dom.decode("utf-8", "replace"))
+        entry = (address[:SOURCE_CHARS] if moved else None, dom.decode("utf-8", "replace"), address)
         if entry not in earlier:
             earlier.append(entry)
     return observed._replace(earlier=tuple(earlier)) if earlier else observed
@@ -101,11 +101,14 @@ def with_passing(observed: Observed, watch: FormWatch, last: PageDocument,
     for source, html in observed.documents:
         final.setdefault(source, []).append(html)
     earlier = list(observed.earlier)
+    read_at = {None: last[2], SHADOW_SOURCE: observed.shadow_address}
     for form in watch.shown:
         source, moved = place(form)
+        moved = moved or (source in read_at and not same_origin(form.address, read_at[source]))
         still_there = not moved and any(form.html in html for html in final.get(source, ()))
-        if not still_there and (source, form.html) not in earlier:
-            earlier.append((source, form.html))
+        entry = (source, form.html, form.address)
+        if not still_there and entry not in earlier:
+            earlier.append(entry)
     texts: dict[Optional[str], list[str]] = {}
     for told in watch.texts:
         texts.setdefault(place(told)[0], []).append(told.text)
@@ -147,7 +150,7 @@ def dom_info(
         except ValueError:
             return form["action"], form["method"]
     seen = {key_of(f, final_url) for f in forms}
-    earlier = [(source or "initial", html) for source, html in observed.earlier]
+    earlier = [(source or "initial", html) for source, html, _ in observed.earlier]
     for source, html in [*observed.documents, *earlier]:
         base = source if source.startswith(("http://", "https://")) else final_url
         for form in extract_forms(html):
@@ -162,25 +165,38 @@ def dom_info(
     )
 
 
-def scan_page(dom_html: bytes, observed: Observed) -> HtmlScan:
+def _address(source: Optional[str], page: str) -> str:
+    """Adresse d'un document, d'après l'étiquette qu'il porte. Seul le shadow DOM a celle de la page
+    (`page`, au moment où il a été lu) : une iframe ou une popup sans adresse ne l'emprunte pas."""
+    return page if source in (None, SHADOW_SOURCE) else source
+
+
+def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlScan:
     """Balayage du document principal ET de ceux qu'il embarque ou ouvre. Chaque
     détection secondaire NOMME son document : le verdict ne corrobore qu'à
-    l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`)."""
-    main = _scan(dom_html)
+    l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`).
+
+    `address` : celle de la page au moment où `dom_html` a été lu."""
+    main = _scan(dom_html, address)
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.read(dom_html, content="document", source="")
-    others = list(observed.documents)
-    for moved_from, shown in observed.earlier:
+    # Les autres ne sont souvent que des morceaux : un shadow DOM, un formulaire de passage. Le bouton
+    # qui les envoie ailleurs peut être dans le reste de la page. S'il y en a un, aucun n'a d'adresse.
+    pieces = [html for _, html in observed.documents] + [html for _, html, _ in observed.earlier]
+    sure = not (b"formaction" in dom_html.lower() or any("formaction" in html.lower() for html in pieces))
+    others = [(source, html, _address(source, observed.shadow_address) if sure else "")
+              for source, html in observed.documents]
+    for moved_from, shown, shown_at in observed.earlier:
         if moved_from is None:
             yara.read(shown.encode("utf-8", "replace"), content="document", source="")
-            main = same_page(scan_html(shown), main)
+            main = same_page(scan_html(shown, shown_at if sure else ""), main)
         else:
-            others.append((moved_from, shown))
+            others.append((moved_from, shown, _address(moved_from, shown_at) if sure else ""))
     findings, dropped, unkept = list(main.findings), main.chars_dropped, main.findings_dropped
     known: set[tuple] = set()
-    for i, (source, html) in enumerate(others):
+    for i, (source, html, place) in enumerate(others):
         yara.read(html.encode("utf-8", "replace"), content="document", source=source)
-        scan = scan_html(html)
+        scan = scan_html(html, place)
         # Un état antérieur du même document ne répète pas ce qu'on y a déjà trouvé.
         findings += [f.model_copy(update={"source": source}) for f in scan.findings
                      if i < len(observed.documents) or (source, f.rule, f.match, f.deep) not in known]

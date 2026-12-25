@@ -23,6 +23,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple, Optional
+from urllib.parse import urlsplit
 
 from engine.browser_js import SHADOW_HTML_JS, WORKER_SOURCES_JS, WORKER_URLS_JS, shadow_html
 from engine.downloads import fingerprint, identify, is_smuggled
@@ -84,6 +85,7 @@ _PIERCE_TIMEOUT_S = 5            # 60 000 nœuds : 1,5 s
 _DOCUMENT_ID_TIMEOUT_S = 2
 _MAX_CLOSED_ROOTS = 200
 _POLL_S = 0.25
+_MAX_REREADS = 3
 # Silence réseau au-delà duquel une page est tenue pour calme. Couvre l'écart
 # entre une réponse et la requête que son traitement déclenche.
 _QUIET_S = 1.5
@@ -97,10 +99,33 @@ class Observed(NamedTuple):
     dropped: int
     yara: Optional[YaraScan] = None    # ce que les scripts et les fichiers ont déjà donné
     # Ce que la page montrait à l'ouverture, si elle l'a changé depuis. Source `None` : c'est
-    # le même document (cf. `report.with_earlier`).
-    earlier: tuple[tuple[Optional[str], str], ...] = ()
+    # le même document (cf. `report.with_earlier`). En dernier, l'adresse d'où elle le montrait.
+    earlier: tuple[tuple[Optional[str], str, str], ...] = ()
     # Textes qu'elle a montrés un moment, par document.
     texts: tuple[tuple[Optional[str], str], ...] = ()
+    # Où se trouvait la page quand son shadow DOM a été lu. Vide : on ne sait pas.
+    shadow_address: str = ""
+
+
+def same_origin(one: str, other: str) -> bool:
+    """Une adresse que Python refuse (`data://[`) n'a que la sienne propre."""
+    try:
+        return one == other or urlsplit(one)[:2] == urlsplit(other)[:2]
+    except ValueError:
+        return False
+
+
+async def read_page(page: Any) -> tuple[str, str]:
+    """`(html, adresse)` du document principal. Une page qui part pendant la lecture est relue :
+    montrer un formulaire puis filer chez celui qui le reçoit ferait passer ce formulaire pour le
+    sien. Lève si elle n'arrête pas de partir."""
+    for _ in range(_MAX_REREADS):
+        before = str(getattr(page, "url", "") or "")
+        html = await page.content()
+        address = str(getattr(page, "url", "") or "")
+        if same_origin(before, address):
+            return html, address
+    raise RuntimeError("la page change de site à chaque lecture")
 
 
 class PageObserver:
@@ -523,29 +548,32 @@ class PageObserver:
 
     # -- bilan -------------------------------------------------------------
 
-    async def documents(self) -> tuple[list[tuple[str, str]], int]:
+    async def documents(self) -> tuple[list[tuple[str, str]], int, str]:
         """Documents hors du principal, lus EN PARALLÈLE. La borne porte sur les
         iframes ESSAYÉES : portée sur les lectures réussies, une page à cent
         iframes muettes aurait consommé cent délais à la suite.
 
-        Rend aussi le nombre de documents qui manquent."""
+        Rend aussi le nombre de documents qui manquent, et l'adresse de la page quand son shadow DOM
+        a été lu (vide : inconnue)."""
         self._forget_closed_popups()
         missing = 0
-        reads: list[tuple[str, Awaitable[str]]] = []
+        reads: list[tuple[str, Awaitable[str], Any]] = []
+        shadow_at: set[str] = set()
+        moved: set[int] = set()         # iframes et popups parties sur un autre site pendant la lecture
         frames: list[tuple[str, Any]] = []
         for page in [self._page, *self._popups]:
             popup = page is not self._page
             # Shadow DOM d'une popup : même document que la popup elle-même.
             label = str(getattr(page, "url", "") or "popup") if popup else SHADOW_SOURCE
             if page is not None and hasattr(page, "evaluate"):
-                reads.append((label, page.evaluate(SHADOW_HTML_JS)))
+                reads.append((label, page.evaluate(SHADOW_HTML_JS), page))
             for frame in list(getattr(page, "frames", None) or []):
                 if frame == getattr(page, "main_frame", None):
                     # Document d'une popup : HORS quota, sans quoi vingt iframes
                     # vides suffiraient à le cacher. Celui de la page soumise est
                     # déjà lu par `capture._capture_dom`.
                     if popup:
-                        reads.append((label, frame.content()))
+                        reads.append((label, frame.content(), page))
                 else:
                     frames.append((str(getattr(frame, "url", "") or ""), frame))
         # Les iframes qui ont une adresse d'abord ; celles qui n'en ont pas
@@ -554,17 +582,26 @@ class PageObserver:
         frames.sort(key=lambda f: f[0] in ("", "about:blank"))
         missing += len(frames[MAX_FRAMES:])
         for url, frame in frames[:MAX_FRAMES]:
-            reads.append((url or "iframe", frame.content()))
+            reads.append((url or "iframe", frame.content(), frame))
             if hasattr(frame, "evaluate"):
-                reads.append((url or "iframe", frame.evaluate(SHADOW_HTML_JS)))
+                reads.append((url or "iframe", frame.evaluate(SHADOW_HTML_JS), frame))
 
-        async def read(source: str, content: Awaitable[str]) -> Optional[tuple[str, str]]:
+        def kind(page: Any) -> str:
+            return "popup" if page in self._popups else "iframe"
+
+        async def read(source: str, content: Awaitable[str], place: Any) -> Optional[tuple[str, str]]:
             nonlocal missing
+            before = str(getattr(place, "url", "") or "")
             try:
                 answer = await asyncio.wait_for(content, _FRAME_TIMEOUT_S)
             except Exception:  # noqa: BLE001 - cadre détaché, muet ou inaccessible
                 missing += 1
                 return None
+            after = str(getattr(place, "url", "") or "")
+            if source == SHADOW_SOURCE:
+                shadow_at.add(after if same_origin(before, after) else "")
+            elif not same_origin(source, after):
+                moved.add(id(place))
             html, cut = shadow_html(answer)     # `content()` rend une simple chaîne
             missing += cut or len(html) > _MAX_DOCUMENT_CHARS
             return (source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) if html and html.strip() else None
@@ -573,8 +610,13 @@ class PageObserver:
         closed = [closed_shadows(page, SHADOW_SOURCE if page is self._page else str(page.url or "popup"))
                   for page in [self._page, *self._popups] if self._pierce and page is not None]
         *found, hidden = await asyncio.gather(*(read(*r) for r in reads), asyncio.gather(*closed))
-        self.closed_roots = any(some for _, _, some in hidden)
-        for documents, cut, _ in hidden:
+        # Le nom d'un document réunit ses indices : il ne suit pas une adresse qui change sans quitter le
+        # site. S'il l'a quitté, tout ce qu'on en a lu perd son adresse, mais reste ensemble.
+        found = [(kind(place), doc[1]) if doc and id(place) in moved else doc for doc, (_, _, place) in zip(found, reads)]
+        self.closed_roots = any(some for _, _, some, _ in hidden)
+        for documents, cut, _, address in hidden:
+            if any(source == SHADOW_SOURCE for source, _ in documents):
+                shadow_at.add(address)
             found += documents
             missing += cut
         for doc in found:
@@ -585,7 +627,9 @@ class PageObserver:
                 missing += 1
                 continue
             kept.append(doc)
-        return kept, missing
+        # Deux lectures, une seule étiquette : elles doivent s'accorder.
+        agreed = bool(shadow_at) and all(same_origin(one, other) for one in shadow_at for other in shadow_at)
+        return kept, missing, next(iter(shadow_at)) if agreed else ""
 
     async def _last_look_at_workers(self) -> None:
         """Ce que les workers ont demandé depuis la dernière relecture."""
@@ -603,8 +647,9 @@ class PageObserver:
         `final=False` : un simple état des lieux. Rien n'est interrompu."""
         deadline = time.monotonic() + timeout
         documents: list[tuple[str, str]] = []
+        shadow_address = ""
         try:
-            (documents, missing), _ = await asyncio.gather(self.documents(), self._last_look_at_workers())
+            (documents, missing, shadow_address), _ = await asyncio.gather(self.documents(), self._last_look_at_workers())
         except Exception:  # noqa: BLE001 - page morte : on garde le reste
             missing = 1
         unread = missing
@@ -633,6 +678,7 @@ class PageObserver:
             documents=documents,
             dropped=self.dropped + missing,
             yara=yara,
+            shadow_address=shadow_address,
         )
 
     def _being_read(self) -> list[Any]:
@@ -656,16 +702,20 @@ class PageObserver:
         return [info.model_copy() for info, _ in self._downloads]
 
 
-async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], int, bool]:
+async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], int, bool, str]:
     """`(source, html)` des shadow roots FERMÉS de la page (`label`) et de ses iframes, avec
-    ceux qu'ils contiennent, ce qui en manque, et s'il y en a. Chromium ne les livre qu'au protocole de
+    ceux qu'ils contiennent, ce qui en manque, s'il y en a, et l'adresse de la page. Chromium ne les livre qu'au protocole de
     débogage. Un seul document par source : c'est ensemble qu'ils s'affichent."""
     roots: list[tuple[str, int]] = []
     texts: dict[str, list[str]] = {}
+    address = ""
     try:
         async with asyncio.timeout(_PIERCE_TIMEOUT_S):
             session = await page.context.new_cdp_session(page)
             tree = await session.send("DOM.getDocument", {"depth": -1, "pierce": True})
+            address = str(tree["root"].get("documentURL") or "")
+            if label != SHADOW_SOURCE and address and not same_origin(label, address):
+                label = address
             todo = [(tree["root"], label, False)]
             while todo:
                 node, source, inside = todo.pop()
@@ -691,7 +741,7 @@ async def closed_shadows(page: Any, label: str) -> tuple[list[tuple[str, str]], 
         cut = max(0, len(roots) - _MAX_CLOSED_ROOTS)
     joined = {source: "\n".join(parts) for source, parts in texts.items()}
     cut += sum(len(html) > _MAX_DOCUMENT_CHARS for html in joined.values())
-    return [(source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut, bool(roots)
+    return [(source[:SOURCE_CHARS], html[:_MAX_DOCUMENT_CHARS]) for source, html in joined.items()], cut, bool(roots), address
 
 
 async def document_id(page: Any, engine: str) -> Optional[str]:

@@ -9,6 +9,7 @@ from typing import Any, NamedTuple, Optional
 
 from engine.limits import max_findings
 from engine.result import Severity, StaticFinding, YaraReport
+from engine.same_site import is_plain_path, stays_on_site
 
 # --- Budgets de balayage -------------------------------------------------------
 # Le document balayé est HOSTILE par définition : sa TAILLE, sa FORME et la
@@ -66,6 +67,8 @@ _SVAL0 = r"[^\"']{0,262144}"
 _ARG = r"[^)]{1,200}"             # argument d'un appel JS   — calibré, cf. ci-dessus
 _STMT = r"[^;]{1,4096}"           # membre droit d'affectation JS — idem
 
+EXTERNAL_FORM = "External form action"
+
 # (pattern, description, severity) — porté d'un détecteur interne antérieur.
 PATTERNS: list[tuple[str, str, Severity]] = [
     # Malicious redirection: not explicitly listed in the Phase 3d-2j re-tier
@@ -88,7 +91,9 @@ PATTERNS: list[tuple[str, str, Severity]] = [
     (rf"XMLHttpRequest{_WS}\({_WS}\)", "AJAX request", "low"),
     (rf"\.submit{_WS}\({_WS}\)", "Form submission", "low"),
     (rf"<form{_ATTR}action{_WS}={_WS}[\"']({_AVAL})[\"']", "Form action URL", "low"),
-    (rf"<form{_ATTR}action{_WS}={_WS}[\"']https?://{_AVAL}[\"']", "External form action", "medium"),
+    (rf"<form{_ATTR}action{_WS}={_WS}[\"']https?://{_AVAL}[\"']", EXTERNAL_FORM, "medium"),
+    # Le bouton l'emporte sur l'adresse du formulaire.
+    (rf"<(?:button|input){_ATTR}formaction{_WS}={_WS}[\"']https?://{_AVAL}[\"']", EXTERNAL_FORM, "medium"),
     (rf"<form{_ATTR}method{_WS}={_WS}[\"']post[\"']", "POST form detected", "low"),
     (rf"<img{_ATTR}src{_WS}={_WS}[\"']https?://({_AVAL})[\"']", "External image", "medium"),
     (rf"<script{_ATTR}src{_WS}={_WS}[\"']https?://({_AVAL})[\"']", "External script", "medium"),
@@ -448,6 +453,55 @@ def analysis_window(html: str) -> tuple[str, int]:
     return html[:cap], len(html) - cap
 
 
+# Une balise lue attribut par attribut, comme un navigateur. Ses espaces sont ces cinq-là : `\s` en
+# compte d'autres (insécable, tabulation verticale…), qu'un navigateur garde dans le NOM. Un nom
+# n'est donc lu que s'il est fait de caractères ASCII imprimables.
+_HTML_WS = r"[ \t\n\f\r]"
+_TAG_NAME_RE = _compile_bounded(r"<(form|button|input)(?=[ \t\n\f\r/])")
+_BUTTON_RE = _compile_bounded(r"<(?:button|input)(?=[ \t\n\f\r/])")
+_GAP_RE = _compile_bounded(r"[ \t\n\f\r/]{1,64}")
+_NAME_RE = _compile_bounded(r"[!#-&(-.0-;?-~]{1,256}")
+_NAME_END_RE = _compile_bounded(r"[ \t\n\f\r/>]")
+_VALUE_RE = _compile_bounded(rf"{_HTML_WS}{{0,32}}={_HTML_WS}{{0,32}}(?:\"([^\"<>]{{0,65536}})\"|'([^'<>]{{0,65536}})')")
+_MAX_ATTRIBUTES = 256
+
+
+def _sent_to(html: str, at: int) -> Optional[str]:
+    """Où la balise ouverte en `at` envoie la saisie, vide si elle ne le dit pas. `None` si elle ne se lit pas sans hésiter
+    jusqu'au bout : un `data-action` ou un `>` entre guillemets ne doit pas passer pour la réponse."""
+    tag = _TAG_NAME_RE.match(html, at)
+    if not tag:
+        return None
+    wanted, found = "action" if tag[1].lower() == "form" else "formaction", None
+    at = tag.end()
+    for _ in range(_MAX_ATTRIBUTES):
+        gap = _GAP_RE.match(html, at)
+        at = gap.end() if gap else at
+        if html.startswith(">", at):
+            return found or ""
+        name = _NAME_RE.match(html, at)         # deux attributs collés en sont deux
+        if not name:
+            return None
+        value = _VALUE_RE.match(html, name.end())
+        at = value.end() if value else name.end()
+        if not value and not _NAME_END_RE.match(html, at):
+            return None         # un nom plus long que ce qu'on en lit : sa suite n'est pas un attribut
+        if name[0].lower() == wanted and found is None:         # répété, le premier compte
+            found = (value[1] if value[1] is not None else value[2]) if value else ""
+    return None
+
+
+def _a_button_may_send_elsewhere(html: str, folded: str, address: str) -> bool:
+    """Un bouton l'emporte sur l'adresse de son formulaire, qu'il peut désigner de n'importe où dans
+    la page. Celui dont on ne sait pas où il envoie compte."""
+    if "formaction" not in folded:
+        return False
+    based = "<base" in folded       # déplace les adresses relatives
+    targets = (_sent_to(html, m.start()) for m in _BUTTON_RE.finditer(html))
+    return any(to is None or not (stays_on_site(to, address) or (is_plain_path(to) and not (based and to)))
+               for to in targets)
+
+
 class HtmlScan(NamedTuple):
     """Résultat du balayage statique + ce qu'il n'a PAS regardé.
     `chars_dropped` > 0 = le document a été tronqué AVANT analyse : les
@@ -459,7 +513,7 @@ class HtmlScan(NamedTuple):
     findings_dropped: int = 0             # vues, mais au-delà de ce que le résultat gardera
 
 
-def scan_html(html: str) -> HtmlScan:
+def scan_html(html: str, address: str = "") -> HtmlScan:
     """SEUL balayage statique du module. Le contenu est HOSTILE par définition :
     sa taille, sa forme et la densité de chaque amorce sont choisies par
     l'attaquant. Deux bornes, indépendantes l'une de l'autre :
@@ -482,17 +536,26 @@ def scan_html(html: str) -> HtmlScan:
 
     Une page peut répéter un motif des centaines de milliers de fois. On n'en garde
     que ce que le résultat gardera ; une règle vue pour la première fois y prend la place
-    d'une répétition : le verdict porte sur les règles présentes, pas sur leur nombre."""
+    d'une répétition : le verdict porte sur les règles présentes, pas sur leur nombre.
+
+    `address` : celle du document, donnée par le navigateur. Un formulaire qui reste sur ce site
+    n'est pas externe. Vide, tout formulaire à l'adresse complète l'est."""
     html, dropped = analysis_window(html)
     findings: list[StaticFinding] = []
     folded = _fold(html)
     cap, unkept = max_findings(), 0
+    diverted: Optional[bool] = None     # un bouton envoie-t-il ailleurs ? Cherché une fois, au besoin
     repeats: list[int] = []     # positions, dans `findings`, de ce qui n'est pas une première
     for rx, description, severity, anchors in _COMPILED:
         first = True
         cursor = 0     # fin de l'intervalle déjà compté pour ce motif
         line = 1       # numéro de ligne à la position `cursor`
         for m in _occurrences(rx, anchors, html, folded):
+            if address and description == EXTERNAL_FORM and stays_on_site(_sent_to(html, m.start()) or "", address):
+                if diverted is None:
+                    diverted = _a_button_may_send_elsewhere(html, folded, address)
+                if not diverted:
+                    continue
             if len(findings) >= cap:
                 if not first:
                     unkept += 1

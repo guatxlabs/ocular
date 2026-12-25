@@ -437,14 +437,14 @@ def test_concurrent_polls_of_the_same_dom_run_a_single_analysis():
     lock = threading.Lock()
     real = report.scan_html
 
-    def _spy(html):
+    def _spy(html, *address):
         with lock:
             inflight["cur"] += 1
             inflight["total"] += 1
             inflight["peak"] = max(inflight["peak"], inflight["cur"])
         time.sleep(0.05)
         try:
-            return real(html)
+            return real(html, *address)
         finally:
             with lock:
                 inflight["cur"] -= 1
@@ -485,14 +485,14 @@ def test_a_mutating_dom_still_runs_one_analysis_at_a_time():
     lock = threading.Lock()
     real = report.scan_html
 
-    def _spy(html):
+    def _spy(html, *address):
         with lock:
             inflight["cur"] += 1
             inflight["total"] += 1
             inflight["peak"] = max(inflight["peak"], inflight["cur"])
         time.sleep(0.05)
         try:
-            return real(html)
+            return real(html, *address)
         finally:
             with lock:
                 inflight["cur"] -= 1
@@ -549,9 +549,9 @@ def test_a_changed_dom_is_still_reanalyzed():
     calls = {"n": 0}
     real = report.scan_html
 
-    def _spy(html):
+    def _spy(html, *address):
         calls["n"] += 1
-        return real(html)
+        return real(html, *address)
 
     async def _scenario():
         _reset_live_state()
