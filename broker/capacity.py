@@ -18,7 +18,12 @@ from collections.abc import Callable, Iterator
 from typing import Optional
 
 from ocular_logging import get_logger
-from ocular_settings import max_parallel_jobs, min_free_memory_mib, pages_per_browser
+from ocular_settings import (
+    light_pages_per_browser,
+    max_parallel_jobs,
+    min_free_memory_mib,
+    pages_per_browser,
+)
 
 log = get_logger("broker.capacity")
 
@@ -29,6 +34,8 @@ _EXTRA_PAGE_MIB = 220
 # Navigateur léger (mesuré : 190 Mio pour une page, 1,2 Gio pour huit).
 _LIGHT_BROWSER_MIB = 350
 _LIGHT_EXTRA_PAGE_MIB = 140
+# Pages légères ouvertes à la fois, par cœur : c'est là que le débit plafonne (mesuré, sans perte).
+_LIGHT_PAGES_PER_CORE = 10
 # Un conteneur tout juste lancé n'a pas encore pris sa mémoire : `MemAvailable`
 # l'ignore. Sans réserve, dix lancements simultanés verraient tous la même place
 # libre et la prendraient tous.
@@ -36,10 +43,10 @@ _RAMP_UP_S = 10.0
 _POLL_S = 0.5
 
 
-def batch_size() -> int:
+def batch_size(light: bool = False) -> int:
     """Pages par navigateur, bornées par les cœurs : huit vraies pages demandent
     ~90 s de CPU, et un lot trop lent dépasserait l'échéance du conteneur."""
-    return min(pages_per_browser(), 4 * (os.cpu_count() or 1))
+    return min(light_pages_per_browser() if light else pages_per_browser(), 4 * (os.cpu_count() or 1))
 
 
 def _meminfo(field: str) -> Optional[int]:
@@ -86,11 +93,15 @@ class Admission:
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self._available, self._clock, self._sleep = available, clock, sleep
         self._lock = threading.Lock()
-        self._running: dict[object, tuple[float, int, bool]] = {}   # jeton -> (départ, Mio prévus, léger)
+        # jeton -> (départ, Mio prévus, pages légères : 0 pour une capture complète)
+        self._running: dict[object, tuple[float, int, int]] = {}
 
-    def _admit(self, token: object, need: int, light: bool = False) -> bool:
+    def _admit(self, token: object, need: int, light: bool = False, pages: int = 1) -> bool:
         with self._lock:
-            if not light and sum(not other for *_, other in self._running.values()) >= parallel_jobs():
+            opened = [others for *_, others in self._running.values()]
+            if not light and opened.count(0) >= parallel_jobs():
+                return False
+            if light and opened and sum(opened) + pages > _LIGHT_PAGES_PER_CORE * (os.cpu_count() or 1):
                 return False
             free = self._available()
             now = self._clock()
@@ -99,7 +110,7 @@ class Admission:
             # ralentit Ocular, il ne l'arrête pas.
             if self._running and free is not None and free - ramping - need < min_free_memory_mib():
                 return False
-            self._running[token] = (now, need, light)
+            self._running[token] = (now, need, pages if light else 0)
             return True
 
     @contextlib.contextmanager
@@ -108,9 +119,9 @@ class Admission:
         browser, page = ((_LIGHT_BROWSER_MIB, _LIGHT_EXTRA_PAGE_MIB) if light
                          else (_BROWSER_MIB, _EXTRA_PAGE_MIB))
         need = browser + page * (pages - 1)
-        if not self._admit(token, need, light):
+        if not self._admit(token, need, light, pages):
             log.warning("hôte occupé : lancement retardé (%d Mio prévus)", need)
-            while not self._admit(token, need, light):
+            while not self._admit(token, need, light, pages):
                 self._sleep(_POLL_S)
         try:
             yield

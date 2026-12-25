@@ -430,7 +430,8 @@ def run_forever() -> None:
     # Plusieurs travailleurs, identiques : l'un d'eux est ce thread-ci. Ils se
     # partagent la file Redis (`bzpopmin` ne rend un élément qu'à un seul).
     count, admission, preflight = workers(), Admission(), Preflight()
-    log.info("job workers=%d pages_per_browser=%d", count, batch_size())
+    log.info("job workers=%d pages_per_browser=%d light_pages_per_browser=%d", count, batch_size(),
+             batch_size(light=True))
     for i in range(1, count):
         threading.Thread(target=_job_loop, args=(queue, admission, preflight), daemon=True,
                          name=f"ocular-job-{i}").start()
@@ -468,8 +469,8 @@ def _job_loop(queue: RedisJobQueue, admission: Admission, preflight: Preflight) 
         jobs = [job]
         try:
             # On ne prend que ce qui attend DÉJÀ : un job isolé part tout de suite.
-            if job.shareable and batch_size() > 1:
-                jobs += queue.dequeue_shareable(batch_size() - 1, light=job.light)
+            if job.shareable and batch_size(job.light) > 1:
+                jobs += queue.dequeue_shareable(batch_size(job.light) - 1, light=job.light)
             # Avant l'admission : attendre un site muet ne coûte que du temps.
             jobs = _drop_dead(queue, jobs, preflight)
             if not jobs:

@@ -175,6 +175,8 @@ services:
       # rapide mais les pages ne sont plus isolées entre elles : lire
       # docs/DEPLOY-SECURITY.md §1 avant de changer.
       OCULAR_PAGES_PER_BROWSER: "${OCULAR_PAGES_PER_BROWSER:-1}"
+      # La même chose pour le mode léger seul. Vide = comme ci-dessus.
+      OCULAR_LIGHT_PAGES_PER_BROWSER: "${OCULAR_LIGHT_PAGES_PER_BROWSER:-}"
       # Consultation RDAP (âge et titulaire des domaines). "0" coupe ce flux
       # sortant du broker, cf. docs/DEPLOY-SECURITY.md §1.
       OCULAR_DOMAIN_INTEL: "${OCULAR_DOMAIN_INTEL:-1}"
@@ -246,6 +248,7 @@ services:
       OCULAR_MAX_PARALLEL_JOBS: "${OCULAR_MAX_PARALLEL_JOBS:-0}"
       # Un navigateur léger partagé entre pages reçoit plus de mémoire et de cœurs.
       OCULAR_PAGES_PER_BROWSER: "${OCULAR_PAGES_PER_BROWSER:-1}"
+      OCULAR_LIGHT_PAGES_PER_BROWSER: "${OCULAR_LIGHT_PAGES_PER_BROWSER:-}"
       # Conteneur web, à attacher au réseau de chaque session.
       OCULAR_WEB_CONTAINER: "${OCULAR_WEB_CONTAINER:-ocular-web}"
     read_only: true

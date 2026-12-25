@@ -16,8 +16,8 @@ from ocular_logging import get_logger
 from ocular_settings import (
     egress_guard_enabled,
     egress_volume,
+    light_pages_per_browser,
     max_parallel_jobs,
-    pages_per_browser,
     runner_runtime,
     yara_volume,
 )
@@ -177,7 +177,7 @@ def job_args(kind: str, job_id: str, url: str = "") -> list[str]:
             # Chromium n'a pas ici son propre bac à sable (cf. `runner_recon.light`) :
             # compromis, il ne doit trouver aucun réseau.
             raise ValueError("le mode léger exige le filtre de sortie extérieur")
-        memory, cores = ("3g", 4) if pages_per_browser() > 1 else ("2g", 2)
+        memory, cores = ("3g", 4) if light_pages_per_browser() > 1 else ("2g", 2)
         return ["docker", "run", "-i",
                 *recon_args(name, memory, _BATCH_PIDS_LIMIT, cores=cores,
                             image=("--entrypoint", "python", _ANALYSIS_IMAGE)), "-m", "runner_recon.light"]

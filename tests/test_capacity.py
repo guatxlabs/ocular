@@ -79,8 +79,37 @@ def test_batch_size_is_bounded_by_cores(monkeypatch, configured, cores, expected
 
 
 def test_isolation_is_the_default(monkeypatch):
-    monkeypatch.delenv("OCULAR_PAGES_PER_BROWSER", raising=False)
-    assert batch_size() == 1
+    for name in ("OCULAR_PAGES_PER_BROWSER", "OCULAR_LIGHT_PAGES_PER_BROWSER"):
+        monkeypatch.delenv(name, raising=False)
+    assert batch_size() == batch_size(light=True) == 1
+
+
+@pytest.mark.parametrize("every,light,expected", [
+    ("1", "8", (1, 8)),             # trier par lots, confirmer chaque page seule
+    ("4", "1", (4, 1)),
+    ("4", None, (4, 4)), ("4", "", (4, 4)),     # non réglé : comme les captures complètes
+])
+def test_light_pages_can_share_a_browser_while_full_captures_stay_alone(monkeypatch, every, light, expected):
+    monkeypatch.setenv("OCULAR_PAGES_PER_BROWSER", every)
+    monkeypatch.delenv("OCULAR_LIGHT_PAGES_PER_BROWSER", raising=False)
+    if light is not None:
+        monkeypatch.setenv("OCULAR_LIGHT_PAGES_PER_BROWSER", light)
+    monkeypatch.setattr(capacity.os, "cpu_count", lambda: 4)
+    assert (batch_size(), batch_size(light=True)) == expected
+
+
+def test_light_batches_do_not_outgrow_the_cores(monkeypatch):
+    """Beaucoup de mémoire, peu de cœurs : la mémoire laisserait passer des dizaines de pages,
+    toutes trop lentes pour finir avant l'échéance."""
+    monkeypatch.setattr(capacity.os, "cpu_count", lambda: 2)
+    adm = _Host(free=100_000).admission()
+    assert [adm._admit(i, 1330, light=True, pages=8) for i in range(3)] == [True, True, False]
+    assert adm._admit("complète", 1024)             # n'est pas une page légère
+    assert adm._admit("reste", 770, light=True, pages=4)
+    del adm._running[0]
+    assert adm._admit(2, 1330, light=True, pages=8)
+    monkeypatch.setattr(capacity.os, "cpu_count", lambda: 1)
+    assert not adm._admit(3, 1330, light=True, pages=8)
 
 
 # --- admission --------------------------------------------------------------------
@@ -386,7 +415,8 @@ def test_a_light_page_alone_cannot_take_the_whole_host(monkeypatch):
     from sandbox.containers import job_args
     monkeypatch.setattr("sandbox.containers.isolated_egress", lambda: True)
     monkeypatch.setenv("OCULAR_EGRESS_VOLUME", "v")
+    monkeypatch.setattr("sandbox.containers.os.cpu_count", lambda: 8)
     for pages, memory, cores in (("1", "2g", "2"), ("8", "3g", "4")):
-        monkeypatch.setenv("OCULAR_PAGES_PER_BROWSER", pages)
+        monkeypatch.setenv("OCULAR_LIGHT_PAGES_PER_BROWSER", pages)
         args = job_args("light", "j", "https://a.example/")
         assert args[args.index("--memory") + 1] == memory and args[args.index("--cpus") + 1] == cores

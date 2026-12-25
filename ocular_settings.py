@@ -395,6 +395,16 @@ def pages_per_browser() -> int:
     return _env_int("OCULAR_PAGES_PER_BROWSER", 1, minimum=1, maximum=8)
 
 
+def light_pages_per_browser() -> int:
+    """`OCULAR_LIGHT_PAGES_PER_BROWSER` : la même chose pour le mode léger seul. Vide = comme
+    `OCULAR_PAGES_PER_BROWSER`.
+
+    Y partager un navigateur coûte moins d'assurance qu'en mode complet : aucun résultat léger ne
+    dit « benign », et une page douteuse est revue ailleurs. Une page qui compromet le navigateur
+    peut encore cacher les doutes sur ses voisines, ou les accuser."""
+    return _env_int("OCULAR_LIGHT_PAGES_PER_BROWSER", pages_per_browser(), minimum=1, maximum=8)
+
+
 def capture_observe_seconds() -> tuple[float, float]:
     """`(minimum, maximum)` d'observation d'une page après son chargement.
 

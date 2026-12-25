@@ -196,17 +196,18 @@ personne ou liée à une alerte, demander `full`. Le mode léger sert à trier u
 
 À plusieurs pages par navigateur l'écart de calcul se réduit (environ 1,5 fois, sur 4 sites).
 
-**Débit mesuré** sur 32 sites publics, broker et navigateurs limités à 4 cœurs, 3 à 4,5 Gio de mémoire
-libre :
+**Débit mesuré** sur 40 sites publics demandés d'un coup, navigateurs limités à 4 cœurs, ~7 Gio de
+mémoire libre, captures complètes toujours seules dans leur conteneur :
 
-| | premiers regards par minute | tout compris, 4 pages sur 32 reprises en complet |
+| | premiers regards par minute | tout compris, 12 à 13 pages sur 40 reprises en complet |
 |---|---|---|
-| un conteneur par page (défaut) | ~33 | ~25 |
-| quatre pages par navigateur | ~40 | ~33 |
+| une page légère par navigateur (défaut) | ~27 | ~23 |
+| huit (`OCULAR_LIGHT_PAGES_PER_BROWSER=8`) | ~55 | ~26 |
 
-Les cœurs n'étaient occupés qu'à un tiers : la mémoire limitait. Avec plus de mémoire libre le débit
-devrait monter, ce qui n'a **pas** été mesuré. Il baisse quand plus de pages sont douteuses : une
-file faite surtout d'hameçonnage revient au débit du mode complet, plus le premier regard.
+Les pages sans doute sortent donc deux fois plus vite, mais ce sont les reprises qui fixent le total :
+un tiers des pages y prend plus de la moitié du calcul. Sans aucune reprise, des lots de huit ont tenu
+64 à 70 pages par minute. À l'inverse, une file faite surtout d'hameçonnage revient au débit du mode
+complet, plus le premier regard. Lire [`DEPLOY-SECURITY.md`](DEPLOY-SECURITY.md) §1 avant de regrouper.
 
 Le mode léger exige le filtre `egress` de la pile fournie. Sans lui, chaque demande `light` finit en
 capture complète.

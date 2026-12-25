@@ -272,8 +272,9 @@ def test_the_loop_sends_each_job_to_its_browser(queue, monkeypatch):
 
 
 def test_light_jobs_share_a_browser_when_the_operator_allows_it(queue, monkeypatch):
-    monkeypatch.setenv("OCULAR_PAGES_PER_BROWSER", "4")
-    for name, light in (("a", True), ("b", False), ("c", True)):
+    monkeypatch.setenv("OCULAR_PAGES_PER_BROWSER", "1")
+    monkeypatch.setenv("OCULAR_LIGHT_PAGES_PER_BROWSER", "4")
+    for name, light in (("a", True), ("b", False), ("c", True), ("d", False)):
         queue.enqueue(_job(name, light=light))
     went = []
 
@@ -287,7 +288,7 @@ def test_light_jobs_share_a_browser_when_the_operator_allows_it(queue, monkeypat
     from broker.preflight import Preflight
     with pytest.raises(SystemExit):
         main._job_loop(queue, Admission(available=lambda: 100_000), Preflight())
-    assert went == [["a", "c"], ["b"]]
+    assert went == [["a", "c"], ["b"], ["d"]]
 
 
 # --- API ----------------------------------------------------------------------------------
