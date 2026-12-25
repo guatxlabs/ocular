@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=84.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -23,9 +23,10 @@ license-files = ["COPYING"]
 # séparément (checksum opt-in dans runner_recon/Dockerfile — même §).
 dependencies = [
   "pydantic>=2.13.4",
-  "fastapi>=0.139.2",
-  "uvicorn>=0.51.0",
+  "fastapi>=0.141.1",
+  "uvicorn>=0.52.3",
   "redis>=8.0.1",
+  # Reste bas : la capture complète tourne sur 1.49.1, que Camoufox impose.
   "playwright>=1.41",
   "jsonschema>=4.26.0",
   "websockets>=16.1.1",
@@ -34,14 +35,10 @@ dependencies = [
 
 [project.optional-dependencies]
 # `ruff` est ÉPINGLÉ À L'ÉGAL, pas en plancher — c'est une PORTE de CI, pas une
-# bibliothèque : son jeu de règles par défaut s'élargit d'une version à l'autre, donc
-# `>=` fait changer le verdict de la CI sans qu'aucun commit du dépôt ne bouge. Mesuré
-# le 2026-08-03 sur cet arbre : `ruff 0.15.22` → 0 constat, `ruff 0.16.1` (publiée le
-# 2026-07-30) → **381 constats sur 69 fichiers**. Monter de version est donc un
-# changement DÉLIBÉRÉ et revu, avec son lot de constats à trancher — jamais une
-# surprise au prochain `pip install`. Même raison que les actions tierces épinglées à
-# un SHA plus haut dans `ci.yml` : un identifiant mutable n'est pas une garde.
-dev = ["pytest>=9.1.1", "pytest-asyncio>=1.4.0", "fakeredis>=2.36.2", "httpx>=0.28.1", "ruff==0.15.22", "mypy>=2.3.0", "numpy>=2.4.6"]
+# bibliothèque : `>=` ferait changer le verdict de la CI sans qu'aucun commit du dépôt ne
+# bouge. Même raison que les actions tierces épinglées à un SHA dans `ci.yml` : un
+# identifiant mutable n'est pas une garde. Ses règles sont nommées dans `[tool.ruff.lint]`.
+dev = ["pytest>=9.2.0", "pytest-asyncio>=1.4.1", "fakeredis>=2.40.0", "httpx>=0.28.1", "ruff==0.17.8", "mypy>=2.4.1", "numpy>=2.4.6"]
 
 # Paquets DÉCLARÉS explicitement. Sans cette liste, setuptools tente une
 # découverte automatique, voit plusieurs répertoires racine (`deploy`, `docs`,
@@ -82,6 +79,12 @@ markers = [
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint]
+# Nommées, car le jeu par défaut s'élargit d'une version à l'autre : sur le même arbre,
+# aucun constat avec `ruff 0.15.22`, 650 avec `ruff 0.17.8`, presque tous de style. En
+# ajouter une est un choix, avec ses constats à trancher.
+select = ["E4", "E7", "E9", "F"]
 
 [tool.ruff.lint.per-file-ignores]
 # E402 (import hors de l'en-tête) est TOLÉRÉ dans les tests : plusieurs fichiers
