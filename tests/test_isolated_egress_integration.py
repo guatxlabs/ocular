@@ -147,7 +147,7 @@ def test_a_script_still_changes_page_without_any_dns(egress, monkeypatch, tmp_pa
         job_id=f"script-{uuid.uuid4().hex[:8]}", profile="capture", url="https://example.com/",
         steps=[{"goto": "https://www.iana.org/help/example-domains"}, {"capture": "fin"}])))
     assert out["dom"]["final_url"].startswith("https://www.iana.org/")
-    assert out["screenshots"]
+    assert out["screenshots"], out["dynamic_steps"]     # un `goto` en échec arrête le script
 
 
 @pytest.mark.parametrize("steps", [None, [{"capture": "fin"}]], ids=["capture", "script"])
