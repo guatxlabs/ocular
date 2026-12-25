@@ -16,6 +16,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Les planchers `>=` acceptent déjà toute version neuve, et les images prennent la
+    # dernière à leur construction : les relever chaque semaine ne change rien d'installé.
+    # Seule une borne qui REFUSE la version neuve ouvre une PR : `ruff` et `yara-x`, figés.
+    # Conséquence : un plancher vulnérable donne une alerte, pas une PR.
+    versioning-strategy: increase-if-necessary
     commit-message:
       prefix: "deps"
       include: scope
