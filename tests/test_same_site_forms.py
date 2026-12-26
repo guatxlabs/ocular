@@ -82,10 +82,8 @@ _HERE, _AWAY = "https://site.example/b", "https://autre.test/b"
     f'<form title="x"data-action="{_HERE}"action="{_AWAY}">',
     f'<form data-action="{_HERE}">',                                        # adresse inconnue
     f'<form ACTION="{_AWAY}" data-action="{_HERE}">',
-    f'<formx action="{_HERE}">',
     # Ce que Python prend pour une espace, et qu'un navigateur garde dans le nom.
     *(f'<form {c}action="{_HERE}" action="{_AWAY}">' for c in "\u00a0\u0085\u2003\u3000\x0b\x1c\x1f\x00"),
-    f'<form\u00a0action="{_HERE}" action="{_AWAY}">',
     f'<form action\u00a0="{_HERE}" action="{_AWAY}">',
     *(f'<form {"x" * n}action="{_HERE}" action="{_AWAY}">' for n in (250, 255, 256, 257, 512, 5000)),
     f'<form action=\u00a0"{_HERE}" action="{_AWAY}">',
@@ -100,6 +98,101 @@ def test_a_letter_that_only_looks_like_another_changes_nothing(scheme):
     scan_html(_form(f"{scheme}://site.example/b"), "https://site.example/a")
     assert not stays_on_site(f"{scheme}://site.example/b", "https://site.example/a")
     assert not stays_on_site("https://\u212aiosque.example/b", "https://kiosque.example/a")
+
+
+_ODD_WAYS = ["//{}", "//{}/p", "\\\\{}", "/\\{}", "\\/{}", "https:\\\\{}", "https:/\\{}", "HTTPS://{}", " //{}", "\t//{}", "/\t/{}", "/\n/{}",
+             "ht\ntps://{}", "\x01//{}", "/&#47;{}", "&#x2f;/{}", "/&sol;{}", "/&Tab;/{}", "https&colon;//{}", "///{}", "https:///{}"]
+
+
+@pytest.mark.parametrize("way", _ODD_WAYS)
+@pytest.mark.parametrize("tag", ["<form action='{}'>", "<form action='/p'><button formaction='{}'>", "<form><input type=\"submit\" formaction='{}'>"])
+def test_every_way_to_leave_is_external(way, tag):
+    for page in ("https://site.example/a", ""):
+        assert _external(tag.format(way.format("autre.test")), page)
+    assert not _external(tag.format(way.format("site.example")), "https://site.example/a")
+
+
+@pytest.mark.parametrize("target", ["/p", "p", "?x=1", "#x", "", "https:p", "https:/p", "/p//autre.test", "?//autre.test", "./", "..//autre.test",
+                                    "javascript:void(0)", "mailto:x@autre.test", "javascript://autre.test", "/%2fautre.test", "p://autre.test"])
+def test_what_goes_nowhere_else_is_not_external(target):
+    for page in ("https://site.example/a", "https://[2001:db8::1]/a", "https://mon_site.example/a"):
+        assert not _external(_form(target), page)
+
+
+@pytest.mark.parametrize("page,target,external", [
+    ("http://site.example/a", "//site.example/b", False),
+    ("http://site.example/a", "https:autre.test", True),        # autre protocole : c'est une adresse complète
+    ("https://site.example/a", "http:site.example/b", True),    # et celle-ci perd le chiffrement
+    ("https://site.example/a", "//site.example:8443/b", True),
+])
+def test_the_protocol_of_the_page_counts(page, target, external):
+    assert bool(_external(_form(target), page)) is external
+
+
+@pytest.mark.parametrize("base,target,external", [
+    ("https://autre.test/", "/p", True), ("//autre.test", "p", True), ("https://autre.test/", "", False),
+    ("https://autre.test/", _HERE, False), ("https://www.site.example/x/", "p", False), ("/x/", "p", False),
+    ("http://site.example/", "p", True), ("javascript:x", "p", False), ("data:x", "p", False),
+    ("autre://x/", "p", False), ("autre://x/", "https:p", True),
+])
+def test_a_base_moves_the_paths_of_a_page(base, target, external):
+    html = f'<base target="_top"><base href="{base}">{_form(target)}'
+    assert bool(_external(html, "https://site.example/a")) is external
+    assert bool(_external(_form(target) + html, "https://site.example/a")) is external
+
+
+_LONG = 300_000
+
+
+@pytest.mark.parametrize("before", [
+    'title=">"', "title='<form>'", 'a<b=""', "a\"b=''", "\u00e9='x'", "=", '="x"', "=>='" , "x=y/z", "a = b", "a=''b", "//", 'x="\'"',
+    "x" * 70_000, f'x="{"y" * 70_000}"', " " * 70_000,
+])
+@pytest.mark.parametrize("target,external", [("//autre.test/p", True), ("/p", False), (_HERE, False)])
+def test_nothing_before_the_address_hides_or_fakes_it(before, target, external):
+    if before == "=>='":                        # se ferme avant : pas d'adresse du tout
+        target, external = "/p", False
+    found = _external(f'<form {before} action="{target}">', "https://site.example/a")
+    assert bool(found) is (external or len(before) > 65536 and before[0] == "x" and before[1] == "x")
+
+
+@pytest.mark.parametrize("tag", [
+    f'<form action="/{"x" * _LONG}">', f'<form action = "/{"x" * _LONG}">', f"<form action{' ' * _LONG}='//autre.test'>",
+    f'<form x="{"y" * _LONG}" action="//autre.test">', f'<form x={"y" * _LONG} action="//autre.test">',
+])
+def test_what_is_too_long_to_be_read_is_external(tag):
+    assert _external(tag, "https://site.example/a")
+
+
+@pytest.mark.parametrize("html", ['<form action="/p"', "<form", "<form ", '<form action="/p', f'<formx action="{_AWAY}">',
+                                  f'<form\u00a0action="{_AWAY}">', f'<input name="action" value="{_AWAY}">', "<form =>"])
+def test_what_is_not_a_form_that_leaves_is_not_external(html):
+    assert not _external(html, "https://site.example/a") or html == '<form action="/p'
+
+
+@pytest.mark.parametrize("source", ["shadow-dom", None])
+def test_the_base_of_a_page_moves_its_shadow_dom_too(source):
+    at, piece = "https://site.example/", _form("/p")
+    observed = (NOTHING_OBSERVED._replace(documents=[(source, piece)], shadow_address=at) if source
+                else NOTHING_OBSERVED._replace(earlier=((None, piece, at),)))
+    assert _verdict(b"<p>page</p>", observed, at) == "benign"
+    assert _verdict(b'<base href="https://autre.test/"><p>page</p>', observed, at) == "suspicious"
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_a_frame_has_its_own_base(later):
+    at, piece, frame = "https://site.example/", _form("/p"), "https://cadre.test/"
+    based = '<base href="https://autre.test/"><p>texte</p>'
+
+    def judged(main, *documents):
+        pieces = [(frame, piece)]
+        observed = NOTHING_OBSERVED._replace(
+            documents=[(source, html) for source, html in documents] + ([] if later else pieces),
+            earlier=tuple((source, html, source) for source, html in pieces) if later else ())
+        return _verdict(main.encode(), observed, at)
+    assert judged(based) == "benign"
+    assert judged("<p>page</p>", (frame, based)) == "suspicious"
+    assert judged("<p>page</p>", ("https://voisin.test/", based)) == "benign"
 
 
 def test_every_form_is_looked_at():
@@ -120,7 +213,7 @@ def test_a_button_can_send_the_form_elsewhere(tag):
 @pytest.mark.parametrize("target,external", [
     ("/suite", False), ("suite?x=1&amp;y=2", False), ("", False), (_HERE, False),
     ("//autre.test/p", True), ("https:\\\\autre.test/p", True), ("\\\\autre.test/p", True), (" https://autre.test/p", True),
-    ("/&#47;autre.test/p", True), ("/\t/autre.test/p", True), ("https&#58;//autre.test/p", True), ("ftp://autre.test", True),
+    ("/&#47;autre.test/p", True), ("/\t/autre.test/p", True), ("https&#58;//autre.test/p", True), ("ftp://autre.test", False),
 ])
 @pytest.mark.parametrize("button", ['<button formaction="{}">', '<input type="submit" title="a" formaction=\'{}\'>'])
 def test_a_button_we_cannot_vouch_for_leaves_the_form_external(button, target, external):
@@ -488,3 +581,26 @@ async def test_closed_shadows_of_a_restless_popup_keep_its_name():
     from tests.test_observe import _debugged, _root
     page, _ = _debugged({"documentURL": "https://piege.test/#2", "children": [{"shadowRoots": [_root(1)]}]})
     assert [source for source, _ in (await closed_shadows(page, "https://piege.test/#1"))[0]] == ["https://piege.test/#1"]
+
+
+@pytest.mark.parametrize("unit", ["<form a a a a", "<form a='", "<form a=", "<form" + " " * 12_000, "<form a='" + "x" * 12_000,
+                                  "<base x='", "<input a=b c=d>", "<button a='", '<form action="/p">'])
+def test_reading_the_tags_of_a_hostile_page_stays_linear(unit):
+    """Une balise jamais fermée court jusqu'au bout de la page : sans borne, chacune relit la suite."""
+    def cost(size):
+        page = "<p formaction>" + _form("/p") + unit * (size // len(unit))
+        return min(_timed(lambda: scan_html(page, "https://site.example/a")) for _ in range(2))
+    small = cost(100_000)
+    assert cost(400_000) < 8 * max(small, 0.02)
+
+
+def _timed(run):
+    import time
+    start = time.process_time()
+    run()
+    return time.process_time() - start
+
+
+def test_a_page_too_costly_to_read_is_external():
+    page = "<form a='" * 40_000 + _form("/p")
+    assert _external(page, "https://site.example/a")

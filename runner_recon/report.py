@@ -15,7 +15,7 @@ from typing import Any, Optional, Union
 from urllib.parse import urljoin
 
 from engine.result import DomInfo, Truncation, Verdict
-from engine.static import HtmlScan, extract_forms, extract_mailtos, scan_html
+from engine.static import HtmlScan, document_bases, extract_forms, extract_mailtos, scan_html
 from engine.verdict import _URGENCY, SHADOW_SOURCE, compute_capture_verdict
 from engine.yara_scan import YaraScan
 from runner_recon.observe import SOURCE_CHARS, Observed, same_origin
@@ -181,22 +181,25 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlSca
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.read(dom_html, content="document", source="")
     # Les autres ne sont souvent que des morceaux : un shadow DOM, un formulaire de passage. Le bouton
-    # qui les envoie ailleurs peut être dans le reste de la page. S'il y en a un, aucun n'a d'adresse.
+    # qui les envoie ailleurs peut être dans le reste de la page, comme le `<base>` d'où ils partent.
     pieces = [html for _, html in observed.documents] + [html for _, html, _ in observed.earlier]
-    sure = not (b"formaction" in dom_html.lower() or any("formaction" in html.lower() for html in pieces))
-    others = [(source, html, _address(source, observed.shadow_address) if sure else "")
-              for source, html in observed.documents]
+    whole = not (b"formaction" in dom_html.lower() or any("formaction" in html.lower() for html in pieces))
+    page = document_bases(dom_html.decode("utf-8", "replace"), address)
+    others = [(source, html, _address(source, observed.shadow_address)) for source, html in observed.documents]
+    bases = {SHADOW_SOURCE: set(page)}
+    for source, html, place in others:
+        bases.setdefault(source, set()).update(document_bases(html, place))
     for moved_from, shown, shown_at in observed.earlier:
         if moved_from is None:
             yara.read(shown.encode("utf-8", "replace"), content="document", source="")
-            main = same_page(scan_html(shown, shown_at if sure else ""), main)
+            main = same_page(scan_html(shown, shown_at, page, whole), main)
         else:
-            others.append((moved_from, shown, _address(moved_from, shown_at) if sure else ""))
+            others.append((moved_from, shown, _address(moved_from, shown_at)))
     findings, dropped, unkept = list(main.findings), main.chars_dropped, main.findings_dropped
     known: set[tuple] = set()
     for i, (source, html, place) in enumerate(others):
         yara.read(html.encode("utf-8", "replace"), content="document", source=source)
-        scan = scan_html(html, place)
+        scan = scan_html(html, place, bases.get(source, ()), whole)
         # Un état antérieur du même document ne répète pas ce qu'on y a déjà trouvé.
         findings += [f.model_copy(update={"source": source}) for f in scan.findings
                      if i < len(observed.documents) or (source, f.rule, f.match, f.deep) not in known]

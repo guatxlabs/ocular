@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
+from functools import cached_property
 from typing import Any, NamedTuple, Optional
 
 from engine.limits import max_findings
 from engine.result import Severity, StaticFinding, YaraReport
-from engine.same_site import is_plain_path, stays_on_site
+from engine.same_site import Base, base_of, leaves_site
 
 # --- Budgets de balayage -------------------------------------------------------
 # Le document balayé est HOSTILE par définition : sa TAILLE, sa FORME et la
@@ -91,9 +92,10 @@ PATTERNS: list[tuple[str, str, Severity]] = [
     (rf"XMLHttpRequest{_WS}\({_WS}\)", "AJAX request", "low"),
     (rf"\.submit{_WS}\({_WS}\)", "Form submission", "low"),
     (rf"<form{_ATTR}action{_WS}={_WS}[\"']({_AVAL})[\"']", "Form action URL", "low"),
-    (rf"<form{_ATTR}action{_WS}={_WS}[\"']https?://{_AVAL}[\"']", EXTERNAL_FORM, "medium"),
-    # Le bouton l'emporte sur l'adresse du formulaire.
-    (rf"<(?:button|input){_ATTR}formaction{_WS}={_WS}[\"']https?://{_AVAL}[\"']", EXTERNAL_FORM, "medium"),
+    # Ces deux-là ne trouvent que la balise : `_Forms` dit où elle envoie. Le bouton l'emporte sur
+    # l'adresse du formulaire.
+    (r"<form[ \t\n\f\r/][^<>]{0,262144}", EXTERNAL_FORM, "medium"),
+    (r"<(?:button|input)[ \t\n\f\r/][^<>]{0,262144}", EXTERNAL_FORM, "medium"),
     (rf"<form{_ATTR}method{_WS}={_WS}[\"']post[\"']", "POST form detected", "low"),
     (rf"<img{_ATTR}src{_WS}={_WS}[\"']https?://({_AVAL})[\"']", "External image", "medium"),
     (rf"<script{_ATTR}src{_WS}={_WS}[\"']https?://({_AVAL})[\"']", "External script", "medium"),
@@ -453,53 +455,87 @@ def analysis_window(html: str) -> tuple[str, int]:
     return html[:cap], len(html) - cap
 
 
-# Une balise lue attribut par attribut, comme un navigateur. Ses espaces sont ces cinq-là : `\s` en
-# compte d'autres (insécable, tabulation verticale…), qu'un navigateur garde dans le NOM. Un nom
-# n'est donc lu que s'il est fait de caractères ASCII imprimables.
-_HTML_WS = r"[ \t\n\f\r]"
-_TAG_NAME_RE = _compile_bounded(r"<(form|button|input)(?=[ \t\n\f\r/])")
-_BUTTON_RE = _compile_bounded(r"<(?:button|input)(?=[ \t\n\f\r/])")
-_GAP_RE = _compile_bounded(r"[ \t\n\f\r/]{1,64}")
-_NAME_RE = _compile_bounded(r"[!#-&(-.0-;?-~]{1,256}")
-_NAME_END_RE = _compile_bounded(r"[ \t\n\f\r/>]")
-_VALUE_RE = _compile_bounded(rf"{_HTML_WS}{{0,32}}={_HTML_WS}{{0,32}}(?:\"([^\"<>]{{0,65536}})\"|'([^'<>]{{0,65536}})')")
-_MAX_ATTRIBUTES = 256
+# Une balise lue comme le veut la norme HTML (« attribute name state » et suivants). Ses espaces sont
+# ces cinq-là : `\s` en compte d'autres, qu'un navigateur garde dans le NOM.
+_MAX_BLANKS = 65536
+_HTML_WS = rf"[ \t\n\f\r]{{0,{_MAX_BLANKS}}}"
+_VALUE_BEGINS_RE = _compile_bounded(rf"[ \t\n\f\r]{{{_MAX_BLANKS}}}|{_HTML_WS}=")
+_BASE_RE = _compile_bounded(r"<base[ \t\n\f\r/]")
+_BLANK_RE = _compile_bounded(r"[ \t\n\f\r/]")
+_GAP_RE = _compile_bounded(r"[ \t\n\f\r/]{1,65536}")
+_NAME_RE = _compile_bounded(r"[^ \t\n\f\r/>][^ \t\n\f\r/>=]{0,65536}")
+_VALUE_RE = _compile_bounded(
+    rf"{_HTML_WS}={_HTML_WS}(?:\"([^\"]{{0,262144}})\"|'([^']{{0,262144}})'|((?![ \t\n\f\r\"'])[^ \t\n\f\r>]{{0,65536}}))")
+_END_RE = _compile_bounded(r"[ \t\n\f\r/>]")
+_FULL_ADDRESS_RE = _compile_bounded(rf"action{_WS}={_WS}[\"']https?://")
+_ADDRESS_IN = {"<form": "action", "<base": "href"}      # `formaction` pour un bouton
+_UNREADABLE = "//?"                     # hors de tout site
+# Ce qu'on lit de balises, en tailles de document : jamais fermées, elles se relisent l'une l'autre.
+_MAX_READINGS = 3
+_STEP_COST = 4                          # d'un attribut, en caractères
 
 
-def _sent_to(html: str, at: int) -> Optional[str]:
-    """Où la balise ouverte en `at` envoie la saisie, vide si elle ne le dit pas. `None` si elle ne se lit pas sans hésiter
-    jusqu'au bout : un `data-action` ou un `>` entre guillemets ne doit pas passer pour la réponse."""
-    tag = _TAG_NAME_RE.match(html, at)
-    if not tag:
-        return None
-    wanted, found = "action" if tag[1].lower() == "form" else "formaction", None
-    at = tag.end()
-    for _ in range(_MAX_ATTRIBUTES):
-        gap = _GAP_RE.match(html, at)
-        at = gap.end() if gap else at
-        if html.startswith(">", at):
-            return found or ""
-        name = _NAME_RE.match(html, at)         # deux attributs collés en sont deux
-        if not name:
-            return None
-        value = _VALUE_RE.match(html, name.end())
-        at = value.end() if value else name.end()
-        if not value and not _NAME_END_RE.match(html, at):
-            return None         # un nom plus long que ce qu'on en lit : sa suite n'est pas un attribut
-        if name[0].lower() == wanted and found is None:         # répété, le premier compte
-            found = (value[1] if value[1] is not None else value[2]) if value else ""
-    return None
+class _Forms:
+    """Où partent les formulaires d'un document. `bases` : celles de la page dont `html` n'est qu'un
+    morceau. `whole` : faux si un bouton, ailleurs, peut envoyer ceux d'ici."""
+
+    def __init__(self, html: str, folded: str, address: str, bases: Collection[Base] = (), whole: bool = True) -> None:
+        self._html, self._address, self._around, self._whole = html, address, bases, whole
+        self._based = "<base" in folded
+        self._buttons = "formaction" in folded
+        self._left = _MAX_READINGS * (len(html) + 1000)
+
+    def _sent_to(self, at: int) -> str:
+        """L'adresse que porte la balise ouverte en `at` ; vide si elle n'en porte pas ou ne se ferme
+        jamais. Ce qui dépasse nos bornes est `_UNREADABLE`, et compte comme parti."""
+        html = self._html
+        wanted, opened = _ADDRESS_IN.get(html[at:at + 5].lower(), "formaction"), _BLANK_RE.search(html, at)
+        read = at = opened.start() if opened else len(html)
+        while at < len(html):
+            self._left -= at - read + _STEP_COST
+            read = at
+            if self._left < 0:
+                return _UNREADABLE
+            if gap := _GAP_RE.match(html, at):
+                at = gap.end()
+                continue
+            name = _NAME_RE.match(html, at)
+            if not name:
+                return ""                               # `>`
+            at = name.end()
+            if value := _VALUE_RE.match(html, at):
+                at = value.end()
+            elif _VALUE_BEGINS_RE.match(html, at):
+                return _UNREADABLE                      # une valeur trop longue, ou jamais fermée
+            if (not value or value[3] is not None) and at < len(html) and not _END_RE.match(html, at):
+                return _UNREADABLE                      # coupé : sa suite n'est pas un attribut
+            if name[0].lower() == wanted:               # répété, le premier compte
+                return (value[1] or value[2] or value[3] or "") if value else ""
+        return ""
+
+    @cached_property
+    def bases(self) -> set[Base]:
+        """Toutes comptent : la première peut n'être qu'un commentaire. On n'en garde que ce qui les
+        distingue, donc une poignée."""
+        tags = _BASE_RE.finditer(self._html) if self._based else ()
+        return {base_of(self._address), *self._around, *(base_of(self._address, self._sent_to(tag.start())) for tag in tags)}
+
+    def leaves(self, tag: re.Match[str]) -> bool:
+        form = tag[0][:5].lower() == "<form"
+        if not form and not self._buttons:
+            return False
+        to = self._sent_to(tag.start())
+        if leaves_site(to, self._address, self.bases):
+            return True
+        # Une adresse complète ailleurs que dans `action` (`data-action`), ou qu'un bouton peut changer.
+        return (form and _FULL_ADDRESS_RE.search(tag[0]) is not None
+                and not (self._whole and to.lower().startswith(("http://", "https://"))))
 
 
-def _a_button_may_send_elsewhere(html: str, folded: str, address: str) -> bool:
-    """Un bouton l'emporte sur l'adresse de son formulaire, qu'il peut désigner de n'importe où dans
-    la page. Celui dont on ne sait pas où il envoie compte."""
-    if "formaction" not in folded:
-        return False
-    based = "<base" in folded       # déplace les adresses relatives
-    targets = (_sent_to(html, m.start()) for m in _BUTTON_RE.finditer(html))
-    return any(to is None or not (stays_on_site(to, address) or (is_plain_path(to) and not (based and to)))
-               for to in targets)
+def document_bases(html: str, address: str) -> set[Base]:
+    """D'où partent les adresses incomplètes d'un document, pour les morceaux qu'on en lit à part."""
+    html, _ = analysis_window(html)
+    return _Forms(html, _fold(html), address).bases
 
 
 class HtmlScan(NamedTuple):
@@ -513,7 +549,7 @@ class HtmlScan(NamedTuple):
     findings_dropped: int = 0             # vues, mais au-delà de ce que le résultat gardera
 
 
-def scan_html(html: str, address: str = "") -> HtmlScan:
+def scan_html(html: str, address: str = "", bases: Collection[Base] = (), whole: bool = True) -> HtmlScan:
     """SEUL balayage statique du module. Le contenu est HOSTILE par définition :
     sa taille, sa forme et la densité de chaque amorce sont choisies par
     l'attaquant. Deux bornes, indépendantes l'une de l'autre :
@@ -539,23 +575,20 @@ def scan_html(html: str, address: str = "") -> HtmlScan:
     d'une répétition : le verdict porte sur les règles présentes, pas sur leur nombre.
 
     `address` : celle du document, donnée par le navigateur. Un formulaire qui reste sur ce site
-    n'est pas externe. Vide, tout formulaire à l'adresse complète l'est."""
+    n'est pas externe. Vide, tout formulaire à l'adresse complète l'est. `bases`, `whole` : cf. `_Forms`."""
     html, dropped = analysis_window(html)
     findings: list[StaticFinding] = []
     folded = _fold(html)
     cap, unkept = max_findings(), 0
-    diverted: Optional[bool] = None     # un bouton envoie-t-il ailleurs ? Cherché une fois, au besoin
+    forms = _Forms(html, folded, address, bases, whole)
     repeats: list[int] = []     # positions, dans `findings`, de ce qui n'est pas une première
     for rx, description, severity, anchors in _COMPILED:
         first = True
         cursor = 0     # fin de l'intervalle déjà compté pour ce motif
         line = 1       # numéro de ligne à la position `cursor`
         for m in _occurrences(rx, anchors, html, folded):
-            if address and description == EXTERNAL_FORM and stays_on_site(_sent_to(html, m.start()) or "", address):
-                if diverted is None:
-                    diverted = _a_button_may_send_elsewhere(html, folded, address)
-                if not diverted:
-                    continue
+            if description == EXTERNAL_FORM and not forms.leaves(m):
+                continue
             if len(findings) >= cap:
                 if not first:
                     unkept += 1
