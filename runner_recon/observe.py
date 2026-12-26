@@ -102,7 +102,7 @@ class Observed(NamedTuple):
     # le même document (cf. `report.with_earlier`). En dernier, l'adresse d'où elle le montrait.
     earlier: tuple[tuple[Optional[str], str, str], ...] = ()
     # Textes qu'elle a montrés un moment, par document.
-    texts: tuple[tuple[Optional[str], str], ...] = ()
+    texts: tuple[tuple[Optional[str], str, str], ...] = ()     # le dernier : l'adresse, vide s'il y en a eu plusieurs
     # Où se trouvait la page quand son shadow DOM a été lu. Vide : on ne sait pas.
     shadow_address: str = ""
     # Où sont partis les mots de passe essayés (cf. `tried_forms`) : document, son adresse,

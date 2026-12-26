@@ -11,7 +11,8 @@ import pytest
 from engine.static import scan_html
 from engine.triage import compute_triage
 from engine.verdict import compute_capture_verdict, compute_verdict
-from runner_recon.report import NOTHING_OBSERVED, page_verdict, scan_page
+from runner_recon.passing_forms import FormWatch, PassingText
+from runner_recon.report import NOTHING_OBSERVED, page_verdict, scan_page, with_passing
 
 _PASSWORD = '<form action="/entrer" method="post"><input type="password" name="secret"></form>'
 _URGENT = "Update your payment"
@@ -87,10 +88,10 @@ def test_a_translation_once_shown_accuses():
     """La table dans le fichier reçu, la phrase à l'écran ensuite : l'une ne cache pas l'autre."""
     observed = NOTHING_OBSERVED._replace(earlier=((None, f"<script>t = {_TABLE}</script>", "https://site.example/"),))
     assert _judged(f"<p>{_URGENT}</p>{_PASSWORD}", observed=observed)[0] == "suspicious"
-    observed = NOTHING_OBSERVED._replace(texts=((None, _URGENT),))
+    observed = NOTHING_OBSERVED._replace(texts=((None, _URGENT, ""),))
     assert _judged(f"<script>t = {_TABLE}</script>{_PASSWORD}", observed=observed)[0] == "suspicious"
     observed = NOTHING_OBSERVED._replace(documents=[("https://cadre.example/", f"<script>t = {_TABLE}</script>{_PASSWORD}")],
-                                         texts=(("https://cadre.example/", _URGENT),))
+                                         texts=(("https://cadre.example/", _URGENT, "https://cadre.example/"),))
     assert _judged("", observed=observed)[0] == "suspicious"
 
 
@@ -122,6 +123,19 @@ def test_a_brand_in_a_frame_is_at_home_there_only():
     assert _judged(_HOME, "https://vol.example/", home)[0] == "suspicious"
 
 
+@pytest.mark.parametrize("said_at, verdict", [
+    (["https://www.paypal.com/signin?a=1"], "benign"), (["https://vol.example/"], "suspicious"), ([""], "suspicious"),
+    (["https://www.paypal.com/", "https://vol.example/"], "suspicious"), (["https://vol.example/", "https://www.paypal.com/"], "suspicious"),
+])
+def test_a_passing_text_speaks_from_where_it_was_shown(said_at, verdict):
+    """Une page piégée qui finit chez la marque n'y fait pas entrer ses phrases."""
+    watch = FormWatch("camoufox", lambda: [])
+    watch.texts = [PassingText(None, _URGENT, None, address) for address in said_at]
+    page = f"<title>PayPal</title>{_PASSWORD}"
+    observed = with_passing(NOTHING_OBSERVED, watch, (page.encode(), "", "https://www.paypal.com/signin"))
+    assert _judged(page, "https://www.paypal.com/signin", observed)[0] == verdict
+
+
 # --- un formulaire de recherche
 
 _SEARCH = ('<form role="search" action="https://boutique.example/search" method="GET"><input type="hidden" name="snr" value="1">'
@@ -129,8 +143,10 @@ _SEARCH = ('<form role="search" action="https://boutique.example/search" method=
 
 
 def test_a_search_form_receives_no_password():
+    """Ni accusée, ni innocentée : en session, personne n'essaie si un script y recopie le mot de passe."""
     verdict, findings = _judged(_SEARCH + _PASSWORD, "")
-    assert verdict == "benign" and [bool(f.cleared) for f in findings if f.rule == "External form action"] == [True]
+    assert _judged(_SEARCH, "")[0] == "benign"
+    assert verdict == "unknown" and [bool(f.cleared) for f in findings if f.rule == "External form action"] == [True]
     assert compute_triage(findings, verdict=verdict).second_opinion == "benign"
 
 

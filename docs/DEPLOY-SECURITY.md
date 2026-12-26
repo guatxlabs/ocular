@@ -594,7 +594,7 @@ Le balayage n'est cependant **pas** le seul travail lourd du tier, et cette plac
 | texte d'urgence | une marque connue parle, en https, à l'entrée de son propre site (`www.`, `login.`…) | sur tout autre domaine, un autre sous-domaine, ou là où elle héberge ses clients |
 | `External form action` | le formulaire, en GET, n'a qu'un champ, au nom de recherche (`q`, `search`, `term`…) | s'il porte un script ou tout autre champ, ou si un mot de passe de la page n'est dans aucun formulaire |
 
-Une phrase d'urgence en table n'est pas prouvée innocente, puisque la page peut la montrer plus tard : avec un champ d'identifiant, la page est « unknown », jamais « benign ». Et un mot de passe qui part vers un autre site pendant l'essai du formulaire accuse, quoi qu'en dise le code.
+Deux de ces formes ne sont pas prouvées innocentes : la page peut montrer plus tard la phrase de sa table, ou recopier un mot de passe dans le champ de recherche. Avec un champ d'identifiant, elle est alors « unknown », jamais « benign ». Et un mot de passe qui part vers un autre site pendant l'essai du formulaire accuse, quoi qu'en dise le code.
 
 **Ce que l'analyste doit faire quand le bandeau apparaît.** `truncation.html_chars_dropped > 0` (bandeau « … caractères de page non analysés ») veut dire que le verdict porte sur le **début** du document. Deux issues : rejouer l'analyse avec `OCULAR_MAX_ANALYZED_HTML_CHARS` relevé (borne haute `16 777 216`), ou récupérer l'artefact DOM et l'analyser à part. Baisser la valeur allège les pages hostiles, au prix de plus de pages « unknown ».
 

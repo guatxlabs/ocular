@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Optional
 
-from engine.cleared import TEXT_TABLE
+from engine.cleared import UNPROVEN
 from engine.imposture import IMITATION
 from engine.result import Download, StaticFinding, Verdict, YaraMatch, YaraReport
 
@@ -135,7 +135,8 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
     # Du code qui aurait accusé, s'il n'était pas si loin : du remplissage ne le blanchit pas.
     # Un formulaire externe sans rien à y saisir n'y ajoute rien : tout grand site en a un.
     doubtful = compute_verdict([f for f in findings if _document(f) is None and f.rule != "External form action"]) != "benign"
-    # Une phrase alarmante que la page garde en réserve : elle peut la montrer après notre départ.
-    in_reserve = [f.model_copy(update={"cleared": None}) if f.cleared == TEXT_TABLE else f for f in findings]
+    # Une phrase alarmante gardée en réserve, un champ de recherche où un script mettrait le mot de passe :
+    # la page peut s'en servir après notre départ.
+    in_reserve = [f.model_copy(update={"cleared": None}) if f.cleared in UNPROVEN else f for f in findings]
     doubtful = doubtful or any(v != "benign" for v in _by_document(in_reserve))
     return "unknown" if verdict == "benign" and (unread or doubtful) else verdict

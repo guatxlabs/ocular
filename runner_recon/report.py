@@ -124,10 +124,15 @@ def with_passing(observed: Observed, watch: FormWatch, last: PageDocument,
         if not still_there and entry not in earlier:
             earlier.append(entry)
     texts: dict[Optional[str], list[str]] = {}
+    said_at: dict[Optional[str], str] = {}
     for told in watch.texts:
-        texts.setdefault(place(told)[0], []).append(told.text)
+        source = place(told)[0]
+        texts.setdefault(source, []).append(told.text)
+        # Le document principal a pu changer de site sans qu'on le sache : l'adresse du texte est la sienne.
+        at = _address(source, told.address)
+        said_at[source] = at if same_origin(said_at.setdefault(source, at), at) else ""
     return observed._replace(earlier=tuple(earlier),
-                             texts=tuple((source, "\n".join(shown)) for source, shown in texts.items()))
+                             texts=tuple((source, "\n".join(shown), said_at[source]) for source, shown in texts.items()))
 
 
 def _sign(finding: StaticFinding) -> tuple[str, str, bool, bool]:
@@ -321,14 +326,14 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "", submitted:
         known |= {(source, *_sign(f)) for f in scan.findings}
         dropped += scan.chars_dropped
         unkept += scan.findings_dropped
-    for source, shown in observed.texts:
+    for source, shown, said_at in observed.texts:
         # Du texte n'est pas du code : seul ce qui presse le lecteur y accuse. Une règle YARA, elle,
         # peut réunir ce texte et le script de la page.
         within = dom_html if source in (None, SHADOW_SOURCE) else "\n".join(
             html for place, html in observed.documents if place == source).encode("utf-8", "replace")
         yara.read(within + b"\n" + shown.encode("utf-8", "replace"), content="document", source=source or "")
         already = {f.rule for f in findings if (f.source or None) == source and f.cleared is None}
-        findings += [f.model_copy(update={"source": source}) for f in at_home(scan_html(shown), _address(source, address)).findings
+        findings += [f.model_copy(update={"source": source}) for f in at_home(scan_html(shown), said_at).findings
                      if f.rule in _URGENCY - already]
     for source, place, sent_to, _ in observed.sent:
         accused = any(f.rule == EXTERNAL_FORM and f.cleared is None and (f.source or None) == source for f in findings)

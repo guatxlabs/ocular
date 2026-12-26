@@ -4,8 +4,9 @@
 
 La page est hostile et connaît ces raisons. Aucune ne repose donc sur ce qu'elle dit d'elle-même :
 chacune vérifie que la forme trouvée ne peut pas porter ce que la règle cherche. Dans le doute, le
-constat accuse. `TEXT_TABLE` seule n'est pas une preuve : la page peut montrer la phrase plus tard,
-et n'est donc jamais « benign » (cf. engine.verdict)."""
+constat accuse. Celles d'`UNPROVEN` ne disent que ce que la page fait sous nos yeux : elle peut montrer
+la phrase plus tard, ou recopier un mot de passe dans le champ de recherche. Près d'un champ
+d'identifiant, elle n'est donc jamais « benign » (cf. engine.verdict)."""
 from __future__ import annotations
 
 import re
@@ -19,6 +20,7 @@ from engine.markup import attributes_of, marks, word
 TAG_PIECE = "simple morceau de balise, lisible une fois décodé"
 TEXT_TABLE = "phrase rangée dans une table de textes d'un script, pas vue à l'écran"
 SEARCH_FORM = "formulaire de recherche : aucun mot de passe ne s'y saisit"
+UNPROVEN = frozenset({TEXT_TABLE, SEARCH_FORM})
 
 # --- Un morceau de balise décodé : `unescape("%3Cscript src='")`, l'écriture d'usage des vieux scripts.
 _MAX_PIECE = 80
