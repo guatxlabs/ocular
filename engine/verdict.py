@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Optional
 
+from engine.imposture import IMITATION
 from engine.result import Download, StaticFinding, Verdict, YaraMatch, YaraReport
 
 # clusters de règles (par `rule`)
@@ -44,7 +45,7 @@ def compute_verdict(findings: list[StaticFinding]) -> Verdict:
         # signal fort quelle que soit la langue ; reste suspicious (pas
         # malicious) car un OAuth/SSO légitime poste aussi en externe.
         return "suspicious"
-    if "high" in sev:                       # un eval/Function/setTimeout string isolé
+    if "high" in sev:                       # un eval/Function/setTimeout string isolé, une marque imitée
         return "suspicious"
     if obf and (cred or ext_form):          # obfuscation + collecte/form externe
         return "suspicious"
@@ -57,7 +58,8 @@ _RANK: tuple[Verdict, ...] = ("benign", "unknown", "suspicious", "malicious")
 # Hors du document principal (iframes, popups), seuls les indices de COLLECTE
 # comptent. Les motifs d'obfuscation y sont le bruit normal des régies et des
 # widgets tiers : les compter rendrait « malicious » toute page à publicité.
-_COLLECTION = _CRED | _URGENCY | {"External form action"}
+# Une fausse marque aussi : elle a déjà été jugée dans son propre document.
+_COLLECTION = _CRED | _URGENCY | {"External form action", IMITATION}
 
 
 # Étiquette des détections trouvées dans les shadow roots de la page soumise.

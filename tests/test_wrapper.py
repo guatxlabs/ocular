@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
+from types import SimpleNamespace
 import hashlib
 import io
 import json
@@ -132,7 +133,7 @@ class _NavPage(_FakePage):
 
     def __init__(self):
         super().__init__()
-        self.main_frame = object()
+        self.main_frame = SimpleNamespace(url="")
 
 
 class _NavRequest(_FakeRequest):
@@ -166,6 +167,37 @@ def test_redirect_chain_follows_main_frame_navigations_only():
     ]
     # la collecte réseau, elle, garde TOUTES les requêtes
     assert len(cap.network) == 5
+
+
+def test_a_departure_is_a_page_shown_then_left():
+    """Une redirection HTTP n'en est pas une, ni une page qui n'a jamais répondu."""
+    page, cap = _NavPage(), NetworkCapture()
+    cap.attach(page)
+
+    def go(url, shown=True, after=None):
+        request = _NavRequest(url, page.main_frame)
+        request.redirected_from = after
+        page.fire("request", request)
+        if shown:
+            page.main_frame.url = url
+            page.fire("framenavigated", page.main_frame)
+        return request
+
+    go("https://court.example/", shown=False)                         # injoignable, rejouée en http
+    first = go("http://court.example/", shown=False)
+    go("https://page.example/", after=first)
+    go("https://ailleurs.example/")
+    assert cap.departures() == (("https://page.example/", "https://ailleurs.example/"),)
+
+
+def test_a_submitted_file_that_leaves_departs_from_nowhere():
+    page, cap = _NavPage(), NetworkCapture()
+    cap.own_address = "file:///x.html"
+    cap.attach(page)
+    page.fire("request", _NavRequest("file:///x.html", page.main_frame))
+    assert cap.departures() == ()
+    page.fire("request", _NavRequest("https://ailleurs.example/", page.main_frame))
+    assert cap.departures() == (("about:blank", "https://ailleurs.example/"),)
 
 
 def test_redirect_chain_empty_without_redirect_and_dedupes_reloads():
@@ -241,7 +273,7 @@ def test_build_populates_triage():
     )
     assert result.triage is not None
     assert result.triage.band == "high"
-    assert result.triage.weights_version == "builtin-3"
+    assert result.triage.weights_version == "builtin-4"
 
 
 def test_add_screenshot_skips_oversized(monkeypatch):

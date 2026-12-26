@@ -6,7 +6,7 @@ import types
 from enum import Enum
 from typing import Any, Literal, NamedTuple, Optional, Union, get_args, get_origin
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Severity = Literal["critical", "high", "medium", "low"]
 Verdict = Literal["benign", "suspicious", "malicious", "unknown"]
@@ -192,15 +192,39 @@ class YaraReport(BaseModel):
     matches: list[YaraMatch] = Field(default_factory=list)
 
 
+class LinkInfo(TruncatableEntry):
+    """Lien de la page : ce qu'il affiche, et où il mène vraiment. `away` : vers un autre site
+    que celui de la page (toute adresse complète, si la page n'en a pas)."""
+    url: str
+    text: str = ""
+    away: bool = False
+    source: Optional[str] = None     # comme `StaticFinding.source` ; `initial` : retiré ensuite
+
+
+class InlineScript(TruncatableEntry):
+    """Script écrit dans la page. `code` : son début ; `size` et `sha256` : du script entier."""
+    code: str
+    sha256: str
+    size: int
+    source: Optional[str] = None
+
+
 class DomInfo(TruncatableEntry):
     title: str = ""
     final_url: str = ""
     redirect_chain: list[str] = Field(default_factory=list)
     forms: list[dict] = Field(default_factory=list)   # [{action, method[, source]}] — cf. static.extract_forms
     mailtos: list[str] = Field(default_factory=list)  # cibles mailto: — cf. static.extract_mailtos
-    links: list[str] = Field(default_factory=list)
+    links: list[LinkInfo] = Field(default_factory=list)          # cf. engine.page_content
+    inline_scripts: list[InlineScript] = Field(default_factory=list)
     popups: list[str] = Field(default_factory=list)   # fenêtres ouvertes par la page
     domains: list[DomainInfo] = Field(default_factory=list)
+
+    @field_validator("links", mode="before")
+    @classmethod
+    def _accept_bare_addresses(cls, links: Any) -> Any:
+        """Forme annoncée avant que la liste soit remplie : une simple adresse."""
+        return [{"url": link} if isinstance(link, str) else link for link in links] if isinstance(links, list) else links
 
 
 class StealthInfo(BaseModel):
@@ -456,7 +480,14 @@ FIELD_VOLUME: dict[str, Decl] = {
     "DomInfo.redirect_chain":               Decl(_S, "other_dropped"),
     "DomInfo.forms":                        Decl(_S, "other_dropped"),
     "DomInfo.mailtos":                      Decl(_S, "other_dropped"),
-    "DomInfo.links":                        Decl(_S, "other_dropped"),
+    "DomInfo.links":                        Decl(_S, "other_dropped"),   # ≤ MAX_LINKS (engine.page_content)
+    "DomInfo.inline_scripts":               Decl(_S, "other_dropped"),   # ≤ MAX_SCRIPTS (idem)
+    "LinkInfo.url":                         Decl(_C, budget="url"),
+    "LinkInfo.text":                        Decl(_C),
+    "LinkInfo.source":                      Decl(_R),   # réduite par l'appelant, comme `StaticFinding.source`
+    "InlineScript.code":                    Decl(_C),
+    "InlineScript.sha256":                  Decl(_F),
+    "InlineScript.source":                  Decl(_R),
     "DomInfo.popups":                       Decl(_S, "other_dropped"),
     "DomInfo.domains":                      Decl(_S, "other_dropped"),   # ≤ MAX_DOMAINS (engine.domain_intel)
     # Fiches RDAP : volume dicté par le REGISTRE, pas par la page — `domain` est

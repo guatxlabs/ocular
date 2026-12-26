@@ -19,7 +19,7 @@ const RESULT = {
   static_findings: [{
     rule: 'Password input field', severity: 'medium', match: '<input>', line: 3, context: '',
     source: 'https://cadre.test/',
-  }],
+  }, { rule: 'Brand imitation', severity: 'high', match: 'https://vol.test/', line: 0, context: 'raison écrite', source: null }],
   downloads: [
     { url: 'blob:x', filename: 'facture<img src=x>.exe', sha256: 'sha256:' + 'ab'.repeat(32), size: 5000,
       kind: 'pe', executable: true, smuggled: true, trigger: 'page', truncated_fields: [] },
@@ -35,10 +35,16 @@ const RESULT = {
   scripts: [{ url: 'https://cdn.test/a.js', sha256: 'sha256:' + 'cd'.repeat(32), size: 10,
     rules: ['Dynamic code evaluation'], worker: true, truncated_fields: [] }],
   dom: {
-    title: 't', final_url: 'https://cible.test/', redirect_chain: [], mailtos: [], links: [],
+    title: 't', final_url: 'https://cible.test/', redirect_chain: [], mailtos: [],
+    links: [
+      { url: 'https://vol.test/x', text: 'Voir <img src=y>', away: true, source: 'initial', truncated_fields: [] },
+      ...Array.from({ length: 24 }, (_, i) => ({ url: `https://cible.test/p${i}`, text: '', away: false, source: null, truncated_fields: [] })),
+    ],
+    inline_scripts: [{ code: "location.replace('https://vol.test/x'); '<img src=z>'", sha256: 'sha256:' + 'ef'.repeat(32), size: 3000,
+      source: null, truncated_fields: ['code'] }],
     popups: ['https://popup.test/'],
     forms: [{ action: 'https://collecte.test/p', method: 'POST', source: 'shadow-dom' }],
-    truncated_fields: [],
+    truncated_fields: ['links'],
   },
 };
 
@@ -75,6 +81,12 @@ assert.match(shown, /a\.jsworker/, 'un code déclaré par un worker doit le dire
 assert.match(shown, /shadow DOM/);
 assert.match(shown, /Hôtes demandés hors de la liste réseau/);
 assert.match(shown, /cache\.test/);
+assert.match(shown, /raison écrite/, 'une détection sans ligne doit dire pourquoi');
+assert.doesNotMatch(shown, /L0/);
+assert.match(shown, /Liens 25.*coupé.*Voir <img src=y>https:\/\/vol\.test\/xautre siteeffacé ensuite/s);
+assert.match(shown, /Voir les autres liens 5/);
+assert.match(shown, /Scripts de la page 1.*2\.9 Kio.*location\.replace.*coupé/s);
+assert.equal(appNode.querySelectorAll('a').filter((a) => /vol\.test/.test(a.getAttribute?.('href') || a.href || '')).length, 0, 'jamais de lien cliquable vers la page');
 assert.match(shown, /↪ L3/, 'une détection hors du document principal doit le dire');
 
 console.log('detail_downloads_test OK');

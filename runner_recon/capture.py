@@ -62,6 +62,7 @@ from runner_recon.report import (  # noqa: E402
     page_verdict,
     scan_page,
     with_dropped,
+    with_departures,
     with_earlier,
     with_passing,
     with_tried,
@@ -779,6 +780,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         if shared and (lost or unread):
             raise NeedsOwnBrowser(url)
         incomplete = _what_is_missing(capture, contacts, lost, unread)
+        observed = with_departures(observed, capture)
         unseen = contacts.absent_from(capture.network)
         capture.over = True
         if not unread:

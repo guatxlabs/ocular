@@ -6,7 +6,7 @@ réglage des poids/seuils : éditable à la main, versionné en Git. Un jeu cali
 OCULAR_TRIAGE_WEIGHTS. Poids calés sur la logique de engine/verdict.py."""
 
 BUILTIN = {
-    "version": "builtin-3",  # builtin-2 : + domaines (RDAP) ; builtin-3 : + téléchargements
+    "version": "builtin-4",  # builtin-2 : + domaines (RDAP) ; 3 : + téléchargements ; 4 : + marque imitée
     "base": 5,
     "bands": {"medium": 40, "high": 70},  # score < medium -> low ; >= high -> high
     "signals": {
@@ -24,6 +24,7 @@ BUILTIN = {
         "obfuscation_single":    (18.0, "Obfuscation isolée"),
         "cred_and_urgency":      (25.0, "Identifiants + langage d'urgence"),
         "cred_external_form":    (22.0, "Identifiants postés vers un domaine externe"),
+        "brand_imitation":       (35.0, "Marque imitée"),     # 5+35 -> medium : 2e avis « suspicious »
         "external_form":         (10.0, "Formulaire vers action externe"),
         "mailto_exfil":          (12.0, "Exfiltration par mailto:"),
         "high_severity_finding": (15.0, "Finding de sévérité haute"),

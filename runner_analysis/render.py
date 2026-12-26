@@ -41,6 +41,7 @@ from runner_recon.report import (
     same_page,
     scan_page,
     with_dropped,
+    with_departures,
     with_earlier,
     with_missing,
     with_passing,
@@ -179,7 +180,8 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
     observed = with_earlier(seen.observed, [Opening(seen.first)], seen.document)
     if seen.watch:
         observed = with_passing(observed, seen.watch, seen.document, closed_roots=seen.closed_roots)
-    scan = same_page(submitted, scan_page(dom_html, observed))
+    observed = with_departures(observed, capture)
+    scan = same_page(submitted, scan_page(dom_html, observed, submitted=html))
     builder = ResultBuilder()
     for shot in seen.screenshots:
         builder.add_screenshot(*shot)
@@ -190,7 +192,7 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         target="inline-html",
         input_hash=sha256_ref(raw),
         verdict=page_verdict(dom_html, scan, observed, seen.browser_error or seen.incomplete is not None),
-        dom_info=dom_info(dom_html or raw, title, final_url, capture.redirect_chain(), observed),
+        dom_info=dom_info(dom_html or raw, title, final_url, capture.redirect_chain(), observed, html),
         stealth=StealthInfo(engine="chromium"),
         static_findings=scan,
         network=capture.network,

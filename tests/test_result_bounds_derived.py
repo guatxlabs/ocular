@@ -319,9 +319,14 @@ def test_the_builder_itself_clips_every_declared_field(index):
     modele = {"network": NetworkEntry, "console": ConsoleEntry, "dom": DomInfo}
     if porteur and porteur[0] in modele:
         cls = modele[porteur[0]]
+        if len(porteur) > 1:                       # une liste d'entrées portée par le DOM
+            [cls] = _nested_models(cls.model_fields[porteur[1]].annotation)
         annotation = cls.model_fields[champ].annotation
         gros = _sample(annotation, budget * 4)
-        if porteur[0] == "dom":
+        if len(porteur) > 1:
+            requis = {n: _sample(i.annotation, 8) for n, i in cls.model_fields.items() if i.is_required()}
+            kwargs["dom_info"] = DomInfo(**{porteur[1]: [{**requis, champ: gros}]})
+        elif porteur[0] == "dom":
             kwargs["dom_info"] = DomInfo(**{champ: gros})
         else:
             requis = {n: _sample(i.annotation, 8)

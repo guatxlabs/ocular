@@ -318,6 +318,14 @@ footer{padding:12px 20px;color:var(--mut);font-size:12px;border-top:1px solid va
   padding:6px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--card2)}
 .exfil-row.exfil-risk{border-color:color-mix(in srgb,var(--sev-3,#e0a800) 45%,transparent);
   background:color-mix(in srgb,var(--sev-3,#e0a800) 8%,transparent)}
+.link-text{flex:0 1 34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.morelinks{margin-top:8px}
+.morelinks>summary,.inline-script>summary{cursor:pointer;color:var(--mut);font-size:12px}
+.morelinks>.exfil-list{margin-top:6px}
+.inline-script>summary{display:flex;align-items:center;gap:10px;font-family:var(--font-mono);min-width:0}
+.inline-script>pre{margin:6px 0 10px;padding:10px;max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
+  font-family:var(--font-mono);font-size:12px;background:var(--card2);border:1px solid var(--bd);border-radius:8px}
+.finding .fwhy{font-size:12px;margin-top:2px;overflow-wrap:anywhere}
 .exfil-method{flex:0 0 auto;font-weight:700;color:var(--acc);min-width:48px}
 .exfil-dest{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--hd)}
 .exfil-tag{flex:0 0 auto;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;

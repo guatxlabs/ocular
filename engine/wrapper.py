@@ -571,6 +571,7 @@ class NetworkCapture:
         # retirer d'un bloc celle qui n'a livré qu'un téléchargement.
         self._nav_ranks: list[int] = []
         self._nav_rank = 0
+        self.lost_track = False         # trop de navigations pour les suivre toutes
         self._reading: set[asyncio.Future[None]] = set()       # contenus demandés à part
         self.own_address = ""                                  # du HTML soumis (`engine.submitted`)
         self.unread_sends = 0                                  # envois au contenu illisible
@@ -823,6 +824,7 @@ class NetworkCapture:
             return                                   # rechargement : même saut
         if len(self.navigations) >= _MAX_REDIRECT_HOPS:
             self._count({"other_dropped": 1})        # dit, jamais silencieux
+            self.lost_track = True
             return
         self.navigations.append(url)
         self._nav_ranks.append(self._nav_rank)
@@ -865,6 +867,20 @@ class NetworkCapture:
         """Chaîne de redirection du cadre principal. Vide quand la page s'est
         chargée sans saut : une seule URL n'est pas une chaîne."""
         return list(self.navigations) if len(self.navigations) > 1 else []
+
+    def departures(self) -> tuple[tuple[str, str], ...]:
+        """`(d'où, vers où)` chaque fois qu'un document AFFICHÉ a cédé la place à un autre. Une
+        redirection HTTP n'en est pas une : personne n'a rien vu."""
+        hops: list[tuple[int, str, str]] = []          # rang, première et dernière adresse
+        for url, rank in zip(self.navigations, self._nav_ranks):
+            if hops and hops[-1][0] == rank:
+                hops[-1] = (rank, hops[-1][1], url)
+            else:
+                hops.append((rank, url, url))
+        if self.own_address and hops:
+            hops.insert(0, (-1, NO_ADDRESS, NO_ADDRESS))
+        return tuple((last, after) for (rank, _, last), (_, after, _) in zip(hops, hops[1:])
+                     if rank < 0 or rank in self._committed)
 
 
 def _bare(url: str) -> str:

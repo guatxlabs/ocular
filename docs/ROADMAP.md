@@ -51,6 +51,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   l'exploitant, dans le conteneur jetable ; une page qui épuise cette analyse n'est jamais « benign ».
 - **Verdict** — calculé à partir des détecteurs, corroboré plutôt que déclenché par un signal isolé,
   et **jamais écrasé** par la révision d'un analyste, qui est enregistrée à côté avec son auteur.
+- **Ce que la page porte, et pour qui elle se fait passer** — ses liens avec leur vraie destination, le
+  code de ses scripts, ses départs automatiques ; une page qui se présente comme une marque connue et
+  mène ailleurs est « suspicious ».
 - **Sauvegardes** — SQLite auto-contenu, dédup par empreinte du contenu, provenance (qui, quand,
   Turnstile franchi ou non), purge et export côté admin.
 - **Résultats exploitables** — filtrage structuré des entrées réseau et des findings (domaine, type
@@ -97,6 +100,14 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   qu'en le recevant sur son propre site, ce qu'aucun essai ne distingue. Une page restée muette peut donc
   être « benign », contrairement à celle dont un champ visible n'a pas pu être essayé. Ni les sessions ni
   les captures scriptées ne sont essayées : quelqu'un y agit.
+- **Une marque n'est reconnue que par son nom écrit.** Ocular ne lit pas les images : un logo sans texte
+  ni description lui échappe, comme une marque absente de `engine/brands.py`. Une imitation qui attend un
+  clic, sans mot de passe à saisir ni départ automatique, garde son constat sans être accusée.
+  La liste des domaines où une marque héberge ses clients est tenue à la main : elle n'est pas complète.
+  Il en va de même des renvois ouverts et des partages qu'elle offre sous un chemin de son propre site.
+- **Titre, liens et mots de passe se lisent dans le HTML que rend le navigateur.** Une page qui range par
+  script un formulaire dans un élément où le HTML n'admet que du texte (`<xmp>`, `<noembed>`) l'affiche
+  sans que ces règles-là le voient.
 - **Les détecteurs statiques signalent, ils ne prouvent pas.** Un verdict `malicious` exige une
   corroboration ; un signal isolé reste un finding visible sans emporter la conclusion.
 

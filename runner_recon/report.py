@@ -14,10 +14,13 @@ from dataclasses import dataclass
 from typing import Any, Optional, Union
 from urllib.parse import urljoin
 
-from engine.result import DomInfo, StaticFinding, Truncation, Verdict
+from engine import imposture, page_content
+from engine.brands import is_shared
+from engine.result import DomInfo, InlineScript, LinkInfo, StaticFinding, Truncation, Verdict
 from engine.same_site import base_of, Base, leaves_site
 from engine.static import EXTERNAL_FORM, HtmlScan, document_bases, extract_forms, extract_mailtos, scan_html
 from engine.verdict import _URGENCY, SHADOW_SOURCE, compute_capture_verdict
+from engine.wrapper import NetworkCapture
 from engine.yara_scan import YaraScan
 from runner_recon.observe import SOURCE_CHARS, Observed, same_origin
 from runner_recon.passing_forms import FormWatch, PassingForm, PassingText
@@ -65,6 +68,11 @@ def with_missing(observed: Observed, count: int = 1) -> Observed:
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.skip()
     return observed._replace(yara=yara, dropped=observed.dropped + count)
+
+
+def with_departures(observed: Observed, capture: NetworkCapture) -> Observed:
+    """Où la page est partie seule. Perdue de vue, elle ne peut plus être « benign »."""
+    return with_missing(observed, int(capture.lost_track))._replace(left=capture.departures())
 
 
 def with_tried(observed: Observed, tried: Tried) -> Observed:
@@ -135,7 +143,7 @@ def same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
 
 def dom_info(
     dom_html: bytes, title: str, final_url: str, redirect_chain: Optional[list[str]] = None,
-    observed: Observed = NOTHING_OBSERVED,
+    observed: Observed = NOTHING_OBSERVED, submitted: str = "",
 ) -> DomInfo:
     """DomInfo enrichi des formulaires (action+méthode) et cibles mailto extraits
     du DOM (indicateurs d'exfiltration ; cf. static.extract_forms/extract_mailtos).
@@ -144,7 +152,9 @@ def dom_info(
     Un formulaire trouvé dans une iframe, une popup ou un shadow DOM porte
     `source` ; il n'est pas répété s'il figure déjà dans le document principal
     (dont les scripts contiennent souvent le HTML qu'ils injectent). `initial` : la page
-    l'a montré, puis retiré. `submitted` : là où il est vraiment parti, une fois essayé."""
+    l'a montré, puis retiré. `submitted` : là où il est vraiment parti, une fois essayé.
+
+    `submitted` (paramètre) : le HTML soumis, dont les liens restent listés quoi que la page en fasse."""
     dom_str = dom_html.decode("utf-8", "replace") if dom_html else ""
     forms, mailtos = extract_forms(dom_str), extract_mailtos(dom_str)
 
@@ -169,10 +179,32 @@ def dom_info(
         if (action, method) not in seen:
             seen.add((action, method))
             forms.append({"action": action, "method": method, "source": "submitted"})
+    links, scripts, cut = _contents([
+        (None, dom_str, final_url),
+        *((source, html, _address(source, observed.shadow_address or final_url)) for source, html in observed.documents),
+        *((source or "initial", html, _address(source, place)) for source, html, place in observed.earlier),
+        *([("initial", submitted, "")] if submitted else [])])
     return DomInfo(
         title=title, final_url=final_url, redirect_chain=redirect_chain or [],
-        forms=forms, mailtos=mailtos, popups=observed.popups,
+        forms=forms, mailtos=mailtos, popups=observed.popups, links=links, inline_scripts=scripts, truncated_fields=cut,
     )
+
+
+def _contents(documents: list[tuple[Optional[str], str, str]]) -> tuple[list[LinkInfo], list[InlineScript], list[str]]:
+    """Liens et scripts de tous les documents, chacun une fois, et les noms des listes écourtées."""
+    links: dict[tuple[str, str], LinkInfo] = {}
+    scripts: dict[str, InlineScript] = {}
+    dropped = 0
+    for source, html, place in documents:
+        content = page_content.read(html, place)
+        dropped += content.scripts_dropped
+        for link in content.links:
+            links.setdefault((link.url, link.text), link.model_copy(update={"source": source}))
+        for script in content.scripts:
+            scripts.setdefault(script.sha256, script.model_copy(update={"source": source}))
+    kept, unlisted = page_content.keep_links(list(links.values()))
+    shown = list(scripts.values())[:page_content.MAX_SCRIPTS]
+    return kept, shown, [name for name, short in (("links", unlisted), ("inline_scripts", dropped or len(shown) < len(scripts))) if short]
 
 
 def _address(source: Optional[str], page: str) -> str:
@@ -198,12 +230,57 @@ def _bases_by_document(page: str, others: list[tuple[str, str, str]], observed: 
             if source in placed else everyone for source in bases} | {SHADOW_SOURCE: bases[SHADOW_SOURCE]}
 
 
-def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlScan:
+def _same_site(one: str, other: str) -> bool:
+    """Deux adresses d'un même site, ou deux absences d'adresse. La page qu'un client tient chez une marque
+    n'est pas du site de la marque."""
+    if page_content.same_owner(one, other):
+        return is_shared(one) == is_shared(other)
+    return not (page_content.is_web(one) or page_content.is_web(other))
+
+
+def _imposture(page: str, others: list[tuple[str, str, str]], observed: Observed, address: str,
+               submitted: str) -> tuple[list[StaticFinding], bool]:
+    """Chaque document est jugé sur ce qu'il affiche et sur ce qu'il a fait (cf. `engine.imposture`). Et
+    vrai si l'un d'eux porte trop de liens pour les lire tous."""
+    # Tous les états d'une page, les suivantes du même site, son shadow DOM et ses cadres du même site ou
+    # sans adresse sont la même page : un titre dans l'un, un mot de passe dans l'autre s'y réunissent. Un
+    # cadre d'un autre site est jugé à part, comme une page qu'elle a quittée pour un autre site.
+    states: list[tuple[Optional[str], str, bool, list[str]]] = [(None, address, False, [page])]
+    embedded = len(observed.documents)
+    for i, (source, html, place) in enumerate([
+            *others, *((None, html, place) for source, html, place in observed.earlier if source is None),
+            *([(None, submitted, "")] if submitted else [])]):
+        framed = False
+        if source is not None:
+            if page_content.is_web(source) and _same_site(source, address):
+                source, place = None, address
+            elif not page_content.is_web(source):
+                source, place = None, place if page_content.is_web(place) else address
+            else:
+                framed = i < embedded or not any(_same_site(start, source) for start, _ in observed.left)
+        known = next((shown for of, at, inside, shown in states
+                      if (of, inside) == (source, framed) and _same_site(at, place)), None)
+        if known is None:
+            states.append((source, place, framed, [html]))
+        else:
+            known.append(html)
+    asked_in = [place for _, place, framed, shown in states
+                if framed and any(page_content.read(html, place).asks_password for html in shown)]
+    found = imposture.departures(observed.left, address)
+    for source, place, framed, shown in states:
+        gone = [] if framed else [to for start, to in observed.left if _same_site(start, place)]
+        gone += observed.popups if source is None else []
+        found += imposture.judge(shown, place, gone, source, () if framed else asked_in)
+    unread = any(page_content.read(html, place).links_unread for _, place, _, shown in states for html in shown)
+    return list({(f.rule, f.match, f.source): f for f in reversed(found)}.values())[::-1], unread
+
+
+def scan_page(dom_html: bytes, observed: Observed, address: str = "", submitted: str = "") -> HtmlScan:
     """Balayage du document principal ET de ceux qu'il embarque ou ouvre. Chaque
     détection secondaire NOMME son document : le verdict ne corrobore qu'à
     l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`).
 
-    `address` : celle de la page au moment où `dom_html` a été lu."""
+    `address` : celle de la page au moment où `dom_html` a été lu. `submitted` : le HTML soumis."""
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.read(dom_html, content="document", source="")
     # Les autres ne sont souvent que des morceaux : un shadow DOM, un formulaire de passage. Le bouton
@@ -245,6 +322,10 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlSca
         if not accused and leaves_site(sent_to, place, (base_of(place),)):
             findings.append(StaticFinding(rule=EXTERNAL_FORM, severity="medium", match=sent_to[:200], line=0,
                                           context="mot de passe envoyé à l'essai", source=source))
+    posing, unread = _imposture(dom_html.decode("utf-8", "replace"), others, observed, address, submitted)
+    findings += posing
+    if unread:
+        yara.skip()             # une part de la page n'a pas été lue : jamais « benign »
     return HtmlScan(findings, dropped, yara.report(), unkept)
 
 

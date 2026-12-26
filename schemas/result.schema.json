@@ -110,9 +110,16 @@
         },
         "links": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/LinkInfo"
           },
           "title": "Links",
+          "type": "array"
+        },
+        "inline_scripts": {
+          "items": {
+            "$ref": "#/$defs/InlineScript"
+          },
+          "title": "Inline Scripts",
           "type": "array"
         },
         "popups": {
@@ -400,6 +407,92 @@
         "verdict"
       ],
       "title": "FirstLook",
+      "type": "object"
+    },
+    "InlineScript": {
+      "description": "Script écrit dans la page. `code` : son début ; `size` et `sha256` : du script entier.",
+      "properties": {
+        "truncated_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Truncated Fields",
+          "type": "array"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "required": [
+        "code",
+        "sha256",
+        "size"
+      ],
+      "title": "InlineScript",
+      "type": "object"
+    },
+    "LinkInfo": {
+      "description": "Lien de la page : ce qu'il affiche, et où il mène vraiment. `away` : vers un autre site\nque celui de la page (toute adresse complète, si la page n'en a pas).",
+      "properties": {
+        "truncated_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Truncated Fields",
+          "type": "array"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "away": {
+          "default": false,
+          "title": "Away",
+          "type": "boolean"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "LinkInfo",
       "type": "object"
     },
     "NetworkEntry": {

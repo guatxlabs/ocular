@@ -113,6 +113,10 @@ HTTPS est exigé ; `OCULAR_WEBHOOK_ALLOW_INSECURE=1` accepte `http://` sur un r�
 domaines, formulaires, téléchargements (sha256), règles YARA reconnues et détections, en quelques Kio le plus souvent. `cut`
 nomme ce qui a été raccourci (50 éléments par liste, 200 hôtes, 2048 caractères par valeur). `GET /jobs/{id}` rend le résultat complet, qui peut peser plusieurs Mio.
 
+Dans `findings`, `Brand imitation` dit que la page se fait passer pour une marque ; `Page leaves on its own`
+et `Brand link leads elsewhere` sont de simples constats. Leur raison (`context`), les liens (`dom.links`) et
+les scripts de la page (`dom.inline_scripts`) sont dans le résultat complet.
+
 **Les valeurs viennent d'une page hostile** : les traiter comme des données, jamais comme du HTML ni
 comme une requête.
 

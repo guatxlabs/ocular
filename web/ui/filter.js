@@ -187,9 +187,13 @@ export function exfilFormRow(el, form) {
     isMailto ? el('span.exfil-tag', {}, 'mailto') : (isExternal ? el('span.exfil-tag', {}, 'externe') : null),
     // Formulaire hors du document principal (iframe, popup, shadow DOM) : il est
     // invisible dans le DOM téléchargeable, l'analyste doit savoir où le chercher.
-    form && form.source ? el('span.exfil-tag', { title: String(form.source) },
-      { 'shadow-dom': 'shadow DOM', initial: 'effacé ensuite', submitted: 'essayé sans réseau' }[form.source] || 'autre document') : null,
+    sourceTag(el, form && form.source),
   ]);
+}
+
+function sourceTag(el, source) {
+  return source ? el('span.exfil-tag', { title: String(source) },
+    { 'shadow-dom': 'shadow DOM', initial: 'effacé ensuite', submitted: 'essayé sans réseau' }[source] || 'autre document') : null;
 }
 
 // Taille lisible. `null` (fichier jamais lu) ne doit pas s'afficher « 0 o ».
@@ -279,6 +283,32 @@ export function scriptRow(el, s) {
       el('span', {}, s.url || ''), s.worker ? el('span.exfil-tag', {}, 'worker') : null, marks.badge(el, 'url'), marks.rest(el),
     ]),
     el('td', {}, rules.join(', ')),
+  ]);
+}
+
+// Rangée d'un lien. Texte et adresse viennent de la page : textNode, jamais un lien
+// cliquable, qui emmènerait l'analyste là où la page le voulait.
+export function linkRow(el, link) {
+  const marks = truncationMarks(link);
+  const url = String(link.url || '');
+  return el('div.exfil-row', {}, [
+    el('span.link-text', { title: link.text || '' }, link.text || '(sans texte)'),
+    el('span.exfil-dest', { title: url }, url),
+    link.away ? el('span.exfil-tag', {}, 'autre site') : null,
+    sourceTag(el, link.source), marks.rest(el),
+  ]);
+}
+
+// Script écrit dans la page : replié, son code en texte.
+export function inlineScriptRow(el, s) {
+  const marks = truncationMarks(s);
+  const code = String(s.code || '');
+  return el('details.inline-script', {}, [
+    el('summary', { title: s.sha256 || '' }, [
+      el('span.exfil-method', {}, sizeLabel(s.size)), el('span.exfil-dest', {}, code.replace(/\s+/g, ' ').slice(0, 160)),
+      sourceTag(el, s.source), marks.badge(el, 'code'),
+    ]),
+    el('pre', {}, code),
   ]);
 }
 

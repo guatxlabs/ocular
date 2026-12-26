@@ -16,7 +16,7 @@ import {
   buildFilterBar, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
   networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice, incompleteNotice, firstLookNotice,
-  truncationMarks, downloadRow, scriptRow, unseenHosts, yaraMatches, yaraGaps,
+  truncationMarks, downloadRow, scriptRow, linkRow, inlineScriptRow, unseenHosts, yaraMatches, yaraGaps,
 } from '../filter.js';
 import { triageBadgeText, triageDiverges, triageSignalRows, TRIAGE_BAND_LABEL } from '../triage.js';
 
@@ -32,6 +32,7 @@ function dedupCountLabel(unique, total) {
   return unique === total ? String(unique) : unique + ' / ' + total;
 }
 
+const LINKS_SHOWN = 20;
 const SEV_ORDER = ['critical', 'high', 'medium', 'low'];
 
 // ---- points d'entrée : une source « job », une source « saved » ----
@@ -215,6 +216,12 @@ function mount(app, id, src) {
     // ---- scripts externes ----
     const scripts = buildScripts(r.scripts);
     if (scripts) frag.appendChild(scripts);
+
+    // ---- ce que la page porte : son code, et où mènent ses liens ----
+    const written = buildInlineScripts(r.dom || {});
+    if (written) frag.appendChild(written);
+    const links = buildLinks(r.dom || {});
+    if (links) frag.appendChild(links);
 
     // ---- console ----
     frag.appendChild(buildConsole(r.console || []));
@@ -517,10 +524,12 @@ function mount(app, id, src) {
           el('div.title', {}, [
             el('div.frule', {}, f.rule || ''),
             el('div.fmatch', { title: f.match || '' }, f.match || ''),
+            // Sans ligne, c'est un constat et non un passage du document : `context` en dit la raison.
+            f.line === 0 && f.context ? el('div.fwhy', {}, f.context) : null,
           ]),
           // `source` : détection dans une iframe, une popup ou un shadow DOM.
           el('span.fline', { title: [f.source, f.deep && 'loin dans la page : un indice de code n\'y accuse pas à lui seul'].filter(Boolean).join(' · ') },
-            (f.source ? '↪ ' : '') + 'L' + (f.line != null ? f.line : '?')),
+            (f.source ? '↪ ' : '') + (f.line === 0 ? '' : 'L' + (f.line != null ? f.line : '?'))),
         ]));
       });
       wrap.appendChild(group);
@@ -610,6 +619,29 @@ function mount(app, id, src) {
     return el('div.detsec', {}, [
       el('h3', {}, ['Scripts externes ', el('span.cnt', {}, String(items.length))]),
       el('div.card', {}, [el('div.plscroll', {}, [table])]),
+    ]);
+  }
+
+  function buildInlineScripts(dom) {
+    const items = Array.isArray(dom.inline_scripts) ? dom.inline_scripts : [];
+    if (!items.length) return null;
+    return el('div.detsec', {}, [
+      el('h3', {}, ['Scripts de la page ', el('span.cnt', {}, String(items.length)),
+        truncationMarks(dom).badge(el, 'inline_scripts')]),
+      el('div.card', {}, [el('div.exfil-list', {}, items.map((s) => inlineScriptRow(el, s)))]),
+    ]);
+  }
+
+  // Ceux qui quittent le site arrivent en tête (engine/page_content.py).
+  function buildLinks(dom) {
+    const items = Array.isArray(dom.links) ? dom.links : [];
+    if (!items.length) return null;
+    const rows = (part) => el('div.exfil-list', {}, part.map((link) => linkRow(el, link)));
+    const more = items.slice(LINKS_SHOWN);
+    return el('div.detsec', {}, [
+      el('h3', {}, ['Liens ', el('span.cnt', {}, String(items.length)), truncationMarks(dom).badge(el, 'links')]),
+      el('div.card', {}, [rows(items.slice(0, LINKS_SHOWN)),
+        more.length ? el('details.morelinks', {}, [el('summary', {}, ['Voir les autres liens ', el('span.cnt', {}, String(more.length))]), rows(more)]) : null]),
     ]);
   }
 

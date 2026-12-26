@@ -108,6 +108,9 @@ class Observed(NamedTuple):
     # Où sont partis les mots de passe essayés (cf. `tried_forms`) : document, son adresse,
     # destination, méthode.
     sent: tuple[tuple[Optional[str], str, str, str], ...] = ()
+    # D'où et vers où la page est partie sans clic (cf. `NetworkCapture.departures`). Vide
+    # quand quelqu'un la pilote : on ne sait plus qui l'a voulu.
+    left: tuple[tuple[str, str], ...] = ()
 
 
 def same_origin(one: str, other: str) -> bool:
