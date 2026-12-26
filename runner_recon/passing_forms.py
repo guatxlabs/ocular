@@ -46,6 +46,9 @@ _SILENCE_S = 3.0
 _CLOCKS_S = 0.2                  # Firefox arrondit l'heure de naissance d'un document
 _BINDING = "ocularForm"
 _WORLD = "ocular-forms"          # contexte isolé : son nom et son contenu sont hors de portée de la page
+# Ces balises s'écrivent sans ce qu'un script y a rangé.
+_UNWRITTEN = frozenset("area base basefont bgsound br col embed frame hr img input keygen link meta param source "
+                       "template track wbr".split())
 _READ_ATTRIBUTES = ("type", "name", "action", "method")
 # Écrit dans le HTML de la page, un shadow root ne passe pas par `attachShadow`.
 _WRITTEN_ROOT_RE = re.compile(rb"""shadowrootmode\s*=(?!\s*["']?open\b)""", re.IGNORECASE)
@@ -294,7 +297,7 @@ class _ChromiumLooks(_Looks):
         found: list[PassingForm] = []
         around: set[int] = set()
         for node_id in fresh:
-            if around & {node_id, *self._above(node_id)}:
+            if self._written_in(around, node_id):
                 continue                # déjà gardé avec un autre
             if len(found) >= _MAX_KEPT:
                 return found, cut + 1
@@ -306,6 +309,15 @@ class _ChromiumLooks(_Looks):
             around.add(kept)
             found.append(self._form(self._source(node_id), html))
         return found, cut
+
+    def _written_in(self, kept: set[int], node_id: int) -> bool:
+        """L'HTML d'un de ceux qu'on a gardés écrit-il ce nœud ?"""
+        for at in [node_id, *self._above(node_id)]:
+            if at != node_id and str(self._nodes.get(at, (None, {}))[1].get("nodeName", "")).lower() in _UNWRITTEN:
+                return False
+            if at in kept:
+                return True
+        return False
 
     def _above(self, node_id: int) -> list[int]:
         """Ce qui le contient, jusqu'à son document ou son shadow root."""

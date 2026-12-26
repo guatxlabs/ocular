@@ -75,7 +75,7 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
   const kindOf = getter(Node, 'nodeType'), connected = getter(Node, 'isConnected');
   const lastOf = getter(Node, 'lastChild'), before = getter(Node, 'previousSibling'), dataOf = getter(CharacterData, 'data');
   const call = (type, name) => (node, ...rest) => type.prototype[name].call(node, ...rest);
-  const read = call(Element, 'getAttribute'), contains = call(Node, 'contains'), rootOf = call(Node, 'getRootNode');
+  const read = call(Element, 'getAttribute'), contains = call(Node, 'contains'), closest = call(Element, 'closest'), rootOf = call(Node, 'getRootNode');
   const all = { 1: call(Element, 'querySelectorAll'), 9: call(Document, 'querySelectorAll'),
                 11: call(DocumentFragment, 'querySelectorAll') };
   let left = max, sent = 0, room = 8 * around;
@@ -85,7 +85,6 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
     let at = el, html = outer(el), parent;
     while ((parent = parentOf(at)) && kindOf(parent) !== 9) {
       const wider = kindOf(parent) === 11 ? inner(parent) : outer(parent);
-      // Une balise vide (`<base>`, `<br>`) s'écrit sans ce qu'un script y a rangé.
       if (wider.length > limit || !wider.includes(html)) break;
       at = parent; html = wider;
     }
@@ -94,6 +93,12 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
     if (html.length <= 16 * around && left-- > 0) emit('form', html, inShadow);
     else if (left > -2) { left = -2; emit('lost', '', false); }
     return [at, html];
+  };
+  // Ces balises s'écrivent sans ce qu'un script y a rangé : garder un parent ne garde pas ce qu'elles cachent.
+  const unwritten = 'area,base,basefont,bgsound,br,col,embed,frame,hr,img,input,keygen,link,meta,param,source,template,track,wbr';
+  const writtenIn = (kept, el) => {
+    const parent = parentOf(el), hides = parent && kindOf(parent) === 1 ? closest(parent, unwritten) : null;
+    return kept.some((k) => contains(k, el) && (k === el || !hides || !contains(k, hides)));
   };
   const visit = (el, kept) => {
     const name = nameOf(el);
@@ -105,7 +110,7 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
     // Il dit où partent les formulaires de la page, même retiré ensuite. Jamais dans `kept` : un script
     // peut y ranger un formulaire, que son HTML ne montre pas.
     if (name === 'base') { send(el, false); return; }
-    if (kept.some((k) => contains(k, el))) return;
+    if (writtenIn(kept, el)) return;
     const inShadow = kindOf(rootOf(el)) === 11;
     const [at, html] = send(el, inShadow);
     kept.push(at);

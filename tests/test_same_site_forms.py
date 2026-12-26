@@ -636,3 +636,12 @@ def test_a_base_taken_away_still_counts(source, name):
                                          earlier=((source, based, source or at),))
     page = b"<p>page</p>" if name else _form("/p").encode()
     assert _verdict(page, observed, at) == "suspicious"
+
+
+def test_a_frame_that_changes_its_address_keeps_its_base():
+    based = '<base href="https://autre.test/">'
+    observed = NOTHING_OBSERVED._replace(documents=[("https://cadre.test/b", _form("/p"))])
+    before = observed._replace(earlier=(("https://cadre.test/a", based, "https://cadre.test/a"),))
+    elsewhere = observed._replace(earlier=(("https://voisin.test/a", based, "https://voisin.test/a"),))
+    assert _verdict(b"<p>page</p>", before, "https://site.example/") == "suspicious"
+    assert _verdict(b"<p>page</p>", elsewhere, "https://site.example/") == "benign"

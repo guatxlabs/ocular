@@ -145,7 +145,7 @@ def seen(tmp_path_factory):
              "js-ombre", "js-corps", "js-adresse", "js-page", "js-lent", "js-vide",
              "js-popup", "js-popup-blanche", "js-popup-ombre",
              "alerte-refaite", "alerte", "alerte-cadre", "chez-soi", "chez-le-collecteur",
-             "base-cadre", "base-bref", "base-dedans"]
+             "base-cadre", "base-bref", "base-dedans", "base-leurre", "base-leurre-ombre", "base-adresse"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -209,7 +209,8 @@ def test_a_form_is_external_only_when_it_leaves_the_site_that_shows_it(seen, nam
     assert page["verdict"] == verdict and any(f["action"].endswith(":9000/p") for f in page["dom"]["forms"])
 
 
-@pytest.mark.parametrize("name", ["base-cadre", "base-bref", "base-dedans"])
+@pytest.mark.parametrize("name", ["base-cadre", "base-bref", "base-dedans", "base-leurre", "base-leurre-ombre",
+                                  "base-adresse"])
 def test_a_base_moves_every_form_of_its_page(seen, name):
     assert json.loads(seen[0][name])["verdict"] == "suspicious"
 

@@ -176,15 +176,17 @@ def _bases_by_document(page: str, others: list[tuple[str, str, str]], observed: 
                        address: str) -> dict[str, set[Base]]:
     """Les `<base>` de chaque document, y compris ceux qu'il n'a plus. Le shadow DOM a ceux de la page.
     Une iframe ou une popup sans adresse (`srcdoc`, `about:blank`) hérite de son parent : on ne sait
-    pas lequel, donc de tous."""
+    pas lequel, donc de tous. Une autre peut changer d'adresse sans quitter son site : elle a ceux de
+    tout ce qu'on a lu de ce site."""
     bases = {SHADOW_SOURCE: document_bases(page, address)}
     for source, html, place in others:
         bases.setdefault(source, set()).update(document_bases(html, place))
     for source, html, place in observed.earlier:
         bases.setdefault(source or SHADOW_SOURCE, set()).update(document_bases(html, _address(source, place)))
     everyone = set().union(*bases.values())
-    return {source: found if source == SHADOW_SOURCE or source.startswith(("http://", "https://")) else everyone
-            for source, found in bases.items()}
+    placed = {source: found for source, found in bases.items() if source.startswith(("http://", "https://"))}
+    return {source: set().union(*(found for other, found in placed.items() if same_origin(source, other)))
+            if source in placed else everyone for source in bases} | {SHADOW_SOURCE: bases[SHADOW_SOURCE]}
 
 
 def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlScan:

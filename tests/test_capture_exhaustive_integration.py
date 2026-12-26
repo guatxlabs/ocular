@@ -159,6 +159,16 @@ document.body.append(document.createElement("iframe")); frames[0].document.body.
 setTimeout(() => { b.href = AWAY; document.head.append(b); setTimeout(() => { b.remove(); }, 400); }, 2500);""",
     # Affiche, mais absent du HTML : une balise vide s'y ecrit sans ce qu'un script y a range.
     "/base-dedans": BASED % b"""b.style.display = "block"; document.body.append(b); b.innerHTML = F(AWAY + "p");""",
+    # Un champ montre en meme temps fait garder toute la page, ou le formulaire n'est pas ecrit.
+    "/base-leurre": BASED % b"""b.style.display = "block"; b.innerHTML = F(AWAY + "p");
+const d = document.createElement("div"); d.append(document.createElement("input"), b); document.body.append(d);""",
+    "/base-leurre-ombre": BASED % b"""b.style.display = "block"; b.innerHTML = F(AWAY + "p");
+document.getElementById("h").attachShadow({mode: "closed"}).append(document.createElement("input"), b);""",
+    # L'iframe change d'adresse entre son `<base>` et son formulaire.
+    "/base-adresse": b"""<!doctype html><title>Base</title><p>Une page ordinaire, avec assez de mots.</p>
+<iframe src="/base-mobile"></iframe>""",
+    "/base-mobile": BASED % b"""b.href = AWAY; document.head.append(b);
+setTimeout(() => { b.remove(); history.pushState({}, "", "/autre"); document.getElementById("h").innerHTML = F("/p"); }, 1500);""",
     "/chez-soi": b"""<!doctype html><title>Connexion</title><p>Une page ordinaire, avec assez de mots.</p>
 <form id="f" method="post"><input type="password"></form><script>f.action = location.origin + "/p";</script>""",
     # Un piege, qui finit sur le site ou il envoie la saisie.
@@ -208,7 +218,8 @@ _PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-
           "/bref-vide", "/bref-cadre", "/bref-cadre-ombre", "/alerte", "/alerte-cadre",
           "/js-popup", "/js-popup-cadre", "/js-popup-ecrite", "/js-popup-ailleurs", "/js-popup-dessous",
           "/js-popup-texte", "/js-popup-vide", "/js-popup-longue", "/js-popup-tiers", "/js-popup-coupee",
-          "/chez-soi", "/chez-le-collecteur", "/base-cadre", "/base-bref", "/base-dedans")
+          "/chez-soi", "/chez-le-collecteur", "/base-cadre", "/base-bref", "/base-dedans",
+          "/base-leurre", "/base-leurre-ombre", "/base-adresse")
 
 
 @pytest.fixture(scope="module")
@@ -274,7 +285,7 @@ def test_a_form_is_external_only_when_it_leaves_the_site_that_shows_it(captures)
     assert trap["verdict"] == "suspicious" and trap["dom"]["final_url"] == "http://ailleurs.test:9000/calme"
 
 
-@pytest.mark.parametrize("path", ["/base-cadre", "/base-bref", "/base-dedans"])
+@pytest.mark.parametrize("path", [p for p in _PATHS if p.startswith("/base-")])
 def test_a_base_moves_every_form_of_its_page(captures, path):
     assert captures[path]["verdict"] == "suspicious"
 

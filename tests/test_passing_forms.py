@@ -15,7 +15,7 @@ import pytest
 from engine.browser_js import OWN_MARK
 
 from runner_recon import passing_forms
-from runner_recon.passing_forms import FormWatch, PassingForm, PassingText
+from runner_recon.passing_forms import FormWatch, PassingForm, PassingText, _ChromiumLooks
 from runner_recon.report import NOTHING_OBSERVED, dom_info, page_verdict, scan_page, with_passing
 
 _TRAP = '<p>verify your account</p><form action="http://x.test/p"><input type="password"></form>'
@@ -455,3 +455,17 @@ def test_a_popup_chromium_never_announces_is_missing(url, missing):
     cut = []
     passing_forms._ChromiumLooks(None, None, lambda _found, n=0: cut.append(n))._on_window({"url": url})
     assert sum(cut) == missing
+
+
+@pytest.mark.parametrize("between,kept,written", [
+    (["DIV"], {1}, True), (["BASE"], {1}, False), (["DIV", "br"], {1}, False), (["TEMPLATE", "DIV"], {1}, False),
+    (["DIV"], set(), False), (["BASE"], {2}, False), (["BASE", "DIV"], {3}, True),
+])
+def test_a_kept_ancestor_covers_only_what_its_html_writes(between, kept, written):
+    """Une balise vide s'écrit sans ce qu'un script y a rangé : 1 contient `between`, puis le formulaire."""
+    looks = _ChromiumLooks(SimpleNamespace(), None, lambda *_: None)
+    names = ["DIV", *between, "FORM"]
+    for i, name in enumerate(names, 1):
+        looks._nodes[i] = (i - 1 or None, {"nodeId": i, "nodeName": name, "nodeType": 1})
+    assert looks._written_in(kept, len(names)) is written
+    assert looks._written_in({len(names)}, len(names))
