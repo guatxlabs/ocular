@@ -22,9 +22,8 @@ import threading
 import time
 from collections import OrderedDict, deque
 from typing import TYPE_CHECKING, NamedTuple, Optional
-from urllib.parse import urlsplit
 
-from engine.wrapper import NetworkCapture, _max_url_bytes, request_key
+from engine.wrapper import NetworkCapture, Recent, _max_url_bytes, request_key
 from ocular_logging import get_logger
 
 if TYPE_CHECKING:
@@ -44,7 +43,6 @@ _MAX_WAITING_CHARS = 8 << 20
 _MAX_KNOWN = 50_000
 _MAX_WORKERS = 500
 _MAX_METHOD = 32
-_OTHER_PROCESSES = 100
 # Délai laissé au navigateur pour annoncer lui-même une requête.
 _SETTLED_S = 1.0
 _CATCH_UP_S = 2.0
@@ -77,7 +75,7 @@ class _Waiting:
         self.sent: deque[_Sent] = deque()
         self.chars = 0
         self.lost = 0
-        self._known: set[int] = set()
+        self._known = Recent(_MAX_KNOWN)
         self._workers: dict[int, str] = {}          # adresses de code de worker
 
     def origin(self, wanted: str, url: str, referer: str) -> tuple[str, Optional[str]]:
@@ -91,15 +89,16 @@ class _Waiting:
         return ("other" if wanted in ("", "empty") else wanted), None
 
     def add(self, sent: _Sent) -> None:
-        if sent.key in self._known:
-            return
-        if len(self.sent) >= _MAX_WAITING or self.chars + len(sent.url) > _MAX_WAITING_CHARS \
-                or len(self._known) >= _MAX_KNOWN:
-            self.lost += 1
-            return
+        repeated = sent.key in self._known
         self._known.add(sent.key)
+        if repeated:
+            return
         self.sent.append(sent)
         self.chars += len(sent.url)
+        # La dernière est celle qui compte : inonder d'abord ne la cache pas.
+        while len(self.sent) > _MAX_WAITING or self.chars > _MAX_WAITING_CHARS:
+            self.chars -= len(self.sent.popleft().url)
+            self.lost += 1
 
     def take(self, before: float) -> tuple[list[_Sent], int]:
         out = []
@@ -121,8 +120,8 @@ class RequestJournal:
         with contextlib.suppress(OSError):
             fcntl.fcntl(reading, fcntl.F_SETPIPE_SZ, _PIPE_BYTES)
         os.symlink(f"/proc/{os.getpid()}/fd/{self._writing}", os.path.join(self._folder, f"{_NAME}.moz_log"))
-        for n in range(1, _OTHER_PROCESSES):
-            os.symlink("/dev/null", os.path.join(self._folder, f"{_NAME}.child-{n}.moz_log"))
+        # Les autres processus du navigateur créeraient chacun leur fichier, cookies compris.
+        os.chmod(self._folder, 0o500)
         self._lock = threading.Lock()
         self._pages: dict[int, int] = {}                    # port du relais -> page
         self._waiting: dict[int, _Waiting] = {}
@@ -145,6 +144,7 @@ class RequestJournal:
         if self._writing >= 0:
             os.close(self._writing)
             self._writing = -1
+            os.chmod(self._folder, 0o700)
             shutil.rmtree(self._folder, ignore_errors=True)
 
     def page(self, port: Optional[int]) -> PageJournal:
@@ -280,16 +280,19 @@ class RequestJournal:
 class PageJournal:
     def __init__(self, journal: RequestJournal, port: Optional[int]) -> None:
         self._journal, self._port = journal, port
+        self._overflowed = False
 
     async def take(self, min_age: float) -> tuple[list[_Sent], int]:
         if not min_age:                 # sinon, ce qui n'est pas encore lu est trop frais
             await self._journal.catch_up()
-        return self._journal.take(self._port, time.monotonic() - min_age)
+        sent, lost = self._journal.take(self._port, time.monotonic() - min_age)
+        self._overflowed |= lost > 0
+        return sent, lost
 
     def readable(self, went_out: bool) -> bool:
-        """Faux si le journal est resté muet, ou ignore une page qui est pourtant sortie."""
+        """Faux si le journal est resté muet, a débordé, ou ignore une page pourtant sortie."""
         journal = self._journal
-        if not journal.heard or journal.unplaced:
+        if not journal.heard or journal.unplaced or self._overflowed:
             return False
         return self._port is None or not went_out or journal._page_of(self._port) is not None
 
@@ -309,8 +312,9 @@ async def list_unreported(capture: NetworkCapture, contacts: ContactedHosts, wai
     # Une vérification préalable n'est qu'un détail de la requête qui la suit : seule, elle dit une
     # tentative que le site d'arrivée a refusée.
     for s in sorted(sent, key=lambda s: s.method == "OPTIONS"):
-        if capture.complete(s.url, s.method, s.kind, s.key, s.initiator):
-            with contextlib.suppress(ValueError):
-                contacts.listed.add(urlsplit(s.url).hostname or "")
+        if entry := capture.complete(s.url, s.method, s.kind, s.key, s.initiator):
+            contacts.confirmed.append(entry)
+    kept = {id(entry) for entry in capture.network}
+    contacts.confirmed = [entry for entry in contacts.confirmed if id(entry) in kept]
     capture.dropped_network += lost
     return contacts.journal.readable(contacts.went_out)

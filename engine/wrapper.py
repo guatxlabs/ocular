@@ -489,6 +489,24 @@ def _entry_bytes(value: Any) -> int:
     return 0
 
 
+class Recent:
+    """Les `size` dernières empreintes vues. Pleine, elle oublie la plus ancienne : cesser de
+    retenir laisserait une page épuiser la mémoire avant l'envoi qui compte."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._keys: dict[int, None] = {}
+
+    def __contains__(self, key: int) -> bool:
+        return key in self._keys
+
+    def add(self, key: int) -> None:
+        self._keys.pop(key, None)
+        self._keys[key] = None
+        if len(self._keys) > self._size:
+            del self._keys[next(iter(self._keys))]
+
+
 class NetworkCapture:
     """Arme les listeners `page.on("request"/"response"/"console")` communs aux
     deux moteurs (Playwright sync pour Chromium, Playwright async pour Camoufox
@@ -510,7 +528,7 @@ class NetworkCapture:
         self._announced_sockets: set[str] = set()
         # Requêtes déjà relevées, par empreinte, y compris celles que le plafond a écartées :
         # le journal du navigateur (`engine.request_journal`) ne les ramène pas.
-        self._reported: set[int] = set()
+        self._reported = Recent(_MAX_REPORTED)
         self._unnamed: dict[int, dict[str, Any]] = {}      # entrées de méthode inconnue
         # Coût mémoire de chaque entrée RETENUE, par famille. Tenu à jour à
         # l'insertion et à l'éviction ; re-dérivé si la liste a été modifiée
@@ -722,29 +740,29 @@ class NetworkCapture:
         return True
 
     def _remember(self, url: str, method: str, entry: Optional[dict[str, Any]] = None) -> None:
-        if len(self._reported) < _MAX_REPORTED:
-            self._reported.update((request_key(method, url), request_key("", url)))
-            if entry is not None and not method:
-                self._unnamed[request_key("", url)] = entry
+        self._reported.add(request_key(method, url))
+        self._reported.add(request_key("", url))
+        if entry is not None and not method:
+            self._unnamed[request_key("", url)] = entry
 
     def reported(self, key: int) -> bool:
         return key in self._reported
 
     def complete(self, url: str, method: str, resource_type: str, key: int,
-                 initiator: Optional[str] = None) -> bool:
+                 initiator: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Une requête que le navigateur a envoyée, d'empreinte `key` : la relève si rien ne l'a
-        annoncée. Vrai si elle est dans la liste par ce geste."""
+        annoncée. Rend l'entrée ainsi ajoutée ou complétée."""
         any_method = request_key("", url)
         if key in self._reported or (method == "OPTIONS" and any_method in self._reported):
-            return False
+            return None
         entry = self._unnamed.pop(any_method, None)
         if entry is None or not any(entry is known for known in self.network):
             kept = self.note(url, method, resource_type, initiator=initiator)
             self._reported.add(key)             # `url` a pu être coupée
-            return kept
+            return self.network[-1] if kept else None
         entry["method"] = method
         self._reported.add(key)
-        return True
+        return entry
 
     def _on_frame_sent(self, url: str, payload: Any) -> None:
         """Message envoyé sur un WebSocket : c'est un envoi de données comme un autre,

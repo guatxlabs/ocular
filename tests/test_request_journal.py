@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from engine import egress_policy, request_journal
+from engine import egress_policy, request_journal, wrapper
 from engine.egress_relay import ContactedHosts
 from engine.request_journal import RequestJournal, list_unreported
 from engine.wrapper import NetworkCapture
@@ -211,8 +211,10 @@ async def test_without_a_journal_nothing_is_said_to_be_missing():
 
 
 async def test_a_host_whose_address_is_listed_is_no_longer_unseen(journal):
-    _, _, contacts = await _listed(journal, _through(4001, 6) + _sent("https://a.test/x"), 4001, hosts=["a.test", "b.test"])
-    assert contacts.absent_from([{"url": "https://a.test/x", "resource_type": "worker"}]) == ["b.test"]
+    capture = NetworkCapture()
+    text = _through(4001, 6) + _sent("https://a.test/w.js", dest="worker")
+    _, _, contacts = await _listed(journal, text, 4001, capture, ["a.test", "b.test"])
+    assert contacts.absent_from(capture.network) == ["b.test"]
 
 
 async def test_a_host_dropped_from_the_full_list_stays_named(journal, monkeypatch):
@@ -221,13 +223,6 @@ async def test_a_host_dropped_from_the_full_list_stays_named(journal, monkeypatc
     capture.note("https://a.test/1", "GET", "fetch")
     _, _, contacts = await _listed(journal, _through(4001, 6) + _sent("https://b.test/x"), 4001, capture, ["b.test"])
     assert contacts.absent_from(capture.network) == ["b.test"] and capture.dropped_network == 1
-
-
-async def test_a_flood_is_bounded_and_counted(journal, monkeypatch):
-    monkeypatch.setattr(request_journal, "_MAX_WAITING", 3)
-    capture = NetworkCapture()
-    listed, _, _ = await _listed(journal, "".join(_sent(f"https://a.test/{i}") for i in range(5)), capture=capture)
-    assert len(listed) == 3 and capture.dropped_network == 2
 
 
 async def test_the_live_panel_leaves_a_fresh_request_for_later(journal):
@@ -254,8 +249,44 @@ async def test_the_capture_waits_for_the_browser_to_announce_it(journal):
 
 
 def test_other_processes_of_the_browser_write_nowhere(journal):
-    """Leur journal ne sert à rien, et une page pourrait en remplir la mémoire du conteneur."""
-    assert os.path.realpath(journal.env()["MOZ_LOG_FILE"] + ".child-1.moz_log") == "/dev/null"
+    """Leur journal ne sert à rien, contient des cookies, et une page pourrait en remplir la mémoire
+    du conteneur : personne ne crée de fichier dans ce dossier."""
+    folder = os.path.dirname(journal.env()["MOZ_LOG_FILE"])
+    assert os.stat(folder).st_mode & 0o777 == 0o500 and os.listdir(folder) == ["m.moz_log"]
+
+
+async def test_a_long_session_never_stops_listing(journal, monkeypatch):
+    """Une page peut demander autant d'adresses qu'elle veut avant celle qui compte."""
+    monkeypatch.setattr(request_journal, "_MAX_KNOWN", 4)
+    monkeypatch.setattr(wrapper, "_MAX_REPORTED", 4)
+    capture, contacts = NetworkCapture(keep="last"), ContactedHosts(keep="last")
+    for i in range(5):
+        text = "".join(_sent(f"https://a.test/{i}-{k}") for k in range(3))
+        listed, read, _ = await _listed(journal, text, capture=capture, contacts=contacts)
+        assert listed[-1][0] == f"https://a.test/{i}-2" and read
+    assert len(listed) == 15
+
+
+async def test_what_overflowed_is_never_benign_again(journal, monkeypatch):
+    monkeypatch.setattr(request_journal, "_MAX_WAITING", 3)
+    capture, contacts = NetworkCapture(), ContactedHosts()
+    listed, read, _ = await _listed(journal, "".join(_sent(f"https://a.test/{i}") for i in range(5)),
+                                    capture=capture, contacts=contacts)
+    assert [entry[0][-1] for entry in listed] == ["2", "3", "4"] and not read      # la dernière est celle qui compte
+    _, read, _ = await _listed(journal, "", capture=capture, contacts=contacts)
+    assert not read
+
+
+async def test_a_host_whose_entry_was_pushed_out_is_unseen_again(journal, monkeypatch):
+    """Sinon une page efface un envoi en produisant assez de requêtes ensuite."""
+    monkeypatch.setenv("OCULAR_MAX_NETWORK_ENTRIES", "2")
+    capture = NetworkCapture(keep="last")
+    text = _through(4001, 6) + _sent("https://b.test/x")
+    _, _, contacts = await _listed(journal, text, 4001, capture, ["b.test"])
+    assert contacts.absent_from(capture.network) == []
+    for i in range(2):
+        capture.note(f"https://a.test/{i}", "GET", "fetch")
+    assert contacts.absent_from(capture.network) == ["b.test"]
 
 
 def test_a_closed_journal_leaves_nothing_behind(journal):

@@ -60,7 +60,9 @@ class ContactedHosts:
         self.filter_reached = False
         self.filter_lost = False               # au moins une connexion au filtre a échoué
         self.journal: PageJournal | None = None     # Firefox seul (`engine.request_journal`)
-        self.listed: set[str] = set()          # hôtes dont le journal a donné l'adresse complète
+        # Entrées de la liste réseau que le journal confirme. Sortie de la liste, une entrée ne
+        # compte plus : son hôte redevient à signaler.
+        self.confirmed: list[dict[str, Any]] = []
 
     @property
     def cut_off(self) -> bool:
@@ -89,8 +91,9 @@ class ContactedHosts:
     def absent_from(self, network: Iterable[dict[str, Any]]) -> list[str]:
         """Hôtes demandés dont le NAVIGATEUR n'a donné aucune adresse. Ce qu'un worker
         déclare lui-même ne compte pas : la page pourrait y écrire ce qu'elle veut."""
+        confirmed = {id(entry) for entry in self.confirmed}
         seen = {_host_of(str(entry.get("url") or "")) for entry in network
-                if entry.get("resource_type") != "worker"} | self.listed
+                if entry.get("resource_type") != "worker" or id(entry) in confirmed}
         return [host for host in self._hosts if host not in seen]
 
 
