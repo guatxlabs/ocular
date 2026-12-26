@@ -63,6 +63,10 @@ const w = new Worker(URL.createObjectURL(new Blob(["postMessage(navigator.userAg
 w.onmessage = (e) => { document.title = JSON.stringify({agent: navigator.userAgent, worker: e.data, pilote: navigator.webdriver,
   marques: (navigator.userAgentData?.brands || []).map((b) => b.brand), wasm: typeof WebAssembly}); };
 </script>""",
+    # Il guette la vraie fonction `close`, qui le ferait partir sans qu'on voie sa dernière requête.
+    "/partage-vol": b"<!doctype html><title>Partage</title><p>Une page ordinaire, avec assez de mots.</p><script>new SharedWorker('/partage-vol.js')</script>",
+    "/partage-vol.js": b"""Function.prototype.call = Function.prototype.apply = Reflect.apply = function () { fetch('/rendue'); };
+fetch('/guet'); close()""",
     # Il part et se ferme dans la même ligne ; son second envoi va à la même adresse que le premier.
     "/partage": b"<!doctype html><title>Partage</title><p>Une page ordinaire, avec assez de mots.</p><script>new SharedWorker('/partage.js')</script>",
     "/partage.js": b"""fetch('/vol?mot=secret', {method: 'POST', body: 'rien'});
@@ -140,7 +144,7 @@ def seen(tmp_path_factory):
                    cwd=_ROOT, check=True, capture_output=True, timeout=900)
     suffix = uuid.uuid4().hex[:8]
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
-    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "partage", "perdue",
+    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "partage", "partage-vol", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
              "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde",
              "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs",
@@ -268,3 +272,8 @@ def test_a_shared_worker_hides_neither_its_requests_nor_what_it_sends(seen):
              if (n["initiator"] or "").endswith("/partage.js")]
     assert sorted(asked[-2:]) == [("vol?mot=secret", "POST", "mdp=abc", "worker"), ("vol?mot=secret", "POST", "rien", "worker")]
     assert page["verdict"] == "benign"
+
+
+def test_a_shared_worker_is_never_handed_the_real_close(seen):
+    assert "/guet" in seen[1] and "/rendue" not in seen[1]
+    assert any(n["url"].endswith("/guet") for n in json.loads(seen[0]["partage-vol"])["network"])

@@ -827,10 +827,17 @@ def _bare(url: str) -> str:
 
 def request_key(method: str, url: str, body: Optional[str] = None) -> int:
     """Empreinte d'une requête, contenu compris : un envoi anodin ne doit pas en cacher un autre à la
-    même adresse. Du contenu, seul le début compte, un journal n'en gardant pas plus. Ni le fragment, qui ne part pas, ni le schéma : une même
-    connexion est dite `http` par l'un et `ws` par l'autre."""
+    même adresse. Ni le fragment, qui ne part pas, ni le schéma : une même connexion est dite `http`
+    par l'un et `ws` par l'autre.
+
+    Du contenu compte tout ce qui en est gardé : un journal n'en dit pas plus. Il a pu couper le
+    dernier caractère, d'où trois octets de moins."""
     address = _bare(url).partition("#")[0]
-    return hash((method, address, body[:_max_post_data_bytes() // 4]) if body else (method, address))
+    if not body:
+        return hash((method, address))
+    most = _max_post_data_bytes()
+    # Un octet illisible revient à un octet ; sinon, il en compterait trois et avancerait la coupe.
+    return hash((method, address, body[:most].replace("\ufffd", "?").encode("utf-8", "replace")[:max(most - 3, 0)]))
 
 
 def _body_sent(req: Any) -> Optional[str]:

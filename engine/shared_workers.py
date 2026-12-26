@@ -24,11 +24,10 @@ log = get_logger("shared-workers")
 
 LEFT_TO_US = "OCULAR_SHARED_WORKERS"        # variable lue par Playwright modifié
 _ANSWER_S = 5.0
-# Fermé dans la foulée d'une requête, le worker partirait avant que Chromium l'annonce.
-_LATE_CLOSE_JS = """(() => {
-const {value: close, ...kind} = Object.getOwnPropertyDescriptor(self, "close"), later = setTimeout;
-Object.defineProperty(self, "close", {...kind, value: {close() { later(() => close.call(self), 500); }}.close});
-})()"""
+# Fermé dans la foulée d'une requête, le worker partirait avant que Chromium l'annonce. Il ne se
+# ferme donc plus lui-même, mais avec sa page ; garder la vraie fonction, c'est risquer de la lui rendre.
+_NO_CLOSE_JS = """Object.defineProperty(self, "close",
+  {...Object.getOwnPropertyDescriptor(self, "close"), value: {close() {}}.close}); 0"""
 _MAX_FOLLOWED = 200
 _MAX_SOCKETS = 200
 _TEXT = 1               # `opcode` d'un message WebSocket en texte ; les autres sont en base64
@@ -91,7 +90,7 @@ class SharedWorkers:
             reader = (await self._session.send("Target.attachToTarget", {"targetId": target["targetId"], "flatten": False}))["sessionId"]
             self._workers[reader] = worker
             await self._ask(reader, "Network.enable")
-            if "exceptionDetails" in await self._ask(reader, "Runtime.evaluate", expression=_LATE_CLOSE_JS):
+            if "exceptionDetails" in await self._ask(reader, "Runtime.evaluate", expression=_NO_CLOSE_JS):
                 raise RuntimeError("close not replaced")
             await self._ask(reader, "Runtime.runIfWaitingForDebugger")
         except Exception as exc:  # noqa: BLE001 - dit manquant ; il reste à le lâcher

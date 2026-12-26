@@ -158,6 +158,28 @@ async def test_what_was_sent_is_listed(journal, monkeypatch):
     assert capture.truncation().post_data_truncated == 2
 
 
+@pytest.mark.parametrize("filler", [b"a", "é".encode(), "漢".encode(), b"\xff"], ids=["ascii", "deux", "trois", "binaire"])
+async def test_a_long_innocent_start_does_not_hide_what_follows(journal, monkeypatch, filler):
+    monkeypatch.setenv("OCULAR_MAX_POST_DATA_BYTES", "4096")
+    start = filler * (4000 // len(filler))
+    capture = NetworkCapture()
+    capture.note("https://a.test/x", "POST", "fetch", post_data=(start + b"rien").decode("utf-8", "replace"))
+    text = "".join(_sent("https://a.test/x", method="POST", body=start + body) for body in (b"rien", b"secret"))
+    await _listed(journal, text, capture=capture)
+    assert len(capture.network) == 2
+
+
+@pytest.mark.parametrize("shift", range(4))
+@pytest.mark.parametrize("filler", ["a", "é", "漢", "😀"])
+async def test_a_content_cut_by_the_journal_is_still_the_one_the_browser_reported(journal, monkeypatch, filler, shift):
+    monkeypatch.setenv("OCULAR_MAX_POST_DATA_BYTES", "4096")
+    whole = "x" * shift + filler * 5000
+    capture = NetworkCapture()
+    capture.note("https://a.test/x", "POST", "fetch", post_data=whole)
+    await _listed(journal, _sent("https://a.test/x", method="POST", body=whole.encode()[:4097]), capture=capture)
+    assert len(capture.network) == 1
+
+
 async def test_two_different_sends_to_the_same_address_are_both_listed(journal):
     """Un premier envoi anodin, de la page ou du worker, ne cache pas le second."""
     capture = NetworkCapture()
