@@ -182,7 +182,7 @@ class RequestJournal:
             waiting = self._waiting[self._ports[said["page"]]]
             kind, initiator = waiting.origin(said["dest"], url, said["origin"], said["worker"])
             waiting.add(Sent(time.monotonic(), url[:_max_url_bytes() + 1], method, "websocket" if said["socket"] else kind,
-                             initiator, request_key(method, url, body, unread and said["worker"]), body, unread))
+                             initiator, request_key(method, url, body, unread), body, unread))
 
     # -- relevé, dans la boucle ------------------------------------------------
 

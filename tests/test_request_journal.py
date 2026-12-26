@@ -67,13 +67,14 @@ async def test_the_kind_comes_from_what_the_browser_says_it_wants(journal, dest,
     assert listed == [("https://a.test/x", "GET", kind)]
 
 
+@pytest.mark.parametrize("worker", [True, False])
 @pytest.mark.parametrize("method, more, listed", [
     ("POST", {"unread": True}, True), ("OPTIONS", {"unread": True}, True), ("OPTIONS", {"body": b"mdp=abc"}, True), ("OPTIONS", {}, False)])
-async def test_what_a_worker_sent_is_not_hidden_by_what_the_page_did(journal, method, more, listed):
-    """Une vérification préalable, elle, n'est qu'un détail de la requête qui la suit."""
+async def test_a_send_is_not_hidden_by_another_to_the_same_address(journal, method, more, listed, worker):
+    """Ni celui d'un worker, ni un signal de fin de page, que rien n'annonce non plus. Une vérification préalable, elle, n'est qu'un détail de la requête qui la suit."""
     capture = NetworkCapture()
     capture.note("https://b.test/x", "POST", "fetch", post_data="anodin")
-    await _listed(journal, _sent("https://b.test/x", method=method, worker=True, **more), capture=capture)
+    await _listed(journal, _sent("https://b.test/x", method=method, worker=worker, **more), capture=capture)
     assert (len(capture.network) == 2) == listed
 
 
