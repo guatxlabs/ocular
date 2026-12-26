@@ -229,12 +229,11 @@ def test_exotic_forms_are_linear_in_size(nom, unit):
     qu'on refuse — c'est la MESURE qui est rendue robuste, pas la garde qui est
     desserrée. Un coût quadratique donne toujours ~16 et échoue toujours.
 
-    Pourquoi ce changement : le test a rougi en CI sur `Tests unitaires (3.13)`
-    au passage d'un commit PUREMENT DOCUMENTAIRE, qui ne peut pas changer le
-    coût d'une expression régulière. Mesuré localement sous 3.13, six fois de
-    suite : ratio 3,4 à 4,9. L'échec venait du runner, pas du code — une mesure
-    de temps réel sur une machine partagée, avec seulement 2× de marge."""
-    petit, grand = _planchers_ms(_doc(unit, 16), _doc(unit, 64))
+    LES DEUX TAILLES DÉPASSENT 30 000 CARACTÈRES, et c'est nécessaire. À partir de là,
+    `str.find` de CPython change d'algorithme : toujours linéaire, mais environ deux fois
+    plus lent par caractère. De 16 à 64 Kio, un code linéaire coûtait donc déjà ×7,5 au
+    calme, et le moindre à-coup du runner faisait rougir le test sans défaut."""
+    petit, grand = _planchers_ms(_doc(unit, 32), _doc(unit, 128))
     ratio = grand / max(petit, 1e-6)
     assert ratio < 8.0, (
         f"forme {nom!r} : ×{ratio:.1f} de coût pour ×4 de taille "
