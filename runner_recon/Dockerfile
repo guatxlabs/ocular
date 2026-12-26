@@ -63,6 +63,10 @@ RUN pip install --no-cache-dir yara-x==1.25.0
 COPY engine/ ./engine/
 COPY ocular_settings.py ocular_logging.py ./
 COPY runner_recon/ ./runner_recon/
+# Seul moyen de savoir ce qu'un worker envoie. Camoufox ne lit ce fichier qu'au démarrage ; la
+# préférence n'ouvre les fonctions internes du navigateur qu'à lui, à aucune page.
+RUN cat runner_recon/request_observer.js >> /opt/camoufox/.cache/camoufox/camoufox.cfg \
+    && echo 'pref("general.config.sandbox_enabled", false);' > /opt/camoufox/.cache/camoufox/defaults/pref/ocular.js
 COPY runner_recon/vision.py ./vision.py
 # vision.py résout son template Turnstile via son PROPRE __file__ (voir
 # runner_recon/vision.py) ; comme vision.py est aplati à la racine /app (ligne

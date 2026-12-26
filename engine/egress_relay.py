@@ -8,7 +8,7 @@ socket Unix du filtre. Il ne décide de rien ; le contourner ne mène nulle part
 
 Il sert aussi de TÉMOIN. Chaque page a le sien (`engine.egress_policy.RoutedBrowser`) :
 il note vers quels hôtes elle est sortie. L'adresse complète des requêtes que Playwright
-n'annonce pas vient du journal de Firefox (`engine.request_journal`)."""
+n'annonce pas vient du navigateur lui-même (`engine.request_journal`, `engine.shared_workers`)."""
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from engine.request_journal import PageJournal
+    from engine.shared_workers import PageSharedWorkers
 
 _CHUNK = 65536
 # Le filtre peut redémarrer pendant une capture.
@@ -59,7 +60,7 @@ class ContactedHosts:
         self.dropped = 0
         self.filter_reached = False
         self.filter_lost = False               # au moins une connexion au filtre a échoué
-        self.journal: PageJournal | None = None     # Firefox seul (`engine.request_journal`)
+        self.journal: PageJournal | PageSharedWorkers | None = None
         # Entrées de la liste réseau que le journal confirme. Sortie de la liste, une entrée ne
         # compte plus : son hôte redevient à signaler.
         self.confirmed: list[dict[str, Any]] = []

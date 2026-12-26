@@ -527,7 +527,7 @@ class NetworkCapture:
         self._req_order: list[Any] = []
         self._announced_sockets: set[str] = set()
         # Requêtes déjà relevées, par empreinte, y compris celles que le plafond a écartées :
-        # le journal du navigateur (`engine.request_journal`) ne les ramène pas.
+        # ce que le navigateur dit de lui-même (`engine.request_journal`) ne les ramène pas.
         self._reported = Recent(_MAX_REPORTED)
         self._unnamed: dict[int, dict[str, Any]] = {}      # entrées de méthode inconnue
         # Coût mémoire de chaque entrée RETENUE, par famille. Tenu à jour à
@@ -677,7 +677,7 @@ class NetworkCapture:
                 "resource_type": getattr(req, "resource_type", None),
                 "post_data": _body_sent(req),
             }
-            self._remember(req.url, str(req.method))
+            self._remember(req.url, str(req.method), entry["post_data"])
             self.clip(entry, NetworkEntry)
             if entry["resource_type"] == "websocket" and _bare(entry["url"]) in self._announced_sockets:
                 self._announced_sockets.discard(_bare(entry["url"]))    # déjà listé par `websocket`
@@ -729,7 +729,7 @@ class NetworkCapture:
         """Entrée réseau que l'événement `request` ne donne pas. Vrai si elle est gardée."""
         entry = {"url": url, "method": method, "resource_type": resource_type,
                  "post_data": post_data, "initiator": initiator}
-        self._remember(url, method, entry)
+        self._remember(url, method, post_data, entry)
         self.clip(entry, NetworkEntry)
         if not self._admit("network", entry, _max_network_entries()):
             return False
@@ -739,8 +739,10 @@ class NetworkCapture:
         self._req_order.append(key)
         return True
 
-    def _remember(self, url: str, method: str, entry: Optional[dict[str, Any]] = None) -> None:
+    def _remember(self, url: str, method: str, body: Optional[str], entry: Optional[dict[str, Any]] = None) -> None:
         self._reported.add(request_key(method, url))
+        if body:
+            self._reported.add(request_key(method, url, body))
         self._reported.add(request_key("", url))
         if entry is not None and not method:
             self._unnamed[request_key("", url)] = entry
@@ -749,19 +751,26 @@ class NetworkCapture:
         return key in self._reported
 
     def complete(self, url: str, method: str, resource_type: str, key: int,
-                 initiator: Optional[str] = None) -> Optional[dict[str, Any]]:
+                 initiator: Optional[str] = None, post_data: Optional[str] = None,
+                 unread: bool = False) -> Optional[dict[str, Any]]:
         """Une requête que le navigateur a envoyée, d'empreinte `key` : la relève si rien ne l'a
-        annoncée. Rend l'entrée ainsi ajoutée ou complétée."""
+        annoncée. Rend l'entrée ainsi ajoutée ou complétée. `unread` : elle envoyait un contenu
+        qu'on n'a pas pu lire."""
         any_method = request_key("", url)
         if key in self._reported or (method == "OPTIONS" and any_method in self._reported):
             return None
         entry = self._unnamed.pop(any_method, None)
         if entry is None or not any(entry is known for known in self.network):
-            kept = self.note(url, method, resource_type, initiator=initiator)
-            self._reported.add(key)             # `url` a pu être coupée
-            return self.network[-1] if kept else None
-        entry["method"] = method
-        self._reported.add(key)
+            kept = self.note(url, method, resource_type, initiator=initiator, post_data=post_data)
+            entry = self.network[-1] if kept else None
+        else:
+            entry["method"], entry["post_data"] = method, post_data
+            self.clip(entry, NetworkEntry)
+            self.retained_bytes("network")
+        self._reported.add(key)                 # `url` a pu être coupée
+        if entry is not None and unread:
+            _mark_truncated(entry, "post_data")
+            self._count({"post_data_truncated": 1})
         return entry
 
     def _on_frame_sent(self, url: str, payload: Any) -> None:
@@ -816,10 +825,12 @@ def _bare(url: str) -> str:
     return url.partition("://")[2]
 
 
-def request_key(method: str, url: str) -> int:
-    """Empreinte d'une requête. Ni le fragment, qui ne part pas, ni le schéma : une même
+def request_key(method: str, url: str, body: Optional[str] = None) -> int:
+    """Empreinte d'une requête, contenu compris : un envoi anodin ne doit pas en cacher un autre à la
+    même adresse. Du contenu, seul le début compte, un journal n'en gardant pas plus. Ni le fragment, qui ne part pas, ni le schéma : une même
     connexion est dite `http` par l'un et `ws` par l'autre."""
-    return hash((method, _bare(url).partition("#")[0]))
+    address = _bare(url).partition("#")[0]
+    return hash((method, address, body[:_max_post_data_bytes() // 4]) if body else (method, address))
 
 
 def _body_sent(req: Any) -> Optional[str]:

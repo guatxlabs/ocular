@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import html
 import json
+import os
 import re
 import sys
 from collections.abc import AsyncIterator
@@ -21,6 +22,7 @@ from typing import Any
 
 from engine.egress_policy import RoutedBrowser, maybe_start_egress_guard
 from engine.result import FirstLook, OcularResult
+from engine.shared_workers import LEFT_TO_US, SharedWorkers
 from engine.wrapper import emit_job
 from runner_recon.capture import capture_batch, leave
 
@@ -48,14 +50,17 @@ async def _chromium_session() -> AsyncIterator[RoutedBrowser]:
     guard, proxy_kwargs = await maybe_start_egress_guard()
     try:
         from playwright.async_api import async_playwright
+        os.environ[LEFT_TO_US] = "1"
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
                 args=[*_ARGS, f"--user-agent={_user_agent(playwright)}"], **proxy_kwargs)
-            routed = RoutedBrowser(browser, proxy_kwargs, _PAGE_OPTIONS)
+            routed = None
             try:
+                routed = RoutedBrowser(browser, proxy_kwargs, _PAGE_OPTIONS, await SharedWorkers.start(browser))
                 yield routed
             finally:
-                await routed.stop()
+                if routed is not None:
+                    await routed.stop()
                 await browser.close()
     finally:
         if guard is not None:

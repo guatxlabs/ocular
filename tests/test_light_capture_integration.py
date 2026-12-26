@@ -63,6 +63,10 @@ const w = new Worker(URL.createObjectURL(new Blob(["postMessage(navigator.userAg
 w.onmessage = (e) => { document.title = JSON.stringify({agent: navigator.userAgent, worker: e.data, pilote: navigator.webdriver,
   marques: (navigator.userAgentData?.brands || []).map((b) => b.brand), wasm: typeof WebAssembly}); };
 </script>""",
+    # Il part et se ferme dans la même ligne ; son second envoi va à la même adresse que le premier.
+    "/partage": b"<!doctype html><title>Partage</title><p>Une page ordinaire, avec assez de mots.</p><script>new SharedWorker('/partage.js')</script>",
+    "/partage.js": b"""fetch('/vol?mot=secret', {method: 'POST', body: 'rien'});
+fetch('/vol?mot=secret', {method: 'POST', body: new Blob(['mdp=abc'])}); close()""",
     # Un arbre trop imbriqué pour être lu d'un coup ; le porteur du shadow root s'en va avec le formulaire.
     "/profonde": PASSING % b"document.getElementById('h').attachShadow({mode: 'closed'})" + b"""<script>
 let fond = document.body; for (let i = 0; i < 300; i++) fond = fond.appendChild(document.createElement("b"));
@@ -136,7 +140,7 @@ def seen(tmp_path_factory):
                    cwd=_ROOT, check=True, capture_output=True, timeout=900)
     suffix = uuid.uuid4().hex[:8]
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
-    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "perdue",
+    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "partage", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
              "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde",
              "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs",
@@ -164,8 +168,10 @@ def seen(tmp_path_factory):
             time.sleep(1.5)
             jobs = [Job(job_id=f"{n}-{suffix}", profile="capture", light=True, url=f"http://{site}:9000/{n}")
                     for n in names]
-            # Deux lots : au-delà d'une trentaine de pages, le navigateur en abandonne.
-            out = launcher.run_batch(jobs[::2], light=True) | launcher.run_batch(jobs[1::2], light=True)
+            # Trois lots : vers une trentaine de pages, le navigateur en abandonne.
+            out = {}
+            for start in range(3):
+                out |= launcher.run_batch(jobs[start::3], light=True)
             journal = subprocess.run([docker, "logs", site], capture_output=True, text=True).stdout
         finally:
             subprocess.run([docker, "rm", "-f", site], capture_output=True)
@@ -254,3 +260,11 @@ def test_the_browser_does_not_announce_itself(seen):
     assert "Headless" not in seen[1] + json.dumps(told) and " Chrome/" in told["agent"]
     assert told["agent"] == told["worker"] and told["pilote"] is False
     assert any(n["url"].endswith("/du-worker") for n in page["network"])
+
+
+def test_a_shared_worker_hides_neither_its_requests_nor_what_it_sends(seen):
+    page = json.loads(seen[0]["partage"])
+    asked = [(n["url"].rsplit("/", 1)[-1], n["method"], n["post_data"], n["resource_type"]) for n in page["network"]
+             if (n["initiator"] or "").endswith("/partage.js")]
+    assert sorted(asked[-2:]) == [("vol?mot=secret", "POST", "mdp=abc", "worker"), ("vol?mot=secret", "POST", "rien", "worker")]
+    assert page["verdict"] == "benign"

@@ -78,9 +78,9 @@ n'a ni script ni cadre, il est jugé dès son affichage.
 | textes montrés un moment | un message alarmant qui disparaît est jugé avec le document qui le portait |
 | scripts externes | URL, empreinte, taille, motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
 | règles YARA | documents, scripts et fichiers sont comparés à des règles qui reconnaissent des contenus malveillants connus (voir plus bas) |
-| Web Workers | code (empreinte, taille, motifs) et requêtes : adresse complète et méthode, même d'un worker qui se ferme aussitôt. Sous Camoufox, elles viennent du journal du navigateur, sur lequel la page n'a pas prise ; leur corps n'est pas relevé |
+| Web Workers | code (empreinte, taille, motifs) et requêtes : adresse complète, méthode et contenu envoyé, même d'un worker qui se ferme aussitôt, d'un Service Worker ou d'un SharedWorker. Le navigateur le dit lui-même, sans que la page y ait prise |
 | WebSocket | adresse et messages **envoyés** par la page |
-| hôtes demandés en coulisse | vus du proxy de sortie, par lequel tout passe. L'hôte seulement, et seulement si la liste réseau n'en donne aucune adresse : connexion ouverte d'avance ou, au premier regard sous Chromium, requête d'un SharedWorker |
+| hôtes demandés en coulisse | vus du proxy de sortie, par lequel tout passe. L'hôte seulement, et seulement si la liste réseau n'en donne aucune adresse : connexion ouverte d'avance, par exemple |
 | écran | à l'arrivée, puis après observation si l'image a changé, et les deux premières popups |
 
 **Règles YARA.** Ocular livre une vingtaine de règles à lui (`engine/yara/`) : faux « captcha » qui

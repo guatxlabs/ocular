@@ -303,7 +303,7 @@ class OcularResult(BaseModel):
     scripts: list[ScriptInfo] = Field(default_factory=list)
     yara: Optional[YaraReport] = None
     # Hôtes que la page a joints sans qu'aucune requête vers eux ne figure dans
-    # `network` : Service Worker, SharedWorker, icône du site, entrées écartées par un
+    # `network` : connexion ouverte d'avance, icône du site, entrées écartées par un
     # plafond. Vus du proxy de sortie (`engine.egress_relay.ContactedHosts`).
     unseen_hosts: list[str] = Field(default_factory=list)
     stealth: Optional[StealthInfo] = None
