@@ -17,6 +17,7 @@ Couvre :
 """
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -108,7 +109,8 @@ async def test_capture_scripted_passes_deadline_to_run_steps(monkeypatch):
         return await real_run_steps(page, steps, screenshot_cb=screenshot_cb, deadline=deadline)
 
     monkeypatch.setattr(cap, "run_steps", spy_run_steps)
-    monkeypatch.setattr(cap.time, "monotonic", lambda: 5000.0)
+    # L'horloge de ce module seulement : gelée partout, elle fige toute attente d'asyncio.
+    monkeypatch.setattr(cap, "time", SimpleNamespace(monotonic=lambda: 5000.0))
 
     await cap.capture_scripted("https://example.com/", [])
 
