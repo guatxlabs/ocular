@@ -345,8 +345,8 @@ class PageObserver:
     # -- Web Workers -------------------------------------------------------
 
     async def _follow_worker(self, worker: Any) -> None:
-        """Relit le worker tant qu'il vit : une fois terminé, il n'est plus lisible, et
-        rien d'autre ne dit ce qu'il a demandé. Son code se lit à côté, dès le départ :
+        """Relit le worker tant qu'il vit : une fois terminé, il n'est plus lisible. Le journal
+        du navigateur (`engine.request_journal`) rattrape ses requêtes, pas leur provenance exacte. Son code se lit à côté, dès le départ :
         l'attendre laisserait mourir un worker avant qu'on ait vu ses requêtes."""
         code = asyncio.ensure_future(self._read_worker_code(worker))
         counted = False

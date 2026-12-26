@@ -36,6 +36,11 @@ PAGES = {
 document.getElementById("h").attachShadow({mode: "closed"}).innerHTML = """ + FORM % "ombre-fermee" + """;
 window.w = new Worker("/w.js");
 window.b = new Worker(URL.createObjectURL(new Blob(["eval(atob('MQ=='));fetch('http://localhost:9000/depuis-blob')"])));
+for (const name of ["ferme", "arrete", "blob"]) {
+  const url = name == "blob" ? URL.createObjectURL(new Blob(["fetch('http://localhost:9000/blob-ferme').then(() => close())"]))
+                             : "/" + name + ".js";
+  const w = new Worker(url); w.onmessage = () => w.terminate();
+}
 new SharedWorker("/partage.js");
 navigator.serviceWorker.register("/service.js");
 const s = new WebSocket("ws://localhost:9000/ws"); s.onopen = () => s.send("mot-de-passe=abc");
@@ -45,6 +50,9 @@ document.getElementById("c").attachShadow({mode: "closed"}).innerHTML = """ + FO
 </script>""",
     "/w.js": "importScripts('/lib.js'); setTimeout(() => fetch('/tardif-worker', {method: 'POST', body: 'x'}), 2500)",
     "/lib.js": "eval(atob('Mg=='))",
+    "/ferme.js": "importScripts('/lib-ferme.js'); fetch('/vol?mot=secret', {method: 'POST', body: 'x'}).then(() => close())",
+    "/lib-ferme.js": "var lue = 1",
+    "/arrete.js": "fetch('/puis-arrete').then(() => postMessage(1))",
     "/partage.js": "fetch('http://partage.test:9000/x', {mode: 'no-cors'})",
     "/service.js": "oninstall = e => e.waitUntil(fetch('http://service.test:9000/x', {mode: 'no-cors'}))",
     "/ephemere": """<!doctype html><title>Ephemere</title><p>Une page ordinaire</p><div id="h"></div><script>
@@ -195,10 +203,25 @@ def test_what_workers_ask_for_is_listed(results, tier):
 
 
 @pytest.mark.parametrize("tier", ["batch", "session"])
+def test_a_worker_that_closes_at_once_hides_nothing(results, tier):
+    """Fermé, il ne répond plus : seul le navigateur peut encore dire ce qu'il a demandé."""
+    asked = {(n["method"], n["url"].split(":9000", 1)[-1]) for n in results[tier]["network"]}
+    assert {("POST", "/vol?mot=secret"), ("GET", "/lib-ferme.js"), ("GET", "/puis-arrete"), ("GET", "/blob-ferme")} <= asked
+    (theft,) = [n for n in results[tier]["network"] if "/vol" in n["url"]]
+    assert theft["resource_type"] == "worker" and theft["initiator"].endswith("/ferme.js")
+
+
+@pytest.mark.parametrize("tier", ["batch", "session"])
+def test_every_request_is_listed_once(results, tier):
+    asked = [(n["method"], n["url"]) for n in results[tier]["network"] if n["method"] != "SEND"]
+    assert len(asked) == len(set(asked))
+
+
+@pytest.mark.parametrize("tier", ["batch", "session"])
 def test_worker_code_is_read(results, tier):
     scripts = {s["url"].split(":9000", 1)[-1]: s for s in results[tier]["scripts"]}
     assert scripts["/w.js"]["sha256"] and "Base64 decode" in scripts["/lib.js"]["rules"]
-    (blob,) = [s for s in results[tier]["scripts"] if s["url"].startswith("blob:")]
+    (blob,) = [s for s in results[tier]["scripts"] if s["url"].startswith("blob:") and s["rules"]]
     assert blob["sha256"] and "Dynamic code evaluation" in blob["rules"]
 
 
@@ -216,9 +239,10 @@ def test_closed_shadow_roots_are_read(results, tier):
 
 
 @pytest.mark.parametrize("tier", ["batch", "session"])
-def test_hosts_reached_behind_the_browser_s_back_are_named(results, tier):
-    assert {"partage.test", "service.test"} <= set(results[tier]["unseen_hosts"])
-    assert "localhost" not in results[tier]["unseen_hosts"]
+def test_requests_made_behind_the_browser_s_back_are_listed(results, tier):
+    asked = {n["url"] for n in results[tier]["network"]}
+    assert {"http://partage.test:9000/x", "http://service.test:9000/x"} <= asked
+    assert not {"partage.test", "service.test", "localhost"} & set(results[tier]["unseen_hosts"])
 
 
 def test_a_file_handed_over_in_a_session_is_identified(results):

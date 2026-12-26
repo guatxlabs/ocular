@@ -421,8 +421,8 @@ def shadow_html(answer: Any) -> tuple[str, bool]:
 
 
 # Ce qu'un Web Worker a chargé. S'exécute DANS le worker : aucune de ses requêtes n'est
-# signalée par le navigateur. Le worker peut fausser ces réponses ; le relais de la page,
-# non (`engine.egress_relay.ContactedHosts`). SYNCHRONE : une promesse n'aboutit pas tant
+# annoncée par Playwright. Le worker peut fausser ces réponses ou se fermer avant ; le
+# journal du navigateur complète (`engine.request_journal`). SYNCHRONE : une promesse n'aboutit pas tant
 # que le worker dort, et un worker au repos ne répondrait jamais.
 WORKER_URLS_JS = """(max) => {
   const own = String(self.location.href);

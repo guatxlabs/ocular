@@ -37,6 +37,7 @@ log = get_logger("runner-recon")
 from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS  # noqa: E402
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard  # noqa: E402
 from engine.egress_relay import EXIT_FILTER_UNREACHABLE, ContactedHosts, FilterUnreachable  # noqa: E402
+from engine.request_journal import RequestJournal, list_unreported  # noqa: E402
 from engine.result import DynamicStep, Incomplete, OcularResult, StealthInfo, Truncation  # noqa: E402
 from engine.steps import StepValidationError, validate_steps  # noqa: E402
 from engine.urlnorm import url_input_hash  # noqa: E402
@@ -627,18 +628,21 @@ async def _camoufox_session() -> AsyncIterator[Any]:
     # laisse faire pour VOIR la popup (bornées par `observe.MAX_POPUPS`). Tier
     # batch seulement : en interactif, l'analyste subirait les fenêtres.
     launch_kwargs["firefox_user_prefs"]["dom.disable_open_during_load"] = False
+    journal = RequestJournal()
+    launch_kwargs["env"] = journal.env()
 
     try:
         # import DANS le try : s'il lève (camoufox absent/cassé), le `finally`
         # stoppe quand même le garde déjà démarré (pas de socket fuité).
         from camoufox.async_api import AsyncCamoufox
         async with AsyncCamoufox(**launch_kwargs) as browser:
-            routed = RoutedBrowser(browser, proxy_kwargs)
+            routed = RoutedBrowser(browser, proxy_kwargs, journal=journal)
             try:
                 yield routed
             finally:
                 await routed.stop()
     finally:
+        journal.close()
         if guard is not None:
             await guard.stop()
 
@@ -766,6 +770,8 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         observed = with_earlier(await observer.finish(min(_FINISH_TIMEOUT_S, left())), opened, shown, last_id)
         observed = with_passing(observed, forms, shown, last_id, observer.closed_roots)
         if not opening_seen:
+            observed = with_missing(observed)
+        if not await list_unreported(capture, contacts):
             observed = with_missing(observed)
         lost = await _is_lost(page, unread)
         if shared and (lost or unread):
@@ -976,6 +982,8 @@ async def capture_scripted(
         observed = with_earlier(await observer.finish(_FINISH_TIMEOUT_S),
                                 await openings.documents(_ANSWER_TIMEOUT_S), last, last_id)
         observed = with_passing(observed, forms, last, last_id)
+        if not await list_unreported(capture, contacts):
+            observed = with_missing(observed)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
 
         builder.set_dom(dom_html)

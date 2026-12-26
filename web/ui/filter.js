@@ -263,7 +263,7 @@ export function unseenHosts(el, hosts) {
   if (!items.length) return null;
   return el('div', {}, [
     ...items.map((h) => el('div', {}, String(h))),
-    el('p.muted', {}, 'vus du proxy de sortie seulement : worker, icône du site, ou requête sortie de la liste. Le filtre a pu les refuser.'),
+    el('p.muted', {}, 'vus du proxy de sortie seulement : connexion ouverte d’avance, worker partagé, ou requête sortie de la liste. Le filtre a pu les refuser.'),
   ]);
 }
 

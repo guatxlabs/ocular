@@ -7,8 +7,8 @@ HTTP que par TCP : ce relais l'écoute sur la boucle locale et recopie les octet
 socket Unix du filtre. Il ne décide de rien ; le contourner ne mène nulle part.
 
 Il sert aussi de TÉMOIN. Chaque page a le sien (`engine.egress_policy.RoutedBrowser`) :
-il note vers quels hôtes elle est sortie, y compris depuis un Service Worker ou un
-SharedWorker, dont le navigateur ne signale aucune requête."""
+il note vers quels hôtes elle est sortie. L'adresse complète des requêtes que Playwright
+n'annonce pas vient du journal de Firefox (`engine.request_journal`)."""
 from __future__ import annotations
 
 import asyncio
@@ -16,8 +16,11 @@ import contextlib
 import socket
 import time
 from collections.abc import Iterable
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from engine.request_journal import PageJournal
 
 _CHUNK = 65536
 # Le filtre peut redémarrer pendant une capture.
@@ -56,11 +59,17 @@ class ContactedHosts:
         self.dropped = 0
         self.filter_reached = False
         self.filter_lost = False               # au moins une connexion au filtre a échoué
+        self.journal: PageJournal | None = None     # Firefox seul (`engine.request_journal`)
+        self.listed: set[str] = set()          # hôtes dont le journal a donné l'adresse complète
 
     @property
     def cut_off(self) -> bool:
         """La page n'a jamais atteint le filtre : ce que montre le navigateur vient de lui."""
         return self.filter_lost and not self.filter_reached
+
+    @property
+    def went_out(self) -> bool:
+        return bool(self._hosts)
 
     def note(self, head: bytes) -> None:
         """`head` : premiers octets d'une connexion. Le filtre ne sert qu'UNE requête par
@@ -78,10 +87,10 @@ class ContactedHosts:
         self._hosts[host] = None
 
     def absent_from(self, network: Iterable[dict[str, Any]]) -> list[str]:
-        """Hôtes demandés dont le NAVIGATEUR n'a signalé aucune requête. Ce qu'un worker
+        """Hôtes demandés dont le NAVIGATEUR n'a donné aucune adresse. Ce qu'un worker
         déclare lui-même ne compte pas : la page pourrait y écrire ce qu'elle veut."""
         seen = {_host_of(str(entry.get("url") or "")) for entry in network
-                if entry.get("resource_type") != "worker"}
+                if entry.get("resource_type") != "worker"} | self.listed
         return [host for host in self._hosts if host not in seen]
 
 

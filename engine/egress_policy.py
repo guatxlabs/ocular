@@ -15,6 +15,7 @@ from typing import Any, Optional, Protocol
 from engine.browser_prefs import HARDENED_FIREFOX_PREFS
 from engine.egress_guard import EgressGuard
 from engine.egress_relay import ContactedHosts, EgressRelay, FilterUnreachable
+from engine.request_journal import RequestJournal
 from ocular_logging import get_logger
 from ocular_settings import egress_guard_enabled, egress_socket, require_egress_guard
 
@@ -59,8 +60,10 @@ class RoutedBrowser:
     place pour ses propres requêtes, qu'on n'attribue ainsi à aucune page."""
 
     def __init__(self, browser: Any, proxy_kwargs: dict[str, Any],
-                 page_options: Optional[dict[str, Any]] = None) -> None:
+                 page_options: Optional[dict[str, Any]] = None,
+                 journal: Optional[RequestJournal] = None) -> None:
         self._browser = browser
+        self._journal = journal
         self._page_options = page_options or {}
         self._upstream: str | int | None = None
         if proxy_kwargs:
@@ -71,10 +74,12 @@ class RoutedBrowser:
         """Page dans son propre contexte. Sans filtre de sortie, il n'y a pas de proxy
         et `contacts` reste vide."""
         if self._upstream is None:
+            contacts.journal = self._journal.page(None) if self._journal else None
             return await self._browser.new_page(**self._page_options)
         relay = EgressRelay(self._upstream, contacts)
         self._relays.append(relay)
         port = await relay.start()
+        contacts.journal = self._journal.page(port) if self._journal else None
         return await self._browser.new_page(
             **self._page_options, proxy={"server": f"http://127.0.0.1:{port}"})
 

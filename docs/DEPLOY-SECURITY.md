@@ -56,6 +56,8 @@ Ce document distingue **ce qu'Ocular garantit dans son code** de **ce qui reste 
 
 **Place des résultats** (`OCULAR_MAX_RESULTS_MIB`, `OCULAR_MAX_ARTIFACTS_MIB`) : au-delà, les résultats les plus proches de leur expiration sont supprimés d'abord, à chaque passage du ramasse-miettes (`OCULAR_GC_INTERVAL`, 10 min). Entre deux passages, la place peut dépasser le budget. Les analyses sauvegardées ne sont pas touchées.
 
+**Journal réseau du navigateur** : Camoufox écrit chacune de ses requêtes, cookies compris, dans un tube que le runner lit au fil de l'eau. Seules l'adresse, la méthode et la provenance en sont gardées ; rien n'est écrit sur un disque ni dans un tmpfs. Un journal illisible interdit le verdict « benign ».
+
 **Fichiers téléchargés par une page** : le runner laisse la page remettre ses fichiers, dans le tmpfs du conteneur jetable, en lit l'empreinte sha256, la taille et la signature, puis les **supprime aussitôt**. Aucun n'est ouvert, exécuté, ni transmis au broker : Ocular ne devient pas un dépôt de codes malveillants. Pour obtenir un échantillon, chercher l'empreinte dans une base de renseignement. Bornes : 20 fichiers, 15 s chacun, et la taille du tmpfs (512 Mo).
 
 ---

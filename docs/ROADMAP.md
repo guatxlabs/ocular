@@ -60,9 +60,8 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 ## Ce qui reste ouvert
 
-- **Angles morts de la capture** — un Web Worker qui se ferme dès sa requête faite n'en laisse que l'hôte ;
-  d'un Service Worker ou d'un SharedWorker, on ne connaît que les hôtes
-  joints. En-têtes de réponse, adresses IP des serveurs et messages WebSocket reçus ne sont pas
+- **Angles morts de la capture** — le corps des requêtes d'un worker n'est pas relevé sous Camoufox ;
+  au premier regard, sous Chromium, on ne connaît d'un SharedWorker que les hôtes joints. En-têtes de réponse, adresses IP des serveurs et messages WebSocket reçus ne sont pas
   relevés. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
 - **Noyau partagé avec l'hôte** — `OCULAR_RUNNER_RUNTIME` accepte un moteur qui interpose son propre
   noyau. gVisor a été essayé : mêmes relevés, environ trois fois moins de captures par minute. Restent

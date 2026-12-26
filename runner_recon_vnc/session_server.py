@@ -40,6 +40,7 @@ from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard
 from engine.egress_relay import ContactedHosts, FilterUnreachable
 from engine.limits import max_findings, source_budget
+from engine.request_journal import RequestJournal, list_unreported
 from engine.result import Download, Incomplete, OcularResult, StealthInfo, Truncation, YaraReport
 from engine.urlnorm import url_input_hash
 from engine.verdict import compute_capture_verdict, worst_verdict, yara_verdict
@@ -54,6 +55,7 @@ from runner_recon.report import (
     page_verdict,
     scan_page,
     with_dropped,
+    with_missing,
     with_passing,
 )
 
@@ -291,6 +293,8 @@ async def _launch_browser() -> None:
     launch_kwargs.update(proxy_kwargs)
     if guard is not None:
         _state["guard"] = guard
+    journal = RequestJournal()
+    launch_kwargs["env"] = journal.env()
 
     from camoufox.async_api import AsyncCamoufox
     # Si le lancement Camoufox échoue APRÈS le démarrage du garde, on doit
@@ -299,10 +303,11 @@ async def _launch_browser() -> None:
     # `_state["guard"]` -> l'ancien socket/serveur asyncio fuit à chaque retry.
     try:
         cm = AsyncCamoufox(**launch_kwargs)
-        routed = RoutedBrowser(await cm.__aenter__(), proxy_kwargs)
+        routed = RoutedBrowser(await cm.__aenter__(), proxy_kwargs, journal=journal)
         contacts = ContactedHosts(keep="last")
         page = await routed.new_page(contacts)
     except Exception:
+        journal.close()
         g = _state.get("guard")
         if g is not None:
             with contextlib.suppress(Exception):
@@ -622,6 +627,11 @@ def _unseen_hosts() -> list[str]:
     return contacts.absent_from(cap.network) if contacts and cap else []
 
 
+async def _list_unreported(wait: bool) -> bool:
+    contacts, cap = _state.get("contacts"), _state["cap"]
+    return await list_unreported(cap, contacts, wait) if contacts and cap else True
+
+
 def _forgotten_hosts() -> int:
     contacts = _state.get("contacts")
     return contacts.dropped if contacts else 0
@@ -835,6 +845,7 @@ async def live() -> dict[str, Any]:
 
     observer = _state.get("observer")
     dom, on_screen, missing, address = await _on_screen(page, observer)
+    missing += not await _list_unreported(wait=False)
 
     analysis, stale = await _live_analysis(dom, on_screen, address)
     network = cap.network if cap else []
@@ -925,6 +936,8 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
         observer = _state.get("observer")
         observed = await observer.finish(_OBSERVED_TIMEOUT_S, final=False) if observer else NOTHING_OBSERVED
         observed = _with_what_was_shown(observed, dom, final, await document_id(page, "camoufox"))
+        if not await _list_unreported(wait=True):
+            observed = with_missing(observed)
     except Exception as exc:  # pragma: no cover - dépend de l'état réel de la page
         return JSONResponse({"error": type(exc).__name__}, status_code=502)
 
