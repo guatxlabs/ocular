@@ -153,9 +153,37 @@ async def test_the_policy_prefers_the_outside_filter(shared, path, monkeypatch):
     monkeypatch.setenv("OCULAR_EGRESS_SOCKET", path)
     monkeypatch.setenv("OCULAR_EGRESS_GUARD", "0")
     guard, kwargs = await egress_policy.maybe_start_egress_guard()
-    assert isinstance(guard, EgressRelay)
+    assert guard.upstream == path
     assert kwargs["proxy"]["server"].startswith("http://127.0.0.1:")
     await guard.stop()
+
+
+@pytest.mark.parametrize("outside", [True, False])
+async def test_what_belongs_to_no_page_never_leaves(shared, path, monkeypatch, outside):
+    """Une page fermée confie ses derniers envois au proxy du navigateur : il ne mène nulle part."""
+    monkeypatch.setenv("OCULAR_EGRESS_SOCKET", path) if outside else monkeypatch.delenv("OCULAR_EGRESS_SOCKET", raising=False)
+    served = []
+    real = EgressGuard._handle_client
+
+    async def spy(self, reader, writer):
+        served.append(writer)
+        await real(self, reader, writer)
+    monkeypatch.setattr(EgressGuard, "_handle_client", spy)
+    outlet, kwargs = await egress_policy.maybe_start_egress_guard()
+    port = int(kwargs["proxy"]["server"].rsplit(":", 1)[1])
+    await asyncio.sleep(0.05)           # la politique vient de vérifier que le filtre répond
+    before = len(served)
+    assert port != outlet.upstream
+    assert (await _ask(port, b"POST http://site.test/saisie HTTP/1.1\r\n\r\nsecret")).startswith(b"HTTP/1.1 403")
+    await asyncio.sleep(0.05)
+    assert len(served) == before
+    relay = EgressRelay(outlet.upstream)        # la page, elle, atteint le filtre
+    assert b" 403 " in await _ask(await relay.start(), b"CONNECT 127.0.0.1:80 HTTP/1.1\r\n\r\n")
+    assert len(served) == before + 1
+    await relay.stop()
+    await outlet.stop()
+    with pytest.raises(OSError):
+        await asyncio.open_connection("127.0.0.1", port)
 
 
 # --- part de chaque conteneur ---------------------------------------------------------------

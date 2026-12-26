@@ -10,11 +10,11 @@ Les deux tiers gardent leur cycle de vie propre (context-manager one-shot vs
 `_state` persistant) ; seule la DÉCISION est factorisée ici."""
 from __future__ import annotations
 
-from typing import Any, Optional, Protocol
+from typing import Any, Optional
 
 from engine.browser_prefs import HARDENED_FIREFOX_PREFS
 from engine.egress_guard import EgressGuard
-from engine.egress_relay import ContactedHosts, EgressRelay, FilterUnreachable
+from engine.egress_relay import ContactedHosts, DeadEnd, EgressRelay, FilterUnreachable
 from engine.request_journal import RequestJournal
 from engine.shared_workers import SharedWorkers
 from ocular_logging import get_logger
@@ -23,11 +23,22 @@ from ocular_settings import egress_guard_enabled, egress_socket, require_egress_
 log = get_logger("egress-policy")
 
 
-class LocalProxy(Protocol):
-    """Ce que le navigateur prend pour proxy, sur la boucle locale."""
+class Outlet:
+    """La sortie des pages : `upstream` est le filtre, que rejoint le relais de chacune. Le navigateur,
+    lui, a pour proxy un mur (cf. `DeadEnd`)."""
 
-    async def start(self) -> int: ...
-    async def stop(self) -> None: ...
+    def __init__(self, upstream: str | int, guard: Optional[EgressGuard] = None) -> None:
+        self.upstream = upstream
+        self._guard = guard
+        self._wall = DeadEnd()
+
+    async def start(self) -> int:
+        return await self._wall.start()
+
+    async def stop(self) -> None:
+        await self._wall.stop()
+        if self._guard is not None:
+            await self._guard.stop()
 
 
 def hardened_launch_kwargs() -> dict[str, Any]:
@@ -57,18 +68,15 @@ def hardened_launch_kwargs() -> dict[str, Any]:
 
 
 class RoutedBrowser:
-    """Navigateur dont chaque page sort par SON relais. Le proxy du navigateur reste en
-    place pour ses propres requêtes, qu'on n'attribue ainsi à aucune page."""
+    """Navigateur dont chaque page sort par SON relais. `outlet` : `None` sans filtre de sortie."""
 
-    def __init__(self, browser: Any, proxy_kwargs: dict[str, Any],
+    def __init__(self, browser: Any, outlet: Optional[Outlet],
                  page_options: Optional[dict[str, Any]] = None,
                  journal: Optional[RequestJournal | SharedWorkers] = None) -> None:
         self._browser = browser
         self._journal = journal
         self._page_options = page_options or {}
-        self._upstream: str | int | None = None
-        if proxy_kwargs:
-            self._upstream = egress_socket() or int(proxy_kwargs["proxy"]["server"].rsplit(":", 1)[1])
+        self._upstream = outlet.upstream if outlet else None
         self._relays: list[EgressRelay] = []
 
     async def new_page(self, contacts: ContactedHosts) -> Any:
@@ -92,10 +100,19 @@ class RoutedBrowser:
             await relay.stop()
 
 
-async def maybe_start_egress_guard() -> tuple[Optional[LocalProxy], dict[str, Any]]:
+async def _walled(outlet: Outlet) -> tuple[Outlet, dict[str, Any]]:
+    try:
+        return outlet, {"proxy": {"server": f"http://127.0.0.1:{await outlet.start()}"}}
+    except BaseException:
+        await outlet.stop()
+        raise
+
+
+async def maybe_start_egress_guard() -> tuple[Optional[Outlet], dict[str, Any]]:
     """Applique la politique egress AVANT tout lancement navigateur. Retourne
-    `(guard | None, proxy_kwargs)` — `proxy_kwargs` à fusionner dans les
-    launch kwargs (`{"proxy": {...}}` si garde actif, `{}` sinon).
+    `(outlet | None, proxy_kwargs)` — `proxy_kwargs` à fusionner dans les
+    launch kwargs (`{"proxy": {...}}` si garde actif, `{}` sinon). Ce proxy-là refuse
+    tout : seules les pages sortent, par `RoutedBrowser`.
 
     - filtre EXTÉRIEUR (`OCULAR_EGRESS_SOCKET`) : le conteneur n'a pas de réseau, un
       simple relais mène au filtre, qui tourne ailleurs. Injoignable : `FilterUnreachable`,
@@ -107,15 +124,12 @@ async def maybe_start_egress_guard() -> tuple[Optional[LocalProxy], dict[str, An
     - garde désactivé, non strict : WARNING bruyant + egress DIRECT."""
     shared = egress_socket()
     if shared:
-        relay = EgressRelay(shared)
-        if not await relay.reachable():
+        if not await EgressRelay(shared).reachable():
             raise FilterUnreachable("filtre de sortie injoignable")
-        port = await relay.start()
-        return relay, {"proxy": {"server": f"http://127.0.0.1:{port}"}}
+        return await _walled(Outlet(shared))
     if egress_guard_enabled():
         guard = EgressGuard()
-        port = await guard.start()
-        return guard, {"proxy": {"server": f"http://127.0.0.1:{port}"}}
+        return await _walled(Outlet(await guard.start(), guard))
     if require_egress_guard():
         raise RuntimeError(
             "egress guard désactivé alors que OCULAR_REQUIRE_EGRESS_GUARD est actif "

@@ -58,7 +58,7 @@ async def _chromium_session() -> AsyncIterator[RoutedBrowser]:
                 args=[*_ARGS, f"--user-agent={_user_agent(playwright)}"], **proxy_kwargs)
             routed = None
             try:
-                routed = RoutedBrowser(browser, proxy_kwargs, _PAGE_OPTIONS, await SharedWorkers.start(browser))
+                routed = RoutedBrowser(browser, guard, _PAGE_OPTIONS, await SharedWorkers.start(browser))
                 yield routed
             finally:
                 if routed is not None:

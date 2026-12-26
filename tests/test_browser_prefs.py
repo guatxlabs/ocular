@@ -18,6 +18,7 @@ def test_loopback_forced_through_proxy():
     # aux services locaux du conteneur (session_server:8090, x11vnc:5900).
     assert HARDENED_FIREFOX_PREFS["network.proxy.allow_hijacking_localhost"] is True
     assert HARDENED_FIREFOX_PREFS["network.proxy.no_proxies_on"] == ""
+    assert HARDENED_FIREFOX_PREFS["network.proxy.failover_direct"] is False
 
 
 def test_speculative_dns_disabled():

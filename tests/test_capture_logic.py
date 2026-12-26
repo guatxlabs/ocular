@@ -732,7 +732,9 @@ async def test_capture_url_starts_egress_guard_and_routes_camoufox_through_proxy
     assert guard.stopped is True                  # stoppé même en sortie normale (finally)
 
     assert len(calls) == 1
-    assert calls[0]["proxy"] == {"server": f"http://127.0.0.1:{guard.port}"}
+    # Le proxy du navigateur est un mur ; la page, elle, sort par un relais vers le garde.
+    assert calls[0]["proxy"]["server"].startswith("http://127.0.0.1:")
+    assert calls[0]["proxy"] != {"server": f"http://127.0.0.1:{guard.port}"}
     # WebRTC OFF : ferme le bypass UDP ICE/STUN du garde egress.
     assert calls[0]["firefox_user_prefs"]["media.peerconnection.enabled"] is False
 
@@ -753,7 +755,9 @@ async def test_capture_scripted_starts_egress_guard_and_routes_camoufox_through_
     assert guard.stopped is True
 
     assert len(calls) == 1
-    assert calls[0]["proxy"] == {"server": f"http://127.0.0.1:{guard.port}"}
+    # Le proxy du navigateur est un mur ; la page, elle, sort par un relais vers le garde.
+    assert calls[0]["proxy"]["server"].startswith("http://127.0.0.1:")
+    assert calls[0]["proxy"] != {"server": f"http://127.0.0.1:{guard.port}"}
     assert calls[0]["firefox_user_prefs"]["media.peerconnection.enabled"] is False
 
 

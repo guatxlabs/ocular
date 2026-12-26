@@ -9,7 +9,7 @@ Ce document distingue **ce qu'Ocular garantit dans son code** de **ce qui reste 
 ## 1. Ce qu'Ocular garantit dans le code (vérifié + testé)
 
 **Aucun réseau pour les pages, une seule sortie filtrée.** Une capture tourne en `--network none`, une session sur un réseau interne. Le filtre (`engine/egress_guard.py`) vit dans un autre conteneur, le service `egress` ; les runners le joignent par un socket Unix monté en lecture seule. **Un navigateur entièrement compromis n'a pas d'autre chemin** : ni l'hôte, ni les métadonnées du cloud, ni redis, ni Internet en direct. Seule exception : une session voit l'API du `web`, qui exige un jeton (§2.5).
-- le navigateur parle à un relais local (`127.0.0.1`, `engine/egress_relay.py`) qui recopie les octets vers le filtre et ne décide de rien.
+- le navigateur parle à un relais local (`127.0.0.1`, `engine/egress_relay.py`) qui recopie les octets vers le filtre et ne décide de rien. Chaque page a le sien ; celui du navigateur lui-même refuse tout, pour que rien ne sorte au nom d'aucune page.
 - chaque conteneur a sa part du filtre (96 connexions, 16 résolutions à la fois), reconnue par un groupe Unix qu'atteste le noyau : une page ne peut pas en priver les autres. Un conteneur compromis qui ouvre des connexions sans fin les ralentit (attente médiane mesurée : 0,2 s par connexion) sans les bloquer. Les en-têtes d'une requête sont bornés à 128 Kio et doivent arriver en 10 s.
 - chaque connexion : résolution DNS → **épinglage de l'IP** → connexion à l'IP validée, **jamais de re-résolution** (défait le DNS-rebinding) → sinon `403`.
 - **chaque redirection** est re-validée indépendamment ; le garde ne suit jamais les redirections lui-même.

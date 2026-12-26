@@ -639,7 +639,7 @@ async def _camoufox_session() -> AsyncIterator[Any]:
         # stoppe quand même le garde déjà démarré (pas de socket fuité).
         from camoufox.async_api import AsyncCamoufox
         async with AsyncCamoufox(**launch_kwargs) as browser:
-            routed = RoutedBrowser(browser, proxy_kwargs, journal=journal)
+            routed = RoutedBrowser(browser, guard, journal=journal)
             try:
                 yield routed
             finally:

@@ -305,7 +305,7 @@ async def _launch_browser() -> None:
     # `_state["guard"]` -> l'ancien socket/serveur asyncio fuit à chaque retry.
     try:
         cm = AsyncCamoufox(**launch_kwargs)
-        routed = RoutedBrowser(await cm.__aenter__(), proxy_kwargs, journal=journal)
+        routed = RoutedBrowser(await cm.__aenter__(), guard, journal=journal)
         contacts = ContactedHosts(keep="last")
         page = await routed.new_page(contacts)
     except Exception:

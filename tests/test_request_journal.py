@@ -343,7 +343,7 @@ async def test_a_page_opened_through_the_router_is_followed(journal, monkeypatch
             ports.append(int(proxy["server"].rsplit(":", 1)[1]))
             return object()
     monkeypatch.delenv("OCULAR_EGRESS_SOCKET", raising=False)
-    routed = egress_policy.RoutedBrowser(Browser(), {"proxy": {"server": "http://127.0.0.1:1"}}, journal=journal)
+    routed = egress_policy.RoutedBrowser(Browser(), egress_policy.Outlet(1), journal=journal)
     contacts, capture = ContactedHosts(), NetworkCapture()
     await routed.new_page(contacts)
     _write(journal, _START + _sent("https://a.test/x", ports[0]))

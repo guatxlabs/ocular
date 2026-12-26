@@ -38,6 +38,8 @@ HARDENED_FIREFOX_PREFS: dict[str, object] = {
     # --- loopback DOIT traverser le proxy (sinon accès direct aux services locaux) ---
     "network.proxy.allow_hijacking_localhost": True,
     "network.proxy.no_proxies_on": "",
+    # Un proxy qui ne répond plus (page coupée du réseau) ne se contourne pas.
+    "network.proxy.failover_direct": False,
     # --- résolution DNS spéculative = canal DNS vers le resolver interne ---
     "network.dns.disablePrefetch": True,
     "network.dns.disablePrefetchFromHTTPS": True,

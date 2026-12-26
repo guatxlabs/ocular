@@ -314,7 +314,7 @@ async def test_each_page_leaves_through_its_own_relay(monkeypatch):
             proxies.append(int(proxy["server"].rsplit(":", 1)[1]))
     monkeypatch.delenv("OCULAR_EGRESS_SOCKET", raising=False)
     routed = egress_policy.RoutedBrowser(
-        Browser(), {"proxy": {"server": f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"}})
+        Browser(), egress_policy.Outlet(server.sockets[0].getsockname()[1]))
     a, b = ContactedHosts(), ContactedHosts()
     await routed.new_page(a)
     await routed.new_page(b)
@@ -333,7 +333,7 @@ async def test_without_a_guard_pages_have_no_proxy():
     class Browser:
         async def new_page(self):
             return "page"
-    assert await egress_policy.RoutedBrowser(Browser(), {}).new_page(ContactedHosts()) == "page"
+    assert await egress_policy.RoutedBrowser(Browser(), None).new_page(ContactedHosts()) == "page"
 
 
 async def test_a_dead_local_guard_answers_502():

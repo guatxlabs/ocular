@@ -199,3 +199,29 @@ class EgressRelay:
                 self._open.discard(end)
                 with contextlib.suppress(Exception):
                     end.close()
+
+
+class DeadEnd:
+    """Proxy du navigateur lui-même : il refuse tout. Chaque page a son relais ; ce qui arrive ici
+    n'appartient à aucune. À la fermeture d'une page, Firefox oublie son relais avant d'avoir envoyé
+    ses derniers signaux (`sendBeacon`) et les confie à ce proxy-ci : ils sortaient, même coupée."""
+
+    def __init__(self) -> None:
+        self._server: asyncio.AbstractServer | None = None
+
+    async def start(self) -> int:
+        self._server = await asyncio.start_server(self._refuse, "127.0.0.1", 0)
+        return self._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+
+    async def _refuse(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(reader.read(_CHUNK), _CONNECT_TIMEOUT)
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+        with contextlib.suppress(Exception):
+            writer.close()
