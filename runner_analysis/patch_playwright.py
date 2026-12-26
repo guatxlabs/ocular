@@ -25,7 +25,7 @@ _BUILT = '''        this.request[kInterceptableRequest] = this;
 
 _MARK = '''        const ocularMark = process.env.OCULAR_SENT_BODIES, ocularSent = requestWillBeSentEvent.request;
         const ocularFile = ocularMark && ocularSent.hasPostData && !(entries?.length && entries.length === ocularSent.postDataEntries?.length);
-        const ocularStream = ocularMark && !ocularSent.hasPostData && !["GET", "HEAD", "OPTIONS"].includes(method2);
+        const ocularStream = ocularMark && !ocularSent.hasPostData && !["GET", "HEAD"].includes(method2) && requestWillBeSentEvent.type !== "Preflight";
         if (ocularFile || ocularStream)
           postDataBuffer = Buffer.from(ocularMark);
 '''

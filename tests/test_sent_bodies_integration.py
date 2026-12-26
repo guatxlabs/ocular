@@ -29,12 +29,14 @@ const PAGES = {
     const x = new XMLHttpRequest(); x.open("POST", "/xhr"); x.send();
     window.w = new Worker(URL.createObjectURL(new Blob(["fetch('" + location.origin + "/du-worker', {method: 'POST', body: new Blob(['mdp=abc'])})"])));`,
   "/flux": send("flux", STREAM, "duplex: 'half'"),
+  "/flux-options": send("options", STREAM, "duplex: 'half'").replace("POST", "OPTIONS")
+    + "fetch('https://127.0.0.1:9443/ailleurs', {method: 'PUT', body: 'abc'});",
   "/message": `const s = new WebSocket("wss://localhost:9443/ws"); s.onopen = () => { s.send("bonjour"); s.send(${FILE}); };`,
 };
 const server = http2.createSecureServer({key: fs.readFileSync("/tls/k.pem"), cert: fs.readFileSync("/tls/c.pem"), allowHTTP1: true});
 server.on("request", (q, r) => { q.resume(); q.on("end", () => {
   const script = PAGES[q.url];
-  r.setHeader("content-type", "text/html");
+  r.setHeader("content-type", "text/html"); r.setHeader("access-control-allow-origin", "*"); r.setHeader("access-control-allow-methods", "PUT");
   r.end(script ? "<!doctype html><title>Envois</title><p>Une page ordinaire, avec assez de mots.</p><script>" + script + "</script>" : "");
 }); });
 server.on("upgrade", (q, socket) => { socket.on("error", () => {}); socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
@@ -64,7 +66,7 @@ def seen(tmp_path_factory) -> dict[str, str]:
                     "-keyout", tls / "k.pem", "-out", tls / "c.pem"], check=True, capture_output=True)
     for path in (tls, *tls.iterdir()):
         path.chmod(0o755)
-    names = ("lus", "flux", "message")
+    names = ("lus", "flux", "flux-options", "message")
     done = subprocess.run(
         ["docker", "run", "--rm", "-i", "--network", "none", "--memory", "2g", "--cpus", "2", "--shm-size", "256m",
          "--tmpfs", "/work:size=256m,mode=1777", "--tmpfs", "/tmp:size=64m,mode=1777", "-e", "OCULAR_EGRESS_GUARD=0",
@@ -94,6 +96,13 @@ def test_files_are_read_wherever_they_are_sent_from(seen):
 def test_a_stream_is_said_unread(seen):
     assert _sent(seen, "flux")["flux"]["truncated_fields"] == ["post_data"]
     assert judge(seen["flux"])[1].doubts == ["unread_body"]
+
+
+def test_only_a_preflight_is_taken_for_empty(seen):
+    sent = {(n["method"], n["url"].rsplit("/", 1)[-1]): n for n in json.loads(seen["flux-options"])["network"]}
+    assert sent["OPTIONS", "options"]["truncated_fields"] == ["post_data"]
+    assert sent["PUT", "ailleurs"]["post_data"] == "abc"
+    assert not any(n["truncated_fields"] for key, n in sent.items() if key != ("OPTIONS", "options"))
 
 
 def test_a_file_sent_on_a_websocket_is_said_unread(seen):

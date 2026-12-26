@@ -178,7 +178,7 @@ async def test_a_body_that_cannot_be_read_is_said_cut(opened):
     assert capture.network[-1]["truncated_fields"] == ["post_data"]
 
 
-@pytest.mark.parametrize("method, unread", [("POST", True), ("PATCH", True), ("GET", False), ("HEAD", False), ("OPTIONS", False)])
+@pytest.mark.parametrize("method, unread", [("POST", True), ("PATCH", True), ("GET", False), ("HEAD", False), ("OPTIONS", True)])
 async def test_a_stream_chromium_says_nothing_of_is_said_missing(opened, method, unread):
     session, _, contacts = opened
     session.opens()
@@ -187,6 +187,32 @@ async def test_a_stream_chromium_says_nothing_of_is_said_missing(opened, method,
     capture = NetworkCapture()
     await list_unreported(capture, contacts)
     assert capture.network[-1]["method"] == method and ("truncated_fields" in capture.network[-1]) == unread
+
+
+async def test_a_preflight_sends_nothing(opened):
+    session, _, contacts = opened
+    session.opens()
+    await asyncio.sleep(0.01)
+    session.says("Network.requestWillBeSent", requestId="r", type="Preflight", request={"url": "https://b.test/x", "method": "OPTIONS"})
+    capture = NetworkCapture()
+    await list_unreported(capture, contacts)
+    assert capture.network[-1]["method"] == "OPTIONS" and "truncated_fields" not in capture.network[-1]
+
+
+async def test_an_unread_send_is_not_hidden_by_one_that_was_read(opened):
+    """Ni par un message du worker, ni par une requête de la page, à la même adresse."""
+    session, _, contacts = opened
+    session.opens()
+    await asyncio.sleep(0.01)
+    session.says("Network.webSocketCreated", requestId="w", url="wss://b.test/ws")
+    session.says("Network.webSocketFrameSent", requestId="w", response={"opcode": 1, "payloadData": "anodin"})
+    session.says("Network.webSocketFrameSent", requestId="w", response={"opcode": 2, "payloadData": ""})
+    session.asks("https://b.test/x", "POST")
+    capture = NetworkCapture()
+    capture.note("https://b.test/x", "POST", "fetch", post_data="anodin")
+    await list_unreported(capture, contacts)
+    unread = [(n["method"], n["url"]) for n in capture.network if n.get("truncated_fields")]
+    assert unread == [("SEND", "wss://b.test/ws"), ("POST", "https://b.test/x")]
 
 
 async def test_a_file_sent_on_a_websocket_is_said_missing(opened):

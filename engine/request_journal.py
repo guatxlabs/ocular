@@ -172,6 +172,7 @@ class RequestJournal:
             return
         url, method = str(said["url"]), str(said["method"])[:_MAX_METHOD]
         body = said["body"].encode("latin-1").decode("utf-8", "replace") if "body" in said else None
+        unread = "unread" in said
         if said["socket"]:
             url = "ws" + url.removeprefix("http")
         with self._lock:
@@ -181,7 +182,7 @@ class RequestJournal:
             waiting = self._waiting[self._ports[said["page"]]]
             kind, initiator = waiting.origin(said["dest"], url, said["origin"], said["worker"])
             waiting.add(Sent(time.monotonic(), url[:_max_url_bytes() + 1], method, "websocket" if said["socket"] else kind,
-                             initiator, request_key(method, url, body), body, "unread" in said))
+                             initiator, request_key(method, url, body, unread and said["worker"]), body, unread))
 
     # -- relevé, dans la boucle ------------------------------------------------
 

@@ -785,7 +785,8 @@ class NetworkCapture:
         annoncée. Rend l'entrée ainsi ajoutée ou complétée. `unread` : elle envoyait un contenu
         qu'on n'a pas pu lire."""
         any_method = request_key("", url)
-        if key in self._reported or (method == "OPTIONS" and any_method in self._reported):
+        preflight = method == "OPTIONS" and not post_data and not unread
+        if key in self._reported or (preflight and any_method in self._reported):
             return None
         entry = self._unnamed.pop(any_method, None)
         if entry is None or not any(entry is known for known in self.network):
@@ -854,14 +855,17 @@ def _bare(url: str) -> str:
     return url.partition("://")[2]
 
 
-def request_key(method: str, url: str, body: Optional[str] = None) -> int:
+def request_key(method: str, url: str, body: Optional[str] = None, unread: bool = False) -> int:
     """Empreinte d'une requête, contenu compris : un envoi anodin ne doit pas en cacher un autre à la
     même adresse. Ni le fragment, qui ne part pas, ni le schéma : une même connexion est dite `http`
     par l'un et `ws` par l'autre.
 
     Du contenu compte tout ce qui en est gardé : un journal n'en dit pas plus. Il a pu couper le
-    dernier caractère, d'où trois octets de moins."""
+    dernier caractère, d'où trois octets de moins. `unread` : un contenu illisible n'est celui
+    d'aucune autre requête."""
     address = _bare(url).partition("#")[0]
+    if unread:
+        return hash((method, address, None))
     if not body:
         return hash((method, address))
     most = _max_post_data_bytes()

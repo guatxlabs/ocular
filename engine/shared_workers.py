@@ -148,7 +148,7 @@ class SharedWorkers:
         else:
             # D'un flux (`ReadableStream`), Chromium ne dit même pas qu'il y a un contenu.
             self._add(worker, request["url"], request["method"], "worker", body,
-                      unread=body is None and request["method"] not in ("GET", "HEAD", "OPTIONS"))
+                      unread=body is None and request["method"] not in ("GET", "HEAD") and params.get("type") != "Preflight")
 
     async def _add_with_body(self, reader: str, worker: _Worker, request: dict[str, Any], number: str) -> None:
         body = None
@@ -160,7 +160,7 @@ class SharedWorkers:
     def _add(self, worker: _Worker, url: str, method: str, kind: str, body: Optional[str] = None, unread: bool = False) -> None:
         if url.startswith(("http://", "https://", "ws://", "wss://")):
             worker.page.add(Sent(0, url[:_max_url_bytes() + 1], method, kind, worker.url[:_max_url_bytes() + 1],
-                                 request_key(method, url, body), body, unread))
+                                 request_key(method, url, body, unread), body, unread))
 
     async def catch_up(self) -> None:
         """Attend ce que le navigateur a déjà dit, et les lectures en cours."""
