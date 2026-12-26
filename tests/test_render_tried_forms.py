@@ -48,9 +48,8 @@ def test_a_password_sent_elsewhere_accuses(script, button):
 
 def test_a_search_form_that_carries_a_password_away_accuses():
     """Lu dans le code, un formulaire de recherche ne reçoit aucun mot de passe. Un script peut l'y mettre."""
-    search = "<form id=g role=search action=https://vol.example/p><input name=q><button>Chercher</button></form>"
-    result = _judge("f.onsubmit = e => { e.preventDefault(); g.q.value = f.p.value; g.submit() }; f.insertAdjacentHTML('afterend', `"
-                    + search + "`)")
+    search = "</form><form id=g role=search action=https://vol.example/p><input name=q><button>Chercher</button>"
+    result = _judge("f.onsubmit = e => { e.preventDefault(); g.q.value = f.p.value; g.submit() }", _BUTTON + search)
     found = {f.context: f.cleared for f in result.static_findings if f.rule == "External form action"}
     assert found.pop("mot de passe envoyé à l'essai") is None and all(found.values()) and result.verdict == "suspicious"
 
