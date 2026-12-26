@@ -102,11 +102,9 @@ async def _open(file: str, html: str, capture: NetworkCapture, yara: YaraScan, s
     os.environ[LEFT_TO_US] = "1"
     sent_bodies.ask_for_them(_max_post_data_bytes() + 1, offline=True)      # un octet de plus que gardé : la coupe se voit
     async with async_playwright() as p:
-        # isolation réseau assurée par le conteneur (--network none) ; on désactive la
-        # same-origin policy pour que les réponses réseau (y compris cross-origin) soient
-        # bien remontées via l'event "response" (sinon CORS masque le status même quand le
-        # réseau est réellement joignable, cf. task-6-report.md)
-        browser = await p.chromium.launch(args=["--no-sandbox", "--disable-web-security"])
+        # Isolation réseau assurée par le conteneur (`--network none`). La règle de même origine reste
+        # active : elle seule empêche la page, qui est un fichier, de lire ceux du conteneur.
+        browser = await p.chromium.launch(args=["--no-sandbox"])
         sends = ContactedHosts()
         sends.journal = (await SharedWorkers.start(browser)).page(None)
         page = await (await browser.new_context(viewport={"width": 1280, "height": 720})).new_page()

@@ -173,3 +173,19 @@ def test_a_page_that_reloads_itself_is_still_read():
     result = _judge(f"""<script>if (!sessionStorage.vu) {{ sessionStorage.vu = 1; location.reload() }}
 else document.body.innerHTML = {_HIDDEN}</script>""")
     assert result.verdict == "malicious"
+
+
+def test_a_submitted_file_cannot_read_the_container(monkeypatch):
+    monkeypatch.setenv("OCULAR_CAPTURE_OBSERVE_S", "4")
+    result = _judge("""<p id=o></p><script>
+for (const f of ["/proc/self/environ", "/etc/passwd", "/app/engine/ssrf.py", "/work/"])
+  for (const ask of [f => fetch(f).then(r => r.text()), f => new Promise((ok, no) => { const x = new XMLHttpRequest();
+      x.onload = () => ok(x.responseText); x.onerror = no; x.open("GET", f); x.send(); }),
+    f => new Promise((ok, no) => { const i = document.createElement("iframe"); i.src = f;
+      i.onload = () => { try { ok(i.contentDocument.body.innerText) } catch (e) { no(e) } }; document.body.append(i); }),
+    f => new Promise((ok, no) => { const w = open(f); setTimeout(() => { try { ok(w.document.body.innerText) } catch (e) { no(e) } }, 1000); })])
+    ask("file://" + f).then(t => { if (t) o.append(" LU:" + f) }, () => o.append(" refus"));
+setTimeout(() => console.log("constat:" + o.textContent), 2500);
+</script>""")
+    (said,) = [line.text for line in result.console if line.text.startswith("constat:")]
+    assert "refus" in said and "LU:" not in said
