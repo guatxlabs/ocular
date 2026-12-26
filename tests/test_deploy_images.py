@@ -445,7 +445,7 @@ def test_compose_api_binds_loopback_by_default():
     doit survivre intacte à ce déplacement — c'est ce que verrouille ce test.
     """
     block = _compose_service_block("gateway")
-    assert "${OCULAR_BIND:-127.0.0.1}:8000:8000" in block, (
+    assert "${OCULAR_BIND:-127.0.0.1}:${OCULAR_PORT:-8000}:8000" in block, (
         "le bind par défaut doit rester la loopback ; exposer doit rester un acte "
         "explicite de l'opérateur (OCULAR_BIND=0.0.0.0)"
     )

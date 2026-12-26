@@ -138,7 +138,7 @@ services:
     # docs/DEPLOY-SECURITY.md, qui suppose un reverse-proxy authentifiant en
     # amont. Exposer reste possible, mais reste un acte EXPLICITE de l'opérateur
     # (OCULAR_BIND=0.0.0.0).
-    ports: ["${OCULAR_BIND:-127.0.0.1}:8000:8000"]
+    ports: ["${OCULAR_BIND:-127.0.0.1}:${OCULAR_PORT:-8000}:8000"]
     volumes:
       - ./gateway.conf:/etc/nginx/nginx.conf:ro
     read_only: true

@@ -507,7 +507,7 @@ En cas de mauvaise valeur, **l'échec est bruyant et sans risque de sécurité**
 
 `ports: ["8000:8000"]` écoutait implicitement sur `0.0.0.0` : **toute l'API** (`/sessions`, proxy noVNC) était joignable depuis n'importe quel poste du LAN, protégée par un **unique Bearer statique**, sans rotation ni rate-limit — en contradiction directe avec le modèle du §1, qui suppose un reverse-proxy authentifiant en amont.
 
-Le bind par défaut est désormais la **loopback** : `${OCULAR_BIND:-127.0.0.1}:8000:8000`. Exposer reste possible mais devient un **acte explicite** :
+Le bind par défaut est désormais la **loopback** : `${OCULAR_BIND:-127.0.0.1}:${OCULAR_PORT:-8000}:8000`. Exposer reste possible mais devient un **acte explicite** :
 
 ```bash
 OCULAR_BIND=0.0.0.0   # dans deploy/.env — UNIQUEMENT derrière un reverse-proxy authentifiant
