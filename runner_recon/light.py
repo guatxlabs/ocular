@@ -20,10 +20,11 @@ import sys
 from collections.abc import AsyncIterator
 from typing import Any
 
+from engine import sent_bodies
 from engine.egress_policy import RoutedBrowser, maybe_start_egress_guard
 from engine.result import FirstLook, OcularResult
 from engine.shared_workers import LEFT_TO_US, SharedWorkers
-from engine.wrapper import emit_job
+from engine.wrapper import _max_post_data_bytes, emit_job
 from runner_recon.capture import capture_batch, leave
 
 _ARGS = [
@@ -51,6 +52,7 @@ async def _chromium_session() -> AsyncIterator[RoutedBrowser]:
     try:
         from playwright.async_api import async_playwright
         os.environ[LEFT_TO_US] = "1"
+        sent_bodies.ask_for_them(_max_post_data_bytes() + 1)      # un octet de plus que gardé : la coupe se voit
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
                 args=[*_ARGS, f"--user-agent={_user_agent(playwright)}"], **proxy_kwargs)

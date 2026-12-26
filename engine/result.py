@@ -16,7 +16,7 @@ Verdict = Literal["benign", "suspicious", "malicious", "unknown"]
 Incomplete = Literal["browser_failed", "no_egress", "page_unreadable", "unconfirmed"]
 # Pourquoi une page vue par le navigateur léger mérite une capture complète.
 Doubt = Literal["no_result", "no_text", "suspicious", "unreadable", "http_error", "password_field",
-                "download", "other_site", "high_score"]
+                "download", "other_site", "high_score", "unread_body"]
 Profile = Literal["capture", "analysis"]
 
 

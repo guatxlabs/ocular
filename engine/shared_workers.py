@@ -4,7 +4,7 @@
 
 Playwright annonce celles des autres workers, mais se détache de celui-ci. On s'y attache donc
 soi-même. Chromium le tient à l'arrêt jusqu'à ce qu'on le mette en route, et Playwright le laisse
-faire (`runner_analysis/leave_shared_workers.py`) : même une requête de la première ligne est vue.
+faire (`runner_analysis/patch_playwright.py`) : même une requête de la première ligne est vue.
 
 Même usage que `engine.request_journal` : `engine.request_journal.list_unreported` relève les deux."""
 from __future__ import annotations
@@ -130,7 +130,9 @@ class SharedWorkers:
             elif said["method"] == "Network.webSocketFrameSent" and params["requestId"] in worker.sockets:
                 sent = params["response"]
                 text = sent["payloadData"] if sent["opcode"] == _TEXT else _text(sent["payloadData"])
-                self._add(worker, worker.sockets[params["requestId"]], "SEND", "websocket", text)
+                # Vide : c'est ainsi que Chromium dit un `Blob`.
+                self._add(worker, worker.sockets[params["requestId"]], "SEND", "websocket", text,
+                          unread=not text and sent["opcode"] != _TEXT)
         except Exception as exc:  # noqa: BLE001 - un écouteur ne doit jamais lever
             self.missed += 1
             log.warning("shared worker message lost err=%s", type(exc).__name__)
@@ -139,16 +141,20 @@ class SharedWorkers:
         request = params["request"]
         body = request.get("postData")
         if entries := request.get("postDataEntries"):
-            body = b"".join(base64.b64decode(entry.get("bytes", "")) for entry in entries).decode("utf-8", "replace") or None
+            # Un fichier au milieu d'un formulaire est une partie sans contenu.
+            body = None if any("bytes" not in entry for entry in entries) else _text(*(entry["bytes"] for entry in entries)) or None
         if body is None and request.get("hasPostData"):
             self._run(self._add_with_body(reader, worker, request, params["requestId"]))
         else:
-            self._add(worker, request["url"], request["method"], "worker", body)
+            # D'un flux (`ReadableStream`), Chromium ne dit même pas qu'il y a un contenu.
+            self._add(worker, request["url"], request["method"], "worker", body,
+                      unread=body is None and request["method"] not in ("GET", "HEAD", "OPTIONS"))
 
     async def _add_with_body(self, reader: str, worker: _Worker, request: dict[str, Any], number: str) -> None:
         body = None
         with contextlib.suppress(Exception):               # worker fini, ou contenu que Chromium ne rend pas
-            body = str((await self._ask(reader, "Network.getRequestPostData", requestId=number))["postData"])
+            sent = await self._ask(reader, "Network.getRequestPostData", requestId=number)
+            body = _text(sent["postData"]) if sent.get("base64Encoded") else str(sent["postData"])
         self._add(worker, request["url"], request["method"], "worker", body, unread=body is None)
 
     def _add(self, worker: _Worker, url: str, method: str, kind: str, body: Optional[str] = None, unread: bool = False) -> None:
@@ -189,5 +195,5 @@ class PageSharedWorkers:
         return not self._workers.missed and not self._overflowed
 
 
-def _text(encoded: str) -> str:
-    return base64.b64decode(encoded).decode("utf-8", "replace")
+def _text(*encoded: str) -> str:
+    return b"".join(map(base64.b64decode, encoded)).decode("utf-8", "replace")

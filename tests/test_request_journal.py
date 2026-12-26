@@ -67,6 +67,18 @@ async def test_the_kind_comes_from_what_the_browser_says_it_wants(journal, dest,
     assert listed == [("https://a.test/x", "GET", kind)]
 
 
+async def test_what_a_worker_says_on_a_websocket_is_listed(journal):
+    """Deux messages différents sur la même connexion en font deux."""
+    ws, asker = "https://b.test/ws", "https://a.test/w.js"
+    text = _sent(asker, dest="worker") + _sent(ws, worker=True, origin=asker, socket=True) + "".join(
+        _sent(ws, method="SEND", dest="", worker=True, origin=asker, socket=True, body=body) for body in (b"mdp=abc", b"\xff\x00", b"mdp=abc"))
+    capture = NetworkCapture()
+    _, read, _ = await _listed(journal, text, capture=capture)
+    assert read and [(n["url"], n["method"], n["resource_type"], n["initiator"], n["post_data"]) for n in capture.network[1:]] == [
+        ("wss://b.test/ws", "GET", "websocket", asker, None), ("wss://b.test/ws", "SEND", "websocket", asker, "mdp=abc"),
+        ("wss://b.test/ws", "SEND", "websocket", asker, "\ufffd\x00")]
+
+
 async def test_a_request_is_said_to_come_from_a_worker_only_when_its_origin_shows_it(journal):
     """Un signal de fin de page n'est pas annoncé non plus, et ne vient d'aucun worker."""
     text = (_sent("https://a.test/w.js#1", dest="worker") + _sent("https://b.test/x", worker=True, origin="https://a.test/w.js")

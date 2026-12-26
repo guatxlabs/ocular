@@ -81,6 +81,8 @@ _TRIAGE = Triage(score=50, band="medium", second_opinion="suspicious", agrees_wi
     ("other_site", _seen(target="http://192.0.2.1/", dom=DomInfo(final_url="http://192.0.2.2/"))),
     ("high_score", _seen(triage=_TRIAGE)),
     ("no_text", _seen(first_look=FirstLook(verdict="benign", doubts=["no_text"]))),
+    ("unread_body", _seen(network=[_document(URL), NetworkEntry(url="https://a.example/x", method="POST",
+                                                                truncated_fields=["post_data"])])),
     ("no_result", None),
 ], ids=lambda v: v if isinstance(v, str) and len(v) < 20 else "")
 def test_any_doubt_calls_for_a_full_capture(doubt, seen):
@@ -92,6 +94,8 @@ def test_any_doubt_calls_for_a_full_capture(doubt, seen):
     _seen(dom=DomInfo(final_url="https://www.shop.example/accueil"), network=[_document("https://www.shop.example/accueil")]),
     _seen(network=[_document(URL), _document("https://ads.example/cadre", 404)]),    # cadre d'un tiers
     _seen(network=[_document("https://shop.example/", 301), _document(URL)]),
+    _seen(network=[_document(URL), NetworkEntry(url="https://a.example/x", method="POST", post_data="début",
+                                                truncated_fields=["post_data"])]),       # lu, seulement trop long
 ])
 def test_ordinary_pages_raise_no_doubt(seen):
     assert judge(seen)[1].doubts == []

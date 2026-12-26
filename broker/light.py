@@ -36,6 +36,8 @@ def _doubts(result: OcularResult) -> list[Doubt]:
         "download": bool(result.downloads),
         # Un visiteur indésirable est souvent renvoyé vers un site connu.
         "other_site": _site(result.dom.final_url) != _site(result.target),
+        # Un worker arrêté aussitôt emporte le fichier qu'il envoyait ; Camoufox, lui, le lit.
+        "unread_body": any(entry.post_data is None and entry.truncated("post_data") for entry in result.network),
         "high_score": result.triage is not None and result.triage.band != "low",
     }
     already = result.first_look.doubts if result.first_look else []

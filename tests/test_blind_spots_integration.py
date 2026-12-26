@@ -29,6 +29,9 @@ _SITE = r'''
 import base64, hashlib, http.server
 # Coupé en deux : entier, il serait lu dans le script lui-même et ne prouverait rien.
 FORM = "'<fo' + `rm action='http://%s.test/p' method='post'><input type='password'></form>`"
+# Deux messages, puis plus personne à interroger.
+SAYS = ("const s = new WebSocket('ws://localhost:9000/ws');"
+        "s.onopen = () => { s.send('mdp-du-%s'); s.send(new Blob(['fichier-du-%s'])); close(); }")
 # Les deux premiers workers sont gardés par la page : sans référence, Firefox les supprime dès qu'ils ont
 # fini, parfois avant la relecture suivante.
 PAGES = {
@@ -41,6 +44,7 @@ for (const name of ["ferme", "arrete", "blob"]) {
                              : "/" + name + ".js";
   const w = new Worker(url); w.onmessage = () => w.terminate();
 }
+new Worker("/parle-ferme.js"); new SharedWorker("/parle-partage.js");
 new SharedWorker("/partage.js");
 navigator.serviceWorker.register("/service.js");
 const s = new WebSocket("ws://localhost:9000/ws"); s.onopen = () => s.send("mot-de-passe=abc");
@@ -54,6 +58,8 @@ document.getElementById("c").attachShadow({mode: "closed"}).innerHTML = """ + FO
     "/lib-ferme.js": "var lue = 1",
     "/arrete.js": "fetch('/puis-arrete').then(() => postMessage(1))",
     "/partage.js": "fetch('http://partage.test:9000/x', {mode: 'no-cors', method: 'POST', body: 'du-partage'})",
+    "/parle-ferme.js": SAYS % ("ferme", "ferme"),
+    "/parle-partage.js": SAYS % ("partage", "partage"),
     "/service.js": "oninstall = e => e.waitUntil(fetch('http://service.test:9000/x', {mode: 'no-cors', method: 'POST', body: 'du-service'}))",
     "/ephemere": """<!doctype html><title>Ephemere</title><p>Une page ordinaire</p><div id="h"></div><script>
 const h = document.getElementById("h");
@@ -237,7 +243,12 @@ def test_worker_code_is_read(results, tier):
 @pytest.mark.parametrize("tier", ["batch", "session"])
 def test_websocket_messages_are_kept(results, tier):
     sent = [n for n in results[tier]["network"] if n["method"] == "SEND"]
-    assert [n["post_data"] for n in sent] == ["mot-de-passe=abc"]
+    assert sorted((n["post_data"], (n["initiator"] or "").rsplit("/", 1)[-1]) for n in sent) == [
+        ("fichier-du-ferme", ""), ("fichier-du-partage", "parle-partage.js"),
+        ("mdp-du-ferme", ""), ("mdp-du-partage", "parle-partage.js"), ("mot-de-passe=abc", "")]
+    assert {(n["url"], n["resource_type"]) for n in sent} == {("ws://localhost:9000/ws", "websocket")}
+    assert not [n for n in results[tier]["network"] if n["url"].startswith("http") and n["url"].endswith("/ws")
+                and n["resource_type"] != "websocket"]
 
 
 @pytest.mark.parametrize("tier", ["batch", "session"])

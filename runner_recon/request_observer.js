@@ -19,6 +19,22 @@ try {
     const header = (channel, name) => {
       try { return channel.getRequestHeader(name); } catch (e) { return ""; }
     };
+    // Un worker sans page (SharedWorker, Service Worker) échappe à Playwright, messages compris. Les siens
+    // portent l'identifiant de leur connexion ; `null` : elle est au navigateur lui-même.
+    const sockets = new Map();
+    const onFrame = (channelId, frame) => {
+      if (frame.opCode > 2) return;                              // ni texte ni données
+      const socket = sockets.get(channelId);
+      if (socket) say({ ...socket, method: "SEND", dest: "", body: frame.payload.slice(0, most) });
+      else if (socket === undefined) throw new Error("unknown socket");
+    };
+    Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService).addListener(0, {
+      QueryInterface: ChromeUtils.generateQI(["nsIWebSocketEventListener"]),
+      webSocketCreated() {}, webSocketOpened() {}, webSocketMessageAvailable() {}, webSocketClosed() {}, frameReceived() {},
+      frameSent(serial, channelId, frame) {
+        try { onFrame(channelId, frame); } catch (e) { say({ error: String(e?.name || "error") }); }
+      },
+    });
     const addBody = (channel, request) => {
       try {
         const sent = channel.QueryInterface(Ci.nsIUploadChannel).uploadStream;
@@ -43,6 +59,11 @@ try {
         try {
           const channel = subject.QueryInterface(Ci.nsIHttpChannel);
           const load = channel.loadInfo;
+          const isSocket = load.externalContentPolicyType === Ci.nsIContentPolicy.TYPE_WEBSOCKET;
+          if (isSocket) {
+            sockets.set(channel.channelId, null);
+            if (sockets.size > 1000) sockets.delete(sockets.keys().next().value);
+          }
           if (!load.originAttributes.userContextId) return;        // le navigateur, pour lui-même
           // Un rapport d'incident du navigateur n'a pas de page non plus, et ne vient d'aucun worker.
           const reported = header(channel, "Content-Type").startsWith("application/reports+json");
@@ -54,8 +75,9 @@ try {
             dest: header(channel, "Sec-Fetch-Dest"),
             worker: !reported && !load.browsingContextID && !load.frameBrowsingContextID,
             origin: load.loadingPrincipal?.spec || "",
-            socket: header(channel, "Upgrade").toLowerCase() === "websocket",
+            socket: isSocket,
           };
+          if (isSocket) sockets.set(channel.channelId, { ...request });
           addBody(channel, request);
           say(request);
         } catch (e) {

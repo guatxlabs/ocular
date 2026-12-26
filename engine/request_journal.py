@@ -237,10 +237,13 @@ class PageJournal:
 
 async def list_unreported(capture: NetworkCapture, contacts: ContactedHosts, wait: bool = True) -> bool:
     """Ajoute au relevé les requêtes parties sans que le navigateur les annonce. Faux si le
-    journal est illisible : la page a pu demander ce qu'on ignore.
+    journal est illisible : la page a pu demander ce qu'on ignore. Attend aussi les contenus que le
+    navigateur rend à part (`engine.sent_bodies`).
 
     `wait` : attendre qu'une requête toute fraîche ait eu le temps d'être annoncée. Sinon, elle
     reste pour l'appel suivant."""
+    if wait:
+        await capture.bodies_read()
     if contacts.journal is None:
         return True
     sent, lost = await contacts.journal.take(0 if wait else _SETTLED_S)

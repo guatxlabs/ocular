@@ -71,6 +71,10 @@ fetch('/guet'); close()""",
     "/partage": b"<!doctype html><title>Partage</title><p>Une page ordinaire, avec assez de mots.</p><script>new SharedWorker('/partage.js')</script>",
     "/partage.js": b"""fetch('/vol?mot=secret', {method: 'POST', body: 'rien'});
 fetch('/vol?mot=secret', {method: 'POST', body: new Blob(['mdp=abc'])}); close()""",
+    # Un fichier envoyé par un worker qui se ferme dans la même ligne.
+    "/fichier": b"""<!doctype html><title>Fichier</title><p>Une page ordinaire, avec assez de mots.</p>
+<script>new Worker("/fichier.js")</script>""",
+    "/fichier.js": b"fetch('/du-worker-ferme', {method: 'POST', body: new Blob(['mdp=abc'])}); close()",
     # Un arbre trop imbriqué pour être lu d'un coup ; le porteur du shadow root s'en va avec le formulaire.
     "/profonde": PASSING % b"document.getElementById('h').attachShadow({mode: 'closed'})" + b"""<script>
 let fond = document.body; for (let i = 0; i < 300; i++) fond = fond.appendChild(document.createElement("b"));
@@ -144,7 +148,7 @@ def seen(tmp_path_factory):
                    cwd=_ROOT, check=True, capture_output=True, timeout=900)
     suffix = uuid.uuid4().hex[:8]
     net, site = f"ocular-light-net-{suffix}", f"ocular-light-site-{suffix}"
-    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "partage", "partage-vol", "perdue",
+    names = ["depart", "tardive", "minuteur", "calme", "blanche", "defi", "empreinte", "partage", "partage-vol", "fichier", "perdue",
              "efface", "etape", "ombre", "adresse", "attente", "retenue", "impasse",
              "passe-page", "passe-ombre", "passe-cadre", "passe-depart", "passe-ailleurs", "profonde",
              "bref-vide", "bref-cadre", "bref-cadre-ombre", "bref-hote", "bref-pollue", "bref-ailleurs",
@@ -277,3 +281,11 @@ def test_a_shared_worker_hides_neither_its_requests_nor_what_it_sends(seen):
 def test_a_shared_worker_is_never_handed_the_real_close(seen):
     assert "/guet" in seen[1] and "/rendue" not in seen[1]
     assert any(n["url"].endswith("/guet") for n in json.loads(seen[0]["partage-vol"])["network"])
+
+
+def test_a_file_gone_with_its_worker_calls_for_a_full_capture(seen):
+    """Lu à temps ou non : s'il manque, Camoufox revoit la page."""
+    page = json.loads(seen[0]["fichier"])
+    (sent,) = [n for n in page["network"] if n["url"].endswith("/du-worker-ferme")]
+    assert sent["post_data"] in (None, "mdp=abc")
+    assert judge(seen[0]["fichier"])[1].doubts == (["unread_body"] if sent["post_data"] is None else [])

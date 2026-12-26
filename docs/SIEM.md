@@ -177,6 +177,7 @@ recommencer (`doubts`) :
 | `password_field`, `download` | la page demande un mot de passe, ou remet un fichier |
 | `other_site` | la page finale est sur un autre domaine |
 | `http_error` | le site n'a pas répondu 200 : c'est aussi ainsi qu'il écarte un robot |
+| `unread_body` | un envoi dont le contenu n'a pas pu être lu |
 | `no_text` | page blanche, ou faite d'images |
 | `unreadable`, `no_result` | page illisible, challenge, ou capture perdue |
 

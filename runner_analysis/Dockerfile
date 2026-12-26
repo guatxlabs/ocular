@@ -17,9 +17,9 @@ RUN apt-get update \
     && echo "$CHROMIUM_SHA256  $(echo /opt/browsers/chromium_headless_shell-*/*/chrome-headless-shell)" | sha256sum -c - \
     && rm -rf /var/lib/apt/lists/*
 
-COPY runner_analysis/leave_shared_workers.py /tmp/
-RUN python /tmp/leave_shared_workers.py "$(python -c 'import os, playwright; print(os.path.dirname(playwright.__file__))')/driver/package/lib/coreBundle.js" \
-    && rm /tmp/leave_shared_workers.py
+COPY runner_analysis/patch_playwright.py /tmp/
+RUN python /tmp/patch_playwright.py "$(python -c 'import os, playwright; print(os.path.dirname(playwright.__file__))')/driver/package/lib/coreBundle.js" \
+    && rm /tmp/patch_playwright.py
 
 COPY engine/ ./engine/
 COPY runner_analysis/ ./runner_analysis/

@@ -383,6 +383,7 @@ const DOUBT_LABELS = new Map([
   ['download', 'téléchargement'],
   ['other_site', 'renvoi vers un autre site'],
   ['high_score', 'score de triage élevé'],
+  ['unread_body', 'envoi dont le contenu n\'a pas pu être lu'],
 ]);
 
 // Ce que le navigateur léger avait vu avant la capture complète, ou null s'il n'y a rien à dire.

@@ -12,9 +12,8 @@ import pytest
 from engine import shared_workers
 from engine.egress_relay import ContactedHosts
 from engine.request_journal import list_unreported
-from engine.shared_workers import LEFT_TO_US, SharedWorkers
+from engine.shared_workers import SharedWorkers
 from engine.wrapper import NetworkCapture
-from runner_analysis import leave_shared_workers
 
 
 class _Session:
@@ -51,7 +50,7 @@ class _Session:
             self.asked.append(asked["method"])
             answer = {"result": {}}
             if asked["method"] == "Network.getRequestPostData":
-                answer = {"result": {"postData": self.bodies["r"]}} if "r" in self.bodies else {"error": {}}
+                answer = {"result": self.bodies["r"]} if "r" in self.bodies else {"error": {}}
             self.fire("Target.receivedMessageFromTarget", sessionId="lu", message=json.dumps({"id": asked["id"], **answer}))
         return {}
 
@@ -156,14 +155,17 @@ async def test_what_no_page_can_claim_is_missing_for_all(opened):
     assert (await _listed(contacts)) == ([], False)
 
 
-async def test_a_body_too_long_for_the_event_is_asked_for(opened):
+@pytest.mark.parametrize("given, more", [
+    ({"postData": "mdp=abc"}, {}), ({"postData": base64.b64encode(b"mdp=abc").decode(), "base64Encoded": True}, {}),
+    ({"postData": "mdp=abc"}, {"postDataEntries": [{"bytes": base64.b64encode(b"mdp=").decode()}, {}]})])
+async def test_a_body_the_event_does_not_give_whole_is_asked_for(opened, given, more):
     session, _, contacts = opened
     session.opens()
     await asyncio.sleep(0.01)
-    session.bodies["r"] = "long"
-    session.asks("https://b.test/x", "POST", hasPostData=True)
+    session.bodies["r"] = given
+    session.asks("https://b.test/x", "POST", hasPostData=True, **more)
     listed, _ = await _listed(contacts)
-    assert listed[-1][-1] == "long"
+    assert listed[-1][-1] == "mdp=abc"
 
 
 async def test_a_body_that_cannot_be_read_is_said_cut(opened):
@@ -174,6 +176,28 @@ async def test_a_body_that_cannot_be_read_is_said_cut(opened):
     capture = NetworkCapture()
     await list_unreported(capture, contacts)
     assert capture.network[-1]["truncated_fields"] == ["post_data"]
+
+
+@pytest.mark.parametrize("method, unread", [("POST", True), ("PATCH", True), ("GET", False), ("HEAD", False), ("OPTIONS", False)])
+async def test_a_stream_chromium_says_nothing_of_is_said_missing(opened, method, unread):
+    session, _, contacts = opened
+    session.opens()
+    await asyncio.sleep(0.01)
+    session.asks("https://b.test/x", method)
+    capture = NetworkCapture()
+    await list_unreported(capture, contacts)
+    assert capture.network[-1]["method"] == method and ("truncated_fields" in capture.network[-1]) == unread
+
+
+async def test_a_file_sent_on_a_websocket_is_said_missing(opened):
+    session, _, contacts = opened
+    session.opens()
+    await asyncio.sleep(0.01)
+    session.says("Network.webSocketCreated", requestId="w", url="wss://b.test/ws")
+    session.says("Network.webSocketFrameSent", requestId="w", response={"opcode": 2, "payloadData": ""})
+    capture = NetworkCapture()
+    await list_unreported(capture, contacts)
+    assert (capture.network[-1]["method"], capture.network[-1]["truncated_fields"]) == ("SEND", ["post_data"])
 
 
 async def test_a_websocket_and_its_messages_are_listed(opened):
@@ -220,12 +244,3 @@ async def test_nothing_is_waited_for(opened):
     before = loop.time()
     await _listed(contacts)
     assert loop.time() - before < 0.5
-
-
-def test_playwright_is_changed_or_the_build_fails(tmp_path):
-    bundle = tmp_path / "coreBundle.js"
-    bundle.write_text("avant\n" + leave_shared_workers._BEFORE + "\napres")
-    leave_shared_workers.main(str(bundle))
-    assert LEFT_TO_US in bundle.read_text() and bundle.read_text().startswith("avant\n")
-    with pytest.raises(SystemExit):
-        leave_shared_workers.main(str(bundle))

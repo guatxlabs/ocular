@@ -380,7 +380,8 @@
               "password_field",
               "download",
               "other_site",
-              "high_score"
+              "high_score",
+              "unread_body"
             ],
             "type": "string"
           },

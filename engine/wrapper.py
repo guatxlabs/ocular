@@ -12,6 +12,7 @@ qu'une seule implémentation à maintenir (cf. task-2-brief.md, exigence DRY).""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -21,6 +22,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel
 
+from engine import sent_bodies
 from engine.browser_js import OWN_MARK
 from engine.result import (
     DEFAULT_CLIP_COUNTER,
@@ -566,6 +568,7 @@ class NetworkCapture:
         # retirer d'un bloc celle qui n'a livré qu'un téléchargement.
         self._nav_ranks: list[int] = []
         self._nav_rank = 0
+        self._reading: set[asyncio.Future[None]] = set()       # contenus demandés à part
         # Navigations qui ont réellement AFFICHÉ un document (`framenavigated`).
         self._committed: set[int] = set()
 
@@ -671,11 +674,13 @@ class NetworkCapture:
             # d'émettre beaucoup d'entrées, il lui suffit d'en émettre une seule,
             # énorme. La cardinalité et le volume cumulé sont appliqués par
             # `_admit`.
+            body = _body_sent(req)
+            left_out = sent_bodies.is_left_out(body)
             entry = {
                 "url": req.url,
                 "method": req.method,
                 "resource_type": getattr(req, "resource_type", None),
-                "post_data": _body_sent(req),
+                "post_data": None if left_out else body,
             }
             self._remember(req.url, str(req.method), entry["post_data"])
             self.clip(entry, NetworkEntry)
@@ -690,6 +695,10 @@ class NetworkCapture:
                 return
             self._req_index[req] = entry
             self._req_order.append(req)
+            if left_out:
+                reading = asyncio.ensure_future(self._read_body(req, entry))
+                self._reading.add(reading)
+                reading.add_done_callback(self._reading.discard)
 
         def _on_response(resp: Any) -> None:
             entry = self._req_index.get(resp.request)
@@ -747,6 +756,25 @@ class NetworkCapture:
         if entry is not None and not method:
             self._unnamed[request_key("", url)] = entry
 
+    async def _read_body(self, req: Any, entry: dict[str, Any]) -> None:
+        body = await sent_bodies.read(req)
+        if body is None:
+            self._say_unread(entry)
+            return
+        entry["post_data"] = body or None
+        self._remember(req.url, str(req.method), body)
+        self.clip(entry, NetworkEntry)
+        self.retained_bytes("network")
+
+    async def bodies_read(self) -> None:
+        """Attend les contenus demandés à part ; chacun a son délai."""
+        if self._reading:
+            await asyncio.wait(set(self._reading))
+
+    def _say_unread(self, entry: dict[str, Any]) -> None:
+        _mark_truncated(entry, "post_data")
+        self._count({"post_data_truncated": 1})
+
     def reported(self, key: int) -> bool:
         return key in self._reported
 
@@ -769,15 +797,16 @@ class NetworkCapture:
             self.retained_bytes("network")
         self._reported.add(key)                 # `url` a pu être coupée
         if entry is not None and unread:
-            _mark_truncated(entry, "post_data")
-            self._count({"post_data_truncated": 1})
+            self._say_unread(entry)
         return entry
 
     def _on_frame_sent(self, url: str, payload: Any) -> None:
         """Message envoyé sur un WebSocket : c'est un envoi de données comme un autre,
         qu'aucune requête ne montre."""
         text = payload if isinstance(payload, str) else bytes(payload).decode("utf-8", "replace")
-        self.note(url, "SEND", "websocket", post_data=text)
+        left_out = sent_bodies.is_left_out(text)
+        if self.note(url, "SEND", "websocket", post_data=None if left_out else text) and left_out:
+            self._say_unread(self.network[-1])
 
     def _record_navigation(self, url: str) -> None:
         if self.navigations and self.navigations[-1] == url:
