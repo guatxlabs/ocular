@@ -63,7 +63,7 @@ OWN_MARK = "ocular-" + secrets.token_hex(16)
 # isolé : tout se lit donc par les prototypes.
 WATCH_PAGE_JS = """(emit, around, max, mark) => {
   const known = new WeakMap(), roots = new WeakSet(), closed = new WeakMap();
-  const attributes = ['type', 'name', 'action', 'method'], told = new Set();
+  const attributes = ['type', 'name', 'action', 'method', 'href'], told = new Set();
   const written = /shadowrootmode\\s*(=(?!\\s*["']?open\\b)|$)/i;
   const wordless = new Set(['script', 'style', 'noscript', 'template']);
   const getter = (type, name) => {
@@ -81,11 +81,12 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
   let left = max, sent = 0, room = 8 * around;
   const send = (el, inShadow, before) => {
     // Beaucoup de formulaires : de moins en moins de contexte, plutôt que des formulaires perdus.
-    const limit = sent < 8 * around ? around : around / 16;
+    const limit = nameOf(el) === 'base' ? 0 : sent < 8 * around ? around : around / 16;
     let at = el, html = outer(el), parent;
     while ((parent = parentOf(at)) && kindOf(parent) !== 9) {
       const wider = kindOf(parent) === 11 ? inner(parent) : outer(parent);
-      if (wider.length > limit) break;
+      // Une balise vide (`<base>`, `<br>`) s'écrit sans ce qu'un script y a rangé.
+      if (wider.length > limit || !wider.includes(html)) break;
       at = parent; html = wider;
     }
     if (html === before) return [at, html];
@@ -97,10 +98,13 @@ WATCH_PAGE_JS = """(emit, around, max, mark) => {
   const visit = (el, kept) => {
     const name = nameOf(el);
     if (name === 'iframe' && written.test(read(el, 'srcdoc') || '')) emit('closed', '', false);
-    if (name !== 'form' && (name !== 'input' || (read(el, 'type') || '').toLowerCase() === 'hidden')) return;
+    if (name !== 'base' && name !== 'form' && (name !== 'input' || (read(el, 'type') || '').toLowerCase() === 'hidden')) return;
     const now = JSON.stringify(attributes.map((a) => read(el, a)));
     if (known.get(el) === now) return;
     known.set(el, now);
+    // Il dit où partent les formulaires de la page, même retiré ensuite. Jamais dans `kept` : un script
+    // peut y ranger un formulaire, que son HTML ne montre pas.
+    if (name === 'base') { send(el, false); return; }
     if (kept.some((k) => contains(k, el))) return;
     const inShadow = kindOf(rootOf(el)) === 11;
     const [at, html] = send(el, inShadow);

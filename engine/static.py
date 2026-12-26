@@ -458,6 +458,7 @@ def analysis_window(html: str) -> tuple[str, int]:
 # Une balise lue comme le veut la norme HTML (« attribute name state » et suivants). Ses espaces sont
 # ces cinq-là : `\s` en compte d'autres, qu'un navigateur garde dans le NOM.
 _MAX_BLANKS = 65536
+_MAX_VALUE = 262144
 _HTML_WS = rf"[ \t\n\f\r]{{0,{_MAX_BLANKS}}}"
 _VALUE_BEGINS_RE = _compile_bounded(rf"[ \t\n\f\r]{{{_MAX_BLANKS}}}|{_HTML_WS}=")
 _BASE_RE = _compile_bounded(r"<base[ \t\n\f\r/]")
@@ -465,7 +466,7 @@ _BLANK_RE = _compile_bounded(r"[ \t\n\f\r/]")
 _GAP_RE = _compile_bounded(r"[ \t\n\f\r/]{1,65536}")
 _NAME_RE = _compile_bounded(r"[^ \t\n\f\r/>][^ \t\n\f\r/>=]{0,65536}")
 _VALUE_RE = _compile_bounded(
-    rf"{_HTML_WS}={_HTML_WS}(?:\"([^\"]{{0,262144}})\"|'([^']{{0,262144}})'|((?![ \t\n\f\r\"'])[^ \t\n\f\r>]{{0,65536}}))")
+    rf"{_HTML_WS}={_HTML_WS}(?:\"([^\"]{{0,{_MAX_VALUE}}})\"|'([^']{{0,{_MAX_VALUE}}})'|((?![ \t\n\f\r\"'])[^ \t\n\f\r>]{{0,65536}}))")
 _END_RE = _compile_bounded(r"[ \t\n\f\r/>]")
 _FULL_ADDRESS_RE = _compile_bounded(rf"action{_WS}={_WS}[\"']https?://")
 _ADDRESS_IN = {"<form": "action", "<base": "href"}      # `formaction` pour un bouton
@@ -492,8 +493,6 @@ class _Forms:
         wanted, opened = _ADDRESS_IN.get(html[at:at + 5].lower(), "formaction"), _BLANK_RE.search(html, at)
         read = at = opened.start() if opened else len(html)
         while at < len(html):
-            self._left -= at - read + _STEP_COST
-            read = at
             if self._left < 0:
                 return _UNREADABLE
             if gap := _GAP_RE.match(html, at):
@@ -506,7 +505,10 @@ class _Forms:
             if value := _VALUE_RE.match(html, at):
                 at = value.end()
             elif _VALUE_BEGINS_RE.match(html, at):
+                self._left -= _MAX_VALUE
                 return _UNREADABLE                      # une valeur trop longue, ou jamais fermée
+            # Décompté avant toute sortie : une valeur sans guillemets court jusqu'au premier blanc.
+            self._left, read = self._left - (at - read + _STEP_COST), at
             if (not value or value[3] is not None) and at < len(html) and not _END_RE.match(html, at):
                 return _UNREADABLE                      # coupé : sa suite n'est pas un attribut
             if name[0].lower() == wanted:               # répété, le premier compte

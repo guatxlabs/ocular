@@ -376,7 +376,7 @@ class _ChromiumLooks(_Looks):
         limit = _MAX_AROUND_CHARS if self._sent < 8 * _MAX_AROUND_CHARS else _MAX_AROUND_CHARS // 16
         for parent in self._above(node_id):
             wider = await self._outer(parent)
-            if len(wider) > limit:
+            if len(wider) > limit or html not in wider:      # une balise vide s'écrit sans son contenu
                 break
             kept, html = parent, wider
         self._sent += len(html)

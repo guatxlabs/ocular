@@ -584,7 +584,7 @@ async def test_closed_shadows_of_a_restless_popup_keep_its_name():
 
 
 @pytest.mark.parametrize("unit", ["<form a a a a", "<form a='", "<form a=", "<form" + " " * 12_000, "<form a='" + "x" * 12_000,
-                                  "<base x='", "<input a=b c=d>", "<button a='", '<form action="/p">'])
+                                  "<base x='", "<input a=b c=d>", "<form/a=", "<form/action=", "<base/a=", "<input/formaction=", "<button a='", '<form action="/p">'])
 def test_reading_the_tags_of_a_hostile_page_stays_linear(unit):
     """Une balise jamais fermée court jusqu'au bout de la page : sans borne, chacune relit la suite."""
     def cost(size):
@@ -604,3 +604,35 @@ def _timed(run):
 def test_a_page_too_costly_to_read_is_external():
     page = "<form a='" * 40_000 + _form("/p")
     assert _external(page, "https://site.example/a")
+
+
+_ENDLESS = "&#" + "0" * 5000 + "47;x"        # Python refuse d'en faire un nombre
+
+
+@pytest.mark.parametrize("html", [f'<form action="{_ENDLESS}">', f'<base href="{_ENDLESS}">' + _form("/p"),
+                                  f'<p>{_form("/p")}<button formaction="{_ENDLESS}">'])
+def test_an_address_python_cannot_decode_is_external(html):
+    assert _external(html, "https://site.example/a")
+
+
+@pytest.mark.parametrize("name", ["about:srcdoc", "about:blank", "iframe", "popup"])
+@pytest.mark.parametrize("later", [False, True])
+def test_a_document_without_address_inherits_the_base_of_its_page(name, later):
+    at, based = "https://site.example/", '<base href="https://autre.test/"><p>texte</p>'
+    documents, earlier = ([], ((name, _form("/p"), name),)) if later else ([(name, _form("/p"))], ())
+    observed = NOTHING_OBSERVED._replace(documents=documents, earlier=earlier)
+    assert _verdict(based.encode(), observed, at) == "suspicious"
+    assert _verdict(b"<p>page</p>", observed, at) == "benign"
+    # Son parent peut être une autre iframe.
+    inside = observed._replace(documents=[*documents, ("https://cadre.test/", based)])
+    assert _verdict(b"<p>page</p>", inside, at) == "suspicious"
+
+
+@pytest.mark.parametrize("source,name", [(None, None), (None, "shadow-dom"), (None, "about:srcdoc"),
+                                         ("https://cadre.test/", "https://cadre.test/")])
+def test_a_base_taken_away_still_counts(source, name):
+    at, based = "https://site.example/", '<base href="https://autre.test/"><p>texte</p>'
+    observed = NOTHING_OBSERVED._replace(documents=[(name, _form("/p"))] if name else [], shadow_address=at,
+                                         earlier=((source, based, source or at),))
+    page = b"<p>page</p>" if name else _form("/p").encode()
+    assert _verdict(page, observed, at) == "suspicious"

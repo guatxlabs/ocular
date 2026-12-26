@@ -9,12 +9,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional, Union
 from urllib.parse import urljoin
 
 from engine.result import DomInfo, Truncation, Verdict
+from engine.same_site import Base
 from engine.static import HtmlScan, document_bases, extract_forms, extract_mailtos, scan_html
 from engine.verdict import _URGENCY, SHADOW_SOURCE, compute_capture_verdict
 from engine.yara_scan import YaraScan
@@ -31,7 +32,7 @@ GOTO_LEFT_THE_PAGE = ("ownload is starting", "interrupted by another navigation"
 NOTHING_OBSERVED = Observed(downloads=[], scripts=[], popups=[], documents=[], dropped=0)
 
 
-def _scan(dom_html: bytes, address: str = "") -> HtmlScan:
+def _scan(dom_html: bytes, address: str = "", bases: Collection[Base] = ()) -> HtmlScan:
     """Factorisé entre le chemin 3a (`build_result`) et le chemin scripté 3c
     (`capture_scripted`) — même calcul de findings statiques à partir du DOM
     capturé, une seule implémentation.
@@ -39,7 +40,7 @@ def _scan(dom_html: bytes, address: str = "") -> HtmlScan:
     Rend l'`HtmlScan` COMPLET (détections + part du document non balayée) et non
     la seule liste : c'est ce qui garantit que le marqueur de troncature suit les
     détections jusqu'au résultat, sans avoir à le rebrancher tier par tier."""
-    return scan_html(dom_html.decode("utf-8", "replace"), address) if dom_html else HtmlScan([], 0)
+    return scan_html(dom_html.decode("utf-8", "replace"), address, bases) if dom_html else HtmlScan([], 0)
 
 
 PageDocument = tuple[bytes, str, str]      # DOM, titre, adresse
@@ -171,24 +172,37 @@ def _address(source: Optional[str], page: str) -> str:
     return page if source in (None, SHADOW_SOURCE) else source
 
 
+def _bases_by_document(page: str, others: list[tuple[str, str, str]], observed: Observed,
+                       address: str) -> dict[str, set[Base]]:
+    """Les `<base>` de chaque document, y compris ceux qu'il n'a plus. Le shadow DOM a ceux de la page.
+    Une iframe ou une popup sans adresse (`srcdoc`, `about:blank`) hérite de son parent : on ne sait
+    pas lequel, donc de tous."""
+    bases = {SHADOW_SOURCE: document_bases(page, address)}
+    for source, html, place in others:
+        bases.setdefault(source, set()).update(document_bases(html, place))
+    for source, html, place in observed.earlier:
+        bases.setdefault(source or SHADOW_SOURCE, set()).update(document_bases(html, _address(source, place)))
+    everyone = set().union(*bases.values())
+    return {source: found if source == SHADOW_SOURCE or source.startswith(("http://", "https://")) else everyone
+            for source, found in bases.items()}
+
+
 def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlScan:
     """Balayage du document principal ET de ceux qu'il embarque ou ouvre. Chaque
     détection secondaire NOMME son document : le verdict ne corrobore qu'à
     l'intérieur d'un même document (cf. `engine.verdict.compute_capture_verdict`).
 
     `address` : celle de la page au moment où `dom_html` a été lu."""
-    main = _scan(dom_html, address)
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.read(dom_html, content="document", source="")
     # Les autres ne sont souvent que des morceaux : un shadow DOM, un formulaire de passage. Le bouton
     # qui les envoie ailleurs peut être dans le reste de la page, comme le `<base>` d'où ils partent.
     pieces = [html for _, html in observed.documents] + [html for _, html, _ in observed.earlier]
     whole = not (b"formaction" in dom_html.lower() or any("formaction" in html.lower() for html in pieces))
-    page = document_bases(dom_html.decode("utf-8", "replace"), address)
     others = [(source, html, _address(source, observed.shadow_address)) for source, html in observed.documents]
-    bases = {SHADOW_SOURCE: set(page)}
-    for source, html, place in others:
-        bases.setdefault(source, set()).update(document_bases(html, place))
+    bases = _bases_by_document(dom_html.decode("utf-8", "replace"), others, observed, address)
+    page = bases[SHADOW_SOURCE]
+    main = _scan(dom_html, address, page)
     for moved_from, shown, shown_at in observed.earlier:
         if moved_from is None:
             yara.read(shown.encode("utf-8", "replace"), content="document", source="")
@@ -199,7 +213,7 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlSca
     known: set[tuple] = set()
     for i, (source, html, place) in enumerate(others):
         yara.read(html.encode("utf-8", "replace"), content="document", source=source)
-        scan = scan_html(html, place, bases.get(source, ()), whole)
+        scan = scan_html(html, place, bases[source], whole)
         # Un état antérieur du même document ne répète pas ce qu'on y a déjà trouvé.
         findings += [f.model_copy(update={"source": source}) for f in scan.findings
                      if i < len(observed.documents) or (source, f.rule, f.match, f.deep) not in known]

@@ -68,7 +68,10 @@ def _scheme(address: str) -> str:
 def _destination(target: str, scheme: str) -> Optional[str]:
     """L'adresse complète que suivrait un navigateur (norme URL, « special authority »), vide si
     `target` n'est qu'un chemin, `None` si elle ne mène à aucun site (`mailto:`, `javascript:`)."""
-    text = html.unescape(target).strip(_AROUND).translate(_WITHIN)
+    try:
+        text = html.unescape(target).strip(_AROUND).translate(_WITHIN)
+    except ValueError:          # `&#` suivi de milliers de chiffres : illisible, donc hors de tout site
+        return "https://"
     if found := _SCHEME_RE.match(text):
         own, text = found[1].lower(), text[found.end():]
         if own not in _DEFAULT_PORTS:
