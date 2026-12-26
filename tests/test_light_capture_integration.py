@@ -288,4 +288,5 @@ def test_a_file_gone_with_its_worker_calls_for_a_full_capture(seen):
     page = json.loads(seen[0]["fichier"])
     (sent,) = [n for n in page["network"] if n["url"].endswith("/du-worker-ferme")]
     assert sent["post_data"] in (None, "mdp=abc")
-    assert judge(seen[0]["fichier"])[1].doubts == (["unread_body"] if sent["post_data"] is None else [])
+    # `unreadable` s'y ajoute : le code du worker est parti avec lui.
+    assert ("unread_body" in judge(seen[0]["fichier"])[1].doubts) == (sent["post_data"] is None)
