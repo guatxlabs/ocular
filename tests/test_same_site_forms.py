@@ -645,3 +645,10 @@ def test_a_frame_that_changes_its_address_keeps_its_base():
     elsewhere = observed._replace(earlier=(("https://voisin.test/a", based, "https://voisin.test/a"),))
     assert _verdict(b"<p>page</p>", before, "https://site.example/") == "suspicious"
     assert _verdict(b"<p>page</p>", elsewhere, "https://site.example/") == "benign"
+
+
+def test_a_page_full_of_ordinary_fields_is_read_to_its_end():
+    field = '<input type="text" name="ligne" class="champ large" value="12" required>'
+    page = _form("/p") + '<button formaction="/q">ok</button>' + field * 20_000
+    assert not _external(page, "https://site.example/a")
+    assert _external(page + '<button formaction="//autre.test">', "https://site.example/a")

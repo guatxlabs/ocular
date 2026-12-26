@@ -207,14 +207,17 @@ def _doc(unit: str, kib: int) -> str:
     return unit * max(1, (kib * 1024) // len(unit))
 
 
-def _cout_plancher_ms(doc: str, essais: int = 3) -> float:
-    """Le MEILLEUR de `essais` mesures.
-
-    Le bruit d'ordonnancement est à SENS UNIQUE : il ajoute du temps, il n'en
-    retire jamais. Le minimum est donc l'estimateur du coût réel, et prendre la
-    moyenne reviendrait à mesurer la charge de la machine autant que le code.
-    Sur un runner partagé, une seule mesure suffit à faire dériver un ratio."""
-    return min(_cost_ms(doc) for _ in range(essais))
+def _planchers_ms(petit: str, grand: str) -> tuple[float, float]:
+    """Le plancher des deux, mesurés tour à tour. Ces documents se lisent en une milliseconde : trois
+    mesures de suite peuvent tomber toutes dans le même à-coup du runner. On recommence donc tant que
+    le rapport paraît trop grand, cinq secondes au plus ; un coût quadratique y reste."""
+    a, b = _cost_ms(petit), _cost_ms(grand)
+    until = time.perf_counter() + 5
+    for tour in range(300):
+        if (tour >= 2 and b < 8 * a) or time.perf_counter() > until:
+            break
+        a, b = min(a, _cost_ms(petit)), min(b, _cost_ms(grand))
+    return a, b
 
 
 @pytest.mark.parametrize("nom,unit", FORMES_EXOTIQUES)
@@ -231,13 +234,16 @@ def test_exotic_forms_are_linear_in_size(nom, unit):
     coût d'une expression régulière. Mesuré localement sous 3.13, six fois de
     suite : ratio 3,4 à 4,9. L'échec venait du runner, pas du code — une mesure
     de temps réel sur une machine partagée, avec seulement 2× de marge."""
-    petit = _cout_plancher_ms(_doc(unit, 16))
-    grand = _cout_plancher_ms(_doc(unit, 64))
+    petit, grand = _planchers_ms(_doc(unit, 16), _doc(unit, 64))
     ratio = grand / max(petit, 1e-6)
     assert ratio < 8.0, (
         f"forme {nom!r} : ×{ratio:.1f} de coût pour ×4 de taille "
-        f"({petit:.0f} ms -> {grand:.0f} ms) — le coût est resté quadratique"
+        f"({petit:.1f} ms -> {grand:.1f} ms) — le coût est resté quadratique"
     )
+
+
+# Jamais fermées, ces balises se relisent l'une l'autre : `engine.static._Forms` les lit attribut par attribut.
+_BALISES_OUVERTES = ['<form a=', '<form a a a a', '<form a="', "<base x='", "<p formaction><button a='", '<form action="/a">']
 
 
 def test_every_pattern_derived_amorce_stays_under_the_live_timeout():
@@ -250,7 +256,7 @@ def test_every_pattern_derived_amorce_stays_under_the_live_timeout():
     window = max_analyzed_html_chars()
     def cout(amorce: str, taille: int) -> float:
         return _cost_ms(amorce * max(1, taille // len(amorce)))
-    cheres = sorted(_amorces(), key=lambda a: cout(a, window // 8), reverse=True)[:4]
+    cheres = sorted(_amorces() + _BALISES_OUVERTES, key=lambda a: cout(a, window // 8), reverse=True)[:4]
     pire_ms, pire_amorce = max((cout(a, window), a) for a in cheres)
     print(f"pire cas : {pire_ms:.0f} ms, {pire_amorce!r}")
     assert pire_ms < LIVE_TIMEOUT_S * 1000, (

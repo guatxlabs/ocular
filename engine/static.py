@@ -473,7 +473,7 @@ _ADDRESS_IN = {"<form": "action", "<base": "href"}      # `formaction` pour un b
 _UNREADABLE = "//?"                     # hors de tout site
 # Ce qu'on lit de balises, en tailles de document : jamais fermées, elles se relisent l'une l'autre.
 _MAX_READINGS = 3
-_STEP_COST = 4                          # d'un attribut, en caractères
+_STEP_COST = 24                         # d'un attribut, en caractères : c'est lui qui prend du temps
 
 
 class _Forms:
@@ -485,6 +485,7 @@ class _Forms:
         self._based = "<base" in folded
         self._buttons = "formaction" in folded
         self._left = _MAX_READINGS * (len(html) + 1000)
+        self._judged: dict[str, bool] = {}
 
     def _sent_to(self, at: int) -> str:
         """L'adresse que porte la balise ouverte en `at` ; vide si elle n'en porte pas ou ne se ferme
@@ -527,7 +528,11 @@ class _Forms:
         if not form and not self._buttons:
             return False
         to = self._sent_to(tag.start())
-        if leaves_site(to, self._address, self.bases):
+        if self._left < 0:
+            return True
+        if to not in self._judged:
+            self._judged[to] = leaves_site(to, self._address, self.bases)
+        if self._judged[to]:
             return True
         # Une adresse complète ailleurs que dans `action` (`data-action`), ou qu'un bouton peut changer.
         return (form and _FULL_ADDRESS_RE.search(tag[0]) is not None
