@@ -703,6 +703,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
 
         openings.watch(_CAPTURE_BUDGET_S)
         await forms.start()
+        asked = time.monotonic()
         await _open_page(page, url, timeout_ms, capture.console, contacts)
         loaded = time.monotonic()
 
@@ -715,7 +716,8 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         async def read_now() -> None:
             await asyncio.wait([openings.read(left(_AFTER_OBSERVATION_S))],
                                timeout=min(_FIRST_DOM_TIMEOUT_S, left(_AFTER_OBSERVATION_S)))
-        opening_seen = True
+        # Figée tout ce temps, à l'ouverture ou juste après : personne n'a vu ce qu'elle montrait.
+        opening_seen = loaded - asked < _FIRST_SCREENSHOT_TIMEOUT_S
 
         try:
             png0 = await page.screenshot(full_page=False, timeout=1000 * min(
@@ -725,7 +727,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
             if shared:
                 raise
             capture.console.append({"level": "warning", "text": f"écran initial: {type(exc).__name__}"})
-            opening_seen = False        # figée tout ce temps : personne n'a vu ce qu'elle montrait
+            opening_seen = False
         await read_now()
 
         # Turnstile : détection vision (template matching, retry le temps du

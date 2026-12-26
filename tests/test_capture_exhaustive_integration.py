@@ -127,6 +127,9 @@ setTimeout(() => { history.pushState({}, "", "/autre"); document.documentElement
     # Se fige plus longtemps que l'écran initial (30 s) et la première lecture (5 s) n'attendent.
     "/fige": b"""<!doctype html><title>Fige</title><p>Une page ordinaire, avec assez de mots.</p><script>
 setTimeout(() => { const t = Date.now(); while (Date.now() - t < 40000); }, 50)</script>""",
+    # La même, dès l'ouverture : c'est le chargement qui attend.
+    "/fige-ouverture": b"""<!doctype html><title>Fige</title><p>Une page ordinaire, avec assez de mots.</p><script>
+const t = Date.now(); while (Date.now() - t < 40000);</script>""",
     # Coupé en deux : entier, le formulaire serait lu dans le script lui-même.
     "/ombre": b"""<!doctype html><title>Ombre</title><p>Une page ordinaire, avec assez de mots.</p><div id="h"></div><script>
 document.getElementById("h").attachShadow({mode: "closed"}).innerHTML = "<p>verify your acc" + "ount</p><fo"
@@ -213,7 +216,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("0.0.0.0", 9000), H).serve_forever()
 '''
 
-_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige", "/attente", "/retenue", "/impasse",
+_PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-jour.exe", "/efface", "/etape", "/ombre", "/adresse", "/fige", "/fige-ouverture", "/attente", "/retenue", "/impasse",
           "/passe-page", "/passe-ombre", "/passe-cadre", "/passe-depart", "/passe-ailleurs",
           "/bref-vide", "/bref-cadre", "/bref-cadre-ombre", "/alerte", "/alerte-cadre",
           "/js-popup", "/js-popup-cadre", "/js-popup-ecrite", "/js-popup-ailleurs", "/js-popup-dessous",
@@ -390,8 +393,9 @@ def test_a_popup_never_announced_still_tells_its_text(captures):
     assert captures["/js-popup-vide"]["verdict"] == "benign"
 
 
-def test_a_page_that_blocks_its_first_reading_is_not_cleared(captures):
-    assert captures["/fige"]["verdict"] == "unknown"
+@pytest.mark.parametrize("path", ["/fige", "/fige-ouverture"])
+def test_a_page_that_blocks_its_first_reading_is_not_cleared(captures, path):
+    assert captures[path]["verdict"] == "unknown"
 
 
 @pytest.mark.parametrize("path", ["/alerte", "/alerte-cadre"])
