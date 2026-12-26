@@ -67,8 +67,9 @@ utilisateur non-root — et affiche le résultat JSON (verdict statique calculé
 **Ce que la capture relève.** La page est observée au moins 8 s après son chargement, jusqu'à 15 s
 si elle reste active ou annonce une redirection (`OCULAR_CAPTURE_OBSERVE_S`,
 `OCULAR_CAPTURE_OBSERVE_MAX_S`) : une page hostile n'agit pas au chargement, elle attend.
-Un HTML soumis (profil `analysis`) est ouvert et observé de la même façon, sans réseau ; s'il
-n'a ni script ni cadre, il est jugé dès son affichage.
+Un HTML soumis (profil `analysis`) est ouvert comme un fichier du disque et observé de la même façon,
+sans réseau ; s'il n'a ni script ni cadre, il est jugé dès son affichage. Un envoi dont le contenu n'a
+pas pu être lu interdit le verdict « benign ».
 
 | relevé | détail |
 |---|---|
@@ -161,7 +162,7 @@ module).
 ### Via l'API (web + broker + redis, avec docker compose)
 
 ```sh
-OCULAR_TOKEN=<jeton-fort> make up
+OCULAR_TOKEN=<jeton-fort> make up      # port 8000 déjà pris : OCULAR_PORT=8010, ici ou dans deploy/.env
 curl -X POST http://localhost:8000/jobs \
   -H "Authorization: Bearer $OCULAR_TOKEN" \
   -H "Content-Type: application/json" \

@@ -146,3 +146,30 @@ def test_an_honest_page_stays_benign(body):
 ])
 def test_only_an_inert_document_is_not_observed(body, acts):
     assert bool(render._CAN_ACT_RE.search(body)) is acts
+
+
+@pytest.mark.parametrize("first", [
+    "localStorage.setItem('a', '1')", "sessionStorage.length", "document.cookie = 'a=1'", "indexedDB.open('a')", "caches.keys()",
+    "new SharedWorker('data:text/javascript,1')", "navigator.serviceWorker.getRegistrations()",
+])
+def test_nothing_a_real_file_may_use_stops_the_script(first):
+    """Un document sans adresse n'y a pas droit : son script s'arrêterait là, et le piège avec lui."""
+    assert _judge(f"<script>{first}; document.body.innerHTML = {_HIDDEN}</script>").verdict == "malicious"
+
+
+def test_the_file_it_is_read_from_is_not_part_of_the_result():
+    result = _judge("<p>é</p><script>fetch('https://collecte.example/x').catch(() => 0)</script>")
+    assert [n.url for n in result.network] == ["https://collecte.example/x"]
+    assert result.dom.final_url == "about:blank" and result.dom.redirect_chain == []
+    assert "file:" not in result.model_dump_json()
+
+
+def test_its_own_charset_does_not_garble_it():
+    result, blobs = render.render_html("<!doctype html><meta charset=iso-8859-1><title>Été</title><p>ça</p>", "job")
+    assert result.dom.title == "Été" and "ça" in blobs[result.artifacts.dom_html_ref].decode()
+
+
+def test_a_page_that_reloads_itself_is_still_read():
+    result = _judge(f"""<script>if (!sessionStorage.vu) {{ sessionStorage.vu = 1; location.reload() }}
+else document.body.innerHTML = {_HIDDEN}</script>""")
+    assert result.verdict == "malicious"

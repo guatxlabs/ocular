@@ -52,7 +52,7 @@ async def _capture(*requests):
     capture.attach(page)
     for request in requests:
         page.handlers["request"](request)
-    await list_unreported(capture, ContactedHosts())
+    capture.read = await list_unreported(capture, ContactedHosts())
     return capture
 
 
@@ -60,7 +60,7 @@ async def test_a_body_left_out_is_asked_for(mark):
     capture = await _capture(_Request(mark, [b"mdp=\xc3\xa9"]), _Request("texte"))
     assert [n["post_data"] for n in capture.network] == ["mdp=é", "texte"]
     assert capture.reported(request_key("POST", "https://a.test/x", "mdp=é"))
-    assert not capture.truncation().post_data_truncated
+    assert not capture.truncation().post_data_truncated and capture.read
 
 
 @pytest.mark.parametrize("answer", [(), RuntimeError("Target closed")])
@@ -68,6 +68,7 @@ async def test_a_body_that_cannot_be_read_is_said_missing(mark, answer):
     (entry,) = (capture := await _capture(_Request(mark, answer))).network
     assert entry["post_data"] is None and entry["truncated_fields"] == ["post_data"]
     assert capture.truncation().post_data_truncated == 1
+    assert not capture.read             # la page ne sera pas « benign »
 
 
 async def test_a_body_never_given_does_not_hold_the_capture(mark, monkeypatch):

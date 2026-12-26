@@ -62,7 +62,7 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 - **Angles morts de la capture** — en-têtes de réponse, adresses IP des serveurs et messages WebSocket
   reçus ne sont pas relevés. Un envoi en flux (`ReadableStream`), que seul Chromium sait faire, est signalé sans son
-  contenu. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
+  contenu ; dans un HTML soumis, donc sans réseau, un envoi vide ne s'en distingue pas et est signalé aussi. Un site au certificat invalide n'est pas ouvert : verdict « unknown ».
 - **Noyau partagé avec l'hôte** — `OCULAR_RUNNER_RUNTIME` accepte un moteur qui interpose son propre
   noyau. gVisor a été essayé : mêmes relevés, environ trois fois moins de captures par minute. Restent
   son mode KVM, les sites en HTTPS et Kata.

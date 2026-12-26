@@ -192,10 +192,6 @@ class PageObserver:
         """L'analyste vient d'agir (step scripté)."""
         self._last_action = self._clock()
 
-    def note_document(self) -> None:
-        """L'analyste charge du HTML : l'adresse reste `about:blank`, mais c'est une page."""
-        self._displayed = True
-
     @property
     def popups(self) -> list[Any]:
         return self._popups

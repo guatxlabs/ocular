@@ -545,14 +545,12 @@ class _CamoufoxLooks(_Looks):
 
 class FormWatch:
     """`pages` : la page soumise, puis ses popups. `departures` : un départ est-il en cours, et
-    combien ont été demandés ; Chromium ne laisse rien lire pendant ce temps. `written` : la page est
-    écrite dans `about:blank`, et non chargée d'une adresse. `typed` : quelqu'un y saisit, et ce qu'il
-    saisit n'est pas gardé."""
+    combien ont été demandés ; Chromium ne laisse rien lire pendant ce temps. `typed` :
+    quelqu'un y saisit, et ce qu'il saisit n'est pas gardé."""
 
     def __init__(self, engine: str, pages: Callable[[], Sequence[Any]],
-                 departures: Callable[[], tuple[bool, int]] = lambda: (False, 0), written: bool = False,
-                 typed: bool = False) -> None:
-        self._written, self._typed = written, typed
+                 departures: Callable[[], tuple[bool, int]] = lambda: (False, 0), typed: bool = False) -> None:
+        self._typed = typed
         self._followed: list[_Looks] = []
         self._looks = _ChromiumLooks if engine == "chromium" else _CamoufoxLooks
         self._pages, self._departures = pages, departures
@@ -605,7 +603,7 @@ class FormWatch:
         while not (self._stopped.is_set() or page.is_closed()):
             await self._pause()
             url = str(getattr(page, "url", "") or "")
-            if popup or self._written or url not in ("", "about:blank"):
+            if popup or url not in ("", "about:blank"):
                 looks.displayed()       # le temps compte
             asked, before, answered = time.monotonic(), self._departures(), False
             try:

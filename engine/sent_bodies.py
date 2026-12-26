@@ -7,7 +7,8 @@ formulaire qui le porte. Modifié (`runner_analysis/patch_playwright.py`), il le
 une marque à la place du contenu, et rend celui-ci quand on lui demande les en-têtes de la requête.
 
 Deux envois restent illisibles, et sont dits tels : un flux (`ReadableStream`), et un `Blob` envoyé par
-WebSocket. Camoufox lit le second, et ne sait pas envoyer le premier."""
+WebSocket. Camoufox lit le second, et ne sait pas envoyer le premier. Sans réseau, rien ne distingue
+un flux d'un envoi vide : les deux sont dits illisibles."""
 from __future__ import annotations
 
 import asyncio
@@ -17,12 +18,14 @@ import secrets
 from typing import Any, Optional
 
 LEFT_OUT = "OCULAR_SENT_BODIES"         # variable lue par Playwright modifié
+OFFLINE = "OCULAR_SENT_OFFLINE"          # de même
 _ANSWER_S = 5.0
 
 
-def ask_for_them(most: int) -> str:
+def ask_for_them(most: int, offline: bool = False) -> str:
     """À appeler avant de lancer Playwright. `most` : octets rendus par contenu. La marque est tirée au
     hasard : une page qui l'enverrait elle-même ne la connaît pas."""
+    os.environ[OFFLINE] = "1" if offline else ""
     os.environ[LEFT_OUT] = mark = f"{most}:{secrets.token_hex(16)}"
     return mark
 

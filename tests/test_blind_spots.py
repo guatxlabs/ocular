@@ -465,7 +465,6 @@ async def test_files_read_at_once_are_bounded(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("prepare,url,popup,trigger", [
     (None, "https://x.test/a.exe", False, "navigation"),        # l'adresse ouverte EST le fichier
-    ("note_document", "https://x.test/a.exe", False, "session"),
     (None, "https://x.test/a.exe", True, "session"),
     (None, "blob:https://x.test/1", False, "session"),
 ])
@@ -478,12 +477,18 @@ def test_only_the_opened_address_counts_as_a_navigation(prepare, url, popup, tri
 
 async def test_html_loaded_in_a_session_is_a_page(session_state):
     class Page(_Page):
-        async def set_content(self, *_, **__):
-            pass
-    obs = PageObserver(NetworkCapture(keep="last"), interactive=True)
-    ss._state.update(page=Page("about:blank"), observer=obs)
+        async def goto(self, url, **_):
+            self.url = url
+            self.fire("framenavigated", self.main_frame)
+    capture, page = NetworkCapture(keep="last"), Page("about:blank")
+    obs = PageObserver(capture, interactive=True)
+    obs.attach(page)
+    ss._state.update(page=page, observer=obs, cap=capture)
     assert await ss.load({"html": "<p>x"}) == {"ok": True}
-    assert obs._trigger("https://x.test/a.exe", False) == "session"
+    first = page.url
+    assert first.startswith("file://") and capture.address(first + "#a") == "about:blank"
+    assert await ss.load({"html": "<p>y"}) == {"ok": True}
+    assert page.url != first and capture.address("https://x.test/") == "https://x.test/"
 
 
 def test_half_a_unicode_pair_does_not_reach_the_report():

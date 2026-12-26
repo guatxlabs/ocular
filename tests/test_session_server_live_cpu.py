@@ -48,6 +48,8 @@ class _FakePage:
 
 
 class _FakeCap:
+    address = staticmethod(str)
+
     network: list = []
     console: list = []
 

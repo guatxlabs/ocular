@@ -509,6 +509,9 @@ class Recent:
             del self._keys[next(iter(self._keys))]
 
 
+NO_ADDRESS = "about:blank"
+
+
 class NetworkCapture:
     """Arme les listeners `page.on("request"/"response"/"console")` communs aux
     deux moteurs (Playwright sync pour Chromium, Playwright async pour Camoufox
@@ -569,6 +572,8 @@ class NetworkCapture:
         self._nav_ranks: list[int] = []
         self._nav_rank = 0
         self._reading: set[asyncio.Future[None]] = set()       # contenus demandés à part
+        self.own_address = ""                                  # du HTML soumis (`engine.submitted`)
+        self.unread_sends = 0                                  # envois au contenu illisible
         # Navigations qui ont réellement AFFICHÉ un document (`framenavigated`).
         self._committed: set[int] = set()
 
@@ -674,6 +679,8 @@ class NetworkCapture:
             # d'émettre beaucoup d'entrées, il lui suffit d'en émettre une seule,
             # énorme. La cardinalité et le volume cumulé sont appliqués par
             # `_admit`.
+            if self._is_own(str(req.url)):
+                return
             body = _body_sent(req)
             left_out = sent_bodies.is_left_out(body)
             entry = {
@@ -772,6 +779,7 @@ class NetworkCapture:
             await asyncio.wait(set(self._reading))
 
     def _say_unread(self, entry: dict[str, Any]) -> None:
+        self.unread_sends += 1
         _mark_truncated(entry, "post_data")
         self._count({"post_data_truncated": 1})
 
@@ -844,6 +852,13 @@ class NetworkCapture:
         kept = [(u, r) for u, r in zip(self.navigations, self._nav_ranks) if r != rank]
         self.navigations = [u for u, _ in kept]
         self._nav_ranks = [r for _, r in kept]
+
+    def _is_own(self, url: str) -> bool:
+        return bool(self.own_address) and url.startswith(self.own_address)
+
+    def address(self, url: str) -> str:
+        """Celle à montrer : l'endroit où Ocular a posé la page n'apprend rien d'elle."""
+        return NO_ADDRESS if self._is_own(url) else url
 
     def redirect_chain(self) -> list[str]:
         """Chaîne de redirection du cadre principal. Vide quand la page s'est

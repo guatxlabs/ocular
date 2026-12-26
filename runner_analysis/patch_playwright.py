@@ -31,7 +31,8 @@ _MARK = '''        const ocularMark = process.env.OCULAR_SENT_BODIES, ocularSent
 '''
 # Un fichier est demandé tout de suite : une page partie ne le rendrait plus. Au-delà de 50 par page, dit
 # manquant. D'un flux (`ReadableStream`), Chromium ne dit rien ; seul signe, aucune longueur dans les
-# en-têtes partis. `_headers` : aucun n'est parti, donc rien n'a été envoyé.
+# en-têtes partis. `_headers` : aucun n'est parti, donc rien n'a été envoyé. Sans réseau, aucun ne part
+# jamais : on ne sait pas.
 _GIVE = '''        if (ocularFile) {
           context._ocularFiles = (context._ocularFiles || 0) + 1;
           const asked = context._ocularFiles > 50 ? Promise.reject(new Error("too many")) : session.send("Network.getRequestPostData", { requestId: this._requestId });
@@ -42,7 +43,7 @@ _GIVE = '''        if (ocularFile) {
         } else if (ocularStream) {
           this.request.rawRequestHeaders = async () => {
             const sent = await this.request.internalRawRequestHeaders();
-            return sent === this.request._headers || sent.some((header) => header.name.toLowerCase() === "content-length") ? [{ name: "body", value: "" }] : [];
+            return sent === this.request._headers && !process.env.OCULAR_SENT_OFFLINE || sent.some((header) => header.name.toLowerCase() === "content-length") ? [{ name: "body", value: "" }] : [];
           };
         }
 '''

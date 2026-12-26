@@ -143,6 +143,7 @@ def test_live_with_page_returns_network_findings_counts_verdict(live_client):
             return ["", False] if js == SHADOW_HTML_JS else False
 
     class _FakeCap:
+        address = staticmethod(str)
         network = network_entries
         console = console_entries
 
@@ -175,6 +176,7 @@ def test_live_dom_content_failure_falls_back_to_empty_dom(live_client):
             raise RuntimeError("page closed")
 
     class _FakeCap:
+        address = staticmethod(str)
         network = []
         console = []
 
@@ -204,6 +206,7 @@ def test_live_surfaces_forms_and_mailtos(live_client):
             return dom_html
 
     class _FakeCap:
+        address = staticmethod(str)
         network = []
         console = []
 
@@ -226,6 +229,7 @@ def test_live_network_bounded_to_last_500(live_client):
             return "<html></html>"
 
     class _FakeCap:
+        address = staticmethod(str)
         network = network_entries
         console = []
 
@@ -249,6 +253,7 @@ def test_live_console_bounded_to_last_500(live_client):
             return "<html></html>"
 
     class _FakeCap:
+        address = staticmethod(str)
         network = []
         console = console_entries
 

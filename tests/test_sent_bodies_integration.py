@@ -95,7 +95,7 @@ def test_files_are_read_wherever_they_are_sent_from(seen):
 
 def test_a_stream_is_said_unread(seen):
     assert _sent(seen, "flux")["flux"]["truncated_fields"] == ["post_data"]
-    assert judge(seen["flux"])[1].doubts == ["unread_body"]
+    assert judge(seen["flux"])[1].doubts == ["unreadable", "unread_body"]
 
 
 def test_only_a_preflight_is_taken_for_empty(seen):
@@ -108,4 +108,4 @@ def test_only_a_preflight_is_taken_for_empty(seen):
 def test_a_file_sent_on_a_websocket_is_said_unread(seen):
     messages = [(n["post_data"], n["truncated_fields"]) for n in json.loads(seen["message"])["network"] if n["method"] == "SEND"]
     assert messages == [("bonjour", []), (None, ["post_data"])]
-    assert judge(seen["message"])[1].doubts == ["unread_body"]
+    assert judge(seen["message"])[1].doubts == ["unreadable", "unread_body"]

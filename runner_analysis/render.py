@@ -8,17 +8,24 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import os
 import re
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from playwright.async_api import async_playwright
 
+from engine import sent_bodies
+from engine.egress_relay import ContactedHosts
+from engine.request_journal import list_unreported
 from engine.result import Incomplete, OcularResult, StealthInfo
+from engine.shared_workers import LEFT_TO_US, SharedWorkers
 from engine.static import scan_html
-from engine.wrapper import NetworkCapture, ResultBuilder, emit_wrapper, sha256_ref
+from engine.submitted import as_file
+from engine.wrapper import NO_ADDRESS, NetworkCapture, ResultBuilder, _max_post_data_bytes, emit_wrapper, sha256_ref
 from engine.yara_scan import YaraScan
 from ocular_logging import get_logger
 from ocular_settings import capture_observe_seconds
@@ -35,6 +42,7 @@ from runner_recon.report import (
     scan_page,
     with_dropped,
     with_earlier,
+    with_missing,
     with_passing,
 )
 
@@ -52,13 +60,14 @@ _FINISH_TIMEOUT_S = 8.0
 _SCREENSHOT_TIMEOUT_S = 5.0
 _DOM_TIMEOUT_S = 5.0
 _ANSWER_TIMEOUT_S = 2.0
+_SENDS_TIMEOUT_S = 5.0       # avec la réponse ci-dessus, tient dans la marge laissée après `_BUDGET_S`
 
 # Sans rien de tout cela, un document ne peut plus changer une fois chargé : l'observer
 # des secondes n'apprendrait rien. Dans le doute, on observe.
 _CAN_ACT_RE = re.compile(r"<script|<i?frame|<object|<embed|http-equiv|\bon[a-z]+\s*=", re.IGNORECASE)
 
 _Document = tuple[bytes, str, str]      # DOM, titre, adresse
-_NO_DOCUMENT: _Document = (b"", "", "about:blank")
+_NO_DOCUMENT: _Document = (b"", "", NO_ADDRESS)
 
 
 @dataclass
@@ -74,10 +83,12 @@ class _Seen:
     closed_roots: bool = False
 
 
-async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen, timeout_ms: int,
+async def _open(file: str, html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen, timeout_ms: int,
                 deadline: float) -> None:
     def left(reserve: float = 0.0) -> float:
         return max(1.0, deadline - reserve - time.monotonic())
+
+    capture.own_address = file
 
     async def read(page: Any) -> _Document:
         """Le document affiché, s'il est bien celui de la page : partie ailleurs, elle
@@ -85,23 +96,28 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
         seen.browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
         if seen.browser_error:
             return _NO_DOCUMENT
-        return await bounded_dom(page, "about:blank", capture.console, min(_DOM_TIMEOUT_S, left()))
+        dom, title, url = await bounded_dom(page, NO_ADDRESS, capture.console, min(_DOM_TIMEOUT_S, left()))
+        return dom, title, capture.address(url)
 
+    os.environ[LEFT_TO_US] = "1"
+    sent_bodies.ask_for_them(_max_post_data_bytes() + 1, offline=True)      # un octet de plus que gardé : la coupe se voit
     async with async_playwright() as p:
         # isolation réseau assurée par le conteneur (--network none) ; on désactive la
         # same-origin policy pour que les réponses réseau (y compris cross-origin) soient
         # bien remontées via l'event "response" (sinon CORS masque le status même quand le
         # réseau est réellement joignable, cf. task-6-report.md)
         browser = await p.chromium.launch(args=["--no-sandbox", "--disable-web-security"])
+        sends = ContactedHosts()
+        sends.journal = (await SharedWorkers.start(browser)).page(None)
         page = await (await browser.new_context(viewport={"width": 1280, "height": 720})).new_page()
+        await sends.journal.opened(page)
         observer = PageObserver(capture, pierce=True)
         observer.yara = yara
         observer.attach(page)
-        observer.note_document()
-        seen.watch = FormWatch("chromium", lambda: [page, *observer.popups], written=True)
+        seen.watch = FormWatch("chromium", lambda: [page, *observer.popups])
         await seen.watch.start()
         try:
-            await page.set_content(html, wait_until="load", timeout=timeout_ms)
+            await page.goto(file, wait_until="load", timeout=timeout_ms)
         except Exception as exc:  # noqa: BLE001 - rendu partiel : on capture ce qu'on peut
             capture.console.append({"level": "error", "text": f"render timeout/error: {type(exc).__name__}",
                                     "location": "ocular-runner"})
@@ -125,6 +141,11 @@ async def _open(html: str, capture: NetworkCapture, yara: YaraScan, seen: _Seen,
         await seen.watch.stop()
         seen.observed = await observer.finish(min(_FINISH_TIMEOUT_S, left()))
         seen.closed_roots = observer.closed_roots
+        read_all = False
+        with contextlib.suppress(asyncio.TimeoutError):
+            read_all = await asyncio.wait_for(list_unreported(capture, sends), _SENDS_TIMEOUT_S)
+        if not read_all:
+            seen.observed = with_missing(seen.observed)
         if page.is_closed():
             seen.incomplete = "browser_failed"
         with contextlib.suppress(Exception):
@@ -143,8 +164,9 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
     seen = _Seen(observed=NOTHING_OBSERVED._replace(yara=yara))
     try:
         deadline = started + _BUDGET_S
-        asyncio.run(asyncio.wait_for(_open(html, capture, yara, seen, render_timeout_ms, deadline),
-                                     deadline + _FINISH_TIMEOUT_S - time.monotonic()))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            asyncio.run(asyncio.wait_for(_open(as_file(html, folder), html, capture, yara, seen, render_timeout_ms, deadline),
+                                         deadline + _FINISH_TIMEOUT_S - time.monotonic()))
     except Exception as exc:  # noqa: BLE001 - navigateur absent, mort ou figé : on rend ce qu'on a
         seen.incomplete = seen.incomplete or "browser_failed"
         capture.console.append({"level": "error", "text": f"browser failure: {type(exc).__name__}",
