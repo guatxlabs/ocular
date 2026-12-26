@@ -79,6 +79,7 @@ class RoutedBrowser:
             relay = EgressRelay(self._upstream, contacts)
             self._relays.append(relay)
             port = await relay.start()
+            contacts.cut = relay.cut
             proxy = {"proxy": {"server": f"http://127.0.0.1:{port}"}}
         contacts.journal = self._journal.page(port) if self._journal else None
         page = await self._browser.new_page(**self._page_options, **proxy)

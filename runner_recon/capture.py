@@ -64,9 +64,11 @@ from runner_recon.report import (  # noqa: E402
     with_dropped,
     with_earlier,
     with_passing,
+    with_tried,
     with_missing,
 )
 from runner_recon.steps_exec import run_steps  # noqa: E402
+from runner_recon.tried_forms import TRIAL_S, try_forms  # noqa: E402
 
 Engine = Literal["camoufox", "chromium"]
 
@@ -776,6 +778,11 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         lost = await _is_lost(page, unread)
         if shared and (lost or unread):
             raise NeedsOwnBrowser(url)
+        incomplete = _what_is_missing(capture, contacts, lost, unread)
+        unseen = contacts.absent_from(capture.network)
+        capture.over = True
+        if not unread:
+            observed = with_tried(observed, await try_forms(page, observer.popups, contacts.cut, min(TRIAL_S, left())))
     finally:
         openings.close()
         await forms.stop()
@@ -784,14 +791,13 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(page.context.close(), 5)
 
-    incomplete = _what_is_missing(capture, contacts, lost, unread)
     # Hors de la boucle : l'analyse d'une page fabriquée pour être lente dure des secondes,
     # pendant lesquelles les autres pages du lot ne répondraient plus à temps.
     return await asyncio.to_thread(
         build_result, url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=with_dropped(capture.truncation(), contacts.dropped),
         redirect_chain=capture.redirect_chain(), observed=observed, browser_error=browser_error,
-        unseen_hosts=contacts.absent_from(capture.network), incomplete=incomplete, engine=engine,
+        unseen_hosts=unseen, incomplete=incomplete, engine=engine,
     )
 
 

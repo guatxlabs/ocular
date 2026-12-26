@@ -44,7 +44,9 @@ from runner_recon.report import (
     with_earlier,
     with_missing,
     with_passing,
+    with_tried,
 )
+from runner_recon.tried_forms import TRIAL_S, try_forms
 
 # CRITIQUE : stdout du runner = wrapper JSON pur consommé par broker/launcher.py.
 # Tous les logs partent donc sur stderr, jamais sur stdout — garanti par
@@ -146,6 +148,8 @@ async def _open(file: str, html: str, capture: NetworkCapture, yara: YaraScan, s
             seen.observed = with_missing(seen.observed)
         if page.is_closed():
             seen.incomplete = "browser_failed"
+        capture.over = seen.watch.over = True
+        seen.observed = with_tried(seen.observed, await try_forms(page, observer.popups, lambda: None, min(TRIAL_S, left())))
         with contextlib.suppress(Exception):
             await asyncio.wait_for(browser.close(), _ANSWER_TIMEOUT_S)
 

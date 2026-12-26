@@ -15,7 +15,7 @@ import asyncio
 import contextlib
 import socket
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
@@ -61,6 +61,7 @@ class ContactedHosts:
         self.filter_reached = False
         self.filter_lost = False               # au moins une connexion au filtre a échoué
         self.journal: PageJournal | PageSharedWorkers | None = None
+        self.cut: Callable[[], None] | None = None      # coupe cette page du réseau, pour de bon
         # Entrées de la liste réseau que le journal confirme. Sortie de la liste, une entrée ne
         # compte plus : son hôte redevient à signaler.
         self.confirmed: list[dict[str, Any]] = []
@@ -123,6 +124,8 @@ class EgressRelay:
         self._upstream = upstream
         self._contacts = contacts
         self._server: asyncio.AbstractServer | None = None
+        self._open: set[asyncio.StreamWriter] = set()
+        self._cut = False
 
     async def start(self) -> int:
         self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
@@ -132,6 +135,16 @@ class EgressRelay:
         if self._server is not None:
             self._server.close()
             self._server = None
+
+    def cut(self) -> None:
+        """Plus rien ne sort. Fermer l'écoute ne suffirait pas : le navigateur réutilise ses
+        connexions. Celles du filtre sont rompues sans envoyer ce qui y attendait encore."""
+        self._cut = True
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+        for writer in list(self._open):
+            writer.transport.abort()
 
     async def reachable(self) -> bool:
         """Le filtre accepte-t-il une connexion ? Attend celui qui redémarre."""
@@ -161,7 +174,15 @@ class EgressRelay:
         return None
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        upstream = await self._connect()
+        self._open.add(writer)
+        upstream = None if self._cut else await self._connect()
+        if upstream is not None:
+            self._open.add(upstream[1])
+        if self._cut:           # entre-temps
+            for end in (writer, *(upstream[1:] if upstream else ())):
+                self._open.discard(end)
+                end.transport.abort()
+            return
         if self._contacts is not None:
             self._contacts.filter_reached |= upstream is not None
             self._contacts.filter_lost |= upstream is None
@@ -175,5 +196,6 @@ class EgressRelay:
             pass
         finally:
             for end in (writer, *(upstream[1:] if upstream else ())):
+                self._open.discard(end)
                 with contextlib.suppress(Exception):
                     end.close()

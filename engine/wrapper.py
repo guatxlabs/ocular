@@ -574,6 +574,7 @@ class NetworkCapture:
         self._reading: set[asyncio.Future[None]] = set()       # contenus demandés à part
         self.own_address = ""                                  # du HTML soumis (`engine.submitted`)
         self.unread_sends = 0                                  # envois au contenu illisible
+        self.over = False                                      # le relevé est clos : rien ne s'y ajoute
         # Navigations qui ont réellement AFFICHÉ un document (`framenavigated`).
         self._committed: set[int] = set()
 
@@ -734,11 +735,9 @@ class NetworkCapture:
             if main and frame == getattr(page, "main_frame", None):
                 self._committed.add(self._rank_of(str(getattr(frame, "url", ""))))
 
-        page.on("request", _on_request)
-        page.on("response", _on_response)
-        page.on("framenavigated", _on_navigated)
-        page.on("console", _on_console)
-        page.on("websocket", _on_websocket)
+        for event, listener in (("request", _on_request), ("response", _on_response), ("framenavigated", _on_navigated),
+                                ("console", _on_console), ("websocket", _on_websocket)):
+            page.on(event, lambda told, listener=listener: None if self.over else listener(told))
 
     def note(self, url: str, method: str, resource_type: str,
              initiator: Optional[str] = None, post_data: Optional[str] = None) -> bool:
@@ -812,6 +811,8 @@ class NetworkCapture:
     def _on_frame_sent(self, url: str, payload: Any) -> None:
         """Message envoyé sur un WebSocket : c'est un envoi de données comme un autre,
         qu'aucune requête ne montre."""
+        if self.over:
+            return
         text = payload if isinstance(payload, str) else bytes(payload).decode("utf-8", "replace")
         left_out = sent_bodies.is_left_out(text)
         if self.note(url, "SEND", "websocket", post_data=None if left_out else text) and left_out:

@@ -76,6 +76,7 @@ pas pu être lu interdit le verdict « benign ».
 | redirections | HTTP, `location`, `meta refresh`, y compris tardives, avec âge et titulaire des domaines |
 | téléchargements | nom, empreinte sha256, taille, type d'après la **signature**, déclenché avec ou sans clic, fabriqué dans la page (HTML smuggling) ou non. Le fichier n'est **jamais conservé** |
 | formulaires | document principal, iframes, popups et shadow DOM, ouverts ou fermés, avec leur origine ; et ceux que la page n'a montrés qu'un moment, sans la valeur des champs quand quelqu'un y saisit |
+| destination réelle d'un mot de passe | une fois tout relevé, la page est coupée du réseau, puis son formulaire est rempli de fausses valeurs et envoyé : rien ne sort, mais la requête dit où elle allait, même si un script ne change l'adresse qu'à l'envoi (`"source": "submitted"`). Vers un autre site, elle accuse comme un formulaire externe |
 | textes montrés un moment | un message alarmant qui disparaît est jugé avec le document qui le portait |
 | scripts externes | URL, empreinte, taille, motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
 | règles YARA | documents, scripts et fichiers sont comparés à des règles qui reconnaissent des contenus malveillants connus (voir plus bas) |

@@ -89,6 +89,14 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   opt-in et que le bearer reste un filet.
 - **Un jeton OIDC doit porter l'audience attendue.** Un client sans mappeur d'audience produit un
   jeton sans `aud`, refusé — conforme à la RFC 9068, et à configurer côté IdP.
+- **Un formulaire essayé ne dit pas tout.** L'essai a lieu sans réseau, sur les pages qui montrent un
+  champ mot de passe. Une page peut lui échapper en demandant d'abord quelque chose à son serveur, en
+  attendant plusieurs secondes, en chiffrant le mot de passe avant une requête de script, ou en
+  l'envoyant par WebSocket, en ne le détournant qu'au quatrième bouton, puisqu'on en essaie trois, ou
+  en truquant les fonctions du navigateur qui servent à trouver ces boutons. Elle n'y gagne rien de plus
+  qu'en le recevant sur son propre site, ce qu'aucun essai ne distingue. Une page restée muette peut donc
+  être « benign », contrairement à celle dont un champ visible n'a pas pu être essayé. Ni les sessions ni
+  les captures scriptées ne sont essayées : quelqu'un y agit.
 - **Les détecteurs statiques signalent, ils ne prouvent pas.** Un verdict `malicious` exige une
   corroboration ; un signal isolé reste un finding visible sans emporter la conclusion.
 

@@ -105,6 +105,9 @@ class Observed(NamedTuple):
     texts: tuple[tuple[Optional[str], str], ...] = ()
     # Où se trouvait la page quand son shadow DOM a été lu. Vide : on ne sait pas.
     shadow_address: str = ""
+    # Où sont partis les mots de passe essayés (cf. `tried_forms`) : document, son adresse,
+    # destination, méthode.
+    sent: tuple[tuple[Optional[str], str, str, str], ...] = ()
 
 
 def same_origin(one: str, other: str) -> bool:

@@ -14,13 +14,14 @@ from dataclasses import dataclass
 from typing import Any, Optional, Union
 from urllib.parse import urljoin
 
-from engine.result import DomInfo, Truncation, Verdict
-from engine.same_site import Base
-from engine.static import HtmlScan, document_bases, extract_forms, extract_mailtos, scan_html
+from engine.result import DomInfo, StaticFinding, Truncation, Verdict
+from engine.same_site import base_of, Base, leaves_site
+from engine.static import EXTERNAL_FORM, HtmlScan, document_bases, extract_forms, extract_mailtos, scan_html
 from engine.verdict import _URGENCY, SHADOW_SOURCE, compute_capture_verdict
 from engine.yara_scan import YaraScan
 from runner_recon.observe import SOURCE_CHARS, Observed, same_origin
 from runner_recon.passing_forms import FormWatch, PassingForm, PassingText
+from runner_recon.tried_forms import Tried
 
 # Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
 # fichier, ou la page est partie ailleurs avant d'avoir fini de charger. Rejouer
@@ -64,6 +65,10 @@ def with_missing(observed: Observed, count: int = 1) -> Observed:
     yara = observed.yara.fork() if observed.yara else YaraScan()
     yara.skip()
     return observed._replace(yara=yara, dropped=observed.dropped + count)
+
+
+def with_tried(observed: Observed, tried: Tried) -> Observed:
+    return with_missing(observed, tried.unread)._replace(sent=tuple(tuple(sent) for sent in tried.sent))
 
 
 def with_earlier(observed: Observed, openings: Sequence[Opening], last: PageDocument,
@@ -139,7 +144,7 @@ def dom_info(
     Un formulaire trouvé dans une iframe, une popup ou un shadow DOM porte
     `source` ; il n'est pas répété s'il figure déjà dans le document principal
     (dont les scripts contiennent souvent le HTML qu'ils injectent). `initial` : la page
-    l'a montré, puis retiré."""
+    l'a montré, puis retiré. `submitted` : là où il est vraiment parti, une fois essayé."""
     dom_str = dom_html.decode("utf-8", "replace") if dom_html else ""
     forms, mailtos = extract_forms(dom_str), extract_mailtos(dom_str)
 
@@ -160,6 +165,10 @@ def dom_info(
                 seen.add(key)
                 forms.append({**form, "source": source})
         mailtos += [m for m in extract_mailtos(html) if m not in mailtos]
+    for _, _, action, method in observed.sent:
+        if (action, method) not in seen:
+            seen.add((action, method))
+            forms.append({"action": action, "method": method, "source": "submitted"})
     return DomInfo(
         title=title, final_url=final_url, redirect_chain=redirect_chain or [],
         forms=forms, mailtos=mailtos, popups=observed.popups,
@@ -231,6 +240,11 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "") -> HtmlSca
         already = {f.rule for f in findings if (f.source or None) == source}
         findings += [f.model_copy(update={"source": source}) for f in scan_html(shown).findings
                      if f.rule in _URGENCY - already]
+    for source, place, sent_to, _ in observed.sent:
+        accused = any(f.rule == EXTERNAL_FORM and (f.source or None) == source for f in findings)
+        if not accused and leaves_site(sent_to, place, (base_of(place),)):
+            findings.append(StaticFinding(rule=EXTERNAL_FORM, severity="medium", match=sent_to[:200], line=0,
+                                          context="mot de passe envoyé à l'essai", source=source))
     return HtmlScan(findings, dropped, yara.report(), unkept)
 
 

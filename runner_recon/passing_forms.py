@@ -564,6 +564,7 @@ class FormWatch:
         self.shown: list[PassingForm] = []
         self.texts: list[PassingText] = []
         self.missing = 0
+        self.over = False               # le relevé est clos : rien ne s'y ajoute
         self._since = 0.0
         self._before: Optional[FormWatch] = None
 
@@ -651,6 +652,8 @@ class FormWatch:
     def _tell(self, found: Sequence[PassingForm], cut: int = 0, texts: Sequence[PassingText] = (),
               born: Optional[float] = None) -> None:
         """`born` : naissance du document qui parle ; celui d'avant peut parler encore."""
+        if self.over:
+            return
         if self._before is not None and born is not None and self._born_before(born):
             self._before._tell(found, cut, texts)
             return
