@@ -29,11 +29,13 @@ _SITE = r'''
 import base64, hashlib, http.server
 # Coupé en deux : entier, il serait lu dans le script lui-même et ne prouverait rien.
 FORM = "'<fo' + `rm action='http://%s.test/p' method='post'><input type='password'></form>`"
+# Les deux premiers workers sont gardés par la page : sans référence, Firefox les supprime dès qu'ils ont
+# fini, parfois avant la relecture suivante.
 PAGES = {
     "/piege": """<!doctype html><title>Piege</title><div id="h"></div><iframe src="/cadre"></iframe><script>
 document.getElementById("h").attachShadow({mode: "closed"}).innerHTML = """ + FORM % "ombre-fermee" + """;
-new Worker("/w.js");
-new Worker(URL.createObjectURL(new Blob(["eval(atob('MQ=='));fetch('http://localhost:9000/depuis-blob')"])));
+window.w = new Worker("/w.js");
+window.b = new Worker(URL.createObjectURL(new Blob(["eval(atob('MQ=='));fetch('http://localhost:9000/depuis-blob')"])));
 new SharedWorker("/partage.js");
 navigator.serviceWorker.register("/service.js");
 const s = new WebSocket("ws://localhost:9000/ws"); s.onopen = () => s.send("mot-de-passe=abc");
@@ -87,7 +89,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.do_GET()
     def log_message(self, *a):
-        pass
+        print(self.client_address[0], self.path, flush=True)
 
 http.server.ThreadingHTTPServer(("0.0.0.0", 9000), H).serve_forever()
 '''
@@ -134,6 +136,18 @@ def results(tmp_path_factory) -> dict[str, dict]:
         assert proc.returncode == 0, proc.stderr.decode()[-1500:]
         return json.loads(proc.stdout)
 
+    def wait_for(path: str) -> None:
+        """Sur une machine chargée, la page va moins vite que le test : on attend que le serveur ait été
+        appelé par la session, et non une durée."""
+        inspected = _run("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", session)
+        asker = inspected.stdout.decode().strip()
+        for _ in range(60):
+            if any(line.split()[0] == asker and line.endswith(path) for line in _run("logs", site).stdout.decode().splitlines()):
+                time.sleep(1)       # le navigateur l'annonce aussitôt
+                return
+            time.sleep(0.5)
+        raise AssertionError(f"{path} jamais demandé")
+
     def interactive() -> dict[str, dict]:
         started = _run("run", "-d", *container(session), "-e", f"OCULAR_SESSION_SECRET={_SECRET}", _SESSION)
         assert started.returncode == 0, started.stderr.decode()
@@ -145,6 +159,8 @@ def results(tmp_path_factory) -> dict[str, dict]:
         for page in ("remise", "piege"):
             ask("POST", "/goto", json.dumps({"url": f"http://localhost:9000/{page}"}))
             time.sleep(5)
+            if page == "piege":
+                wait_for("/tardif-worker")
             out[f"live-{page}"] = ask("GET", "/live")
         out["session"] = ask("POST", "/capture", "{}")["result"]
         for page in ("ephemere", "apres"):
