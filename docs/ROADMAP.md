@@ -105,6 +105,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   clic, sans mot de passe à saisir ni départ automatique, garde son constat sans être accusée.
   La liste des domaines où une marque héberge ses clients est tenue à la main : elle n'est pas complète.
   Il en va de même des renvois ouverts et des partages qu'elle offre sous un chemin de son propre site.
+  Du texte masqué par la mise en forme, mêlé au nom de la marque, l'empêche aussi d'être reconnue.
+- **La copie exacte d'une vraie page de connexion, reçue en fichier, reste « suspicious »** si elle parle
+  de confirmer un compte ou un paiement : sans adresse, rien ne la distingue de l'imitation.
 - **Titre, liens et mots de passe se lisent dans le HTML que rend le navigateur.** Une page qui range par
   script un formulaire dans un élément où le HTML n'admet que du texte (`<xmp>`, `<noembed>`) l'affiche
   sans que ces règles-là le voient.

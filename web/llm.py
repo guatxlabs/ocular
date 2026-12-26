@@ -54,7 +54,7 @@ def llm_summary_payload(result: dict) -> dict:
     findings = [
         {"rule": f.get("rule"), "severity": f.get("severity")}
         for f in (result.get("static_findings") or [])
-        if isinstance(f, dict)
+        if isinstance(f, dict) and not f.get("cleared")
     ]
     dom = result.get("dom") if isinstance(result.get("dom"), dict) else {}
     # Whitelist TOTALE : on réduit explicitement chaque form à action+method

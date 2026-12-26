@@ -8,6 +8,7 @@ from collections.abc import Collection, Iterator
 from functools import cached_property
 from typing import Any, NamedTuple, Optional
 
+from engine.cleared import Clearing
 from engine.limits import max_findings
 from engine.result import Severity, StaticFinding, YaraReport
 from engine.same_site import Base, base_of, leaves_site
@@ -69,6 +70,8 @@ _ARG = r"[^)]{1,200}"             # argument d'un appel JS   — calibré, cf. c
 _STMT = r"[^;]{1,4096}"           # membre droit d'affectation JS — idem
 
 EXTERNAL_FORM = "External form action"
+_URL_DECODE = "URL decode"
+_URGENT = frozenset({"Account verification text", "Identity confirmation text", "Payment update text", "Account suspended text"})
 
 # (pattern, description, severity) — porté d'un détecteur interne antérieur.
 PATTERNS: list[tuple[str, str, Severity]] = [
@@ -121,7 +124,7 @@ PATTERNS: list[tuple[str, str, Severity]] = [
     (rf"atob{_WS}\({_WS}[\"']({_SVAL})[\"']", "Base64 decode", "medium"),
     (rf"atob{_WS}\(", "Base64 decoding function", "low"),
     (rf"btoa{_WS}\({_WS}({_ARG})\)", "Base64 encode", "low"),
-    (rf"unescape{_WS}\({_WS}[\"']({_SVAL})[\"']", "URL decode", "medium"),
+    (rf"unescape{_WS}\({_WS}[\"']({_SVAL})[\"']", _URL_DECODE, "medium"),
     (rf"String\.fromCharCode{_WS}\(({_ARG})\)", "String construction", "medium"),
     (rf"charCodeAt{_WS}\(", "Character code access", "low"),
     (rf"<input{_ATTR}type{_WS}={_WS}[\"']password[\"']", "Password input field", "low"),
@@ -588,14 +591,20 @@ def scan_html(html: str, address: str = "", bases: Collection[Base] = (), whole:
     folded = _fold(html)
     cap, unkept = max_findings(), 0
     forms = _Forms(html, folded, address, bases, whole)
+    clearing = Clearing(html)
+    clears = {_URL_DECODE: clearing.tag_piece, EXTERNAL_FORM: clearing.search_form, **dict.fromkeys(_URGENT, clearing.in_a_table)}
     repeats: list[int] = []     # positions, dans `findings`, de ce qui n'est pas une première
     for rx, description, severity, anchors in _COMPILED:
-        first = True
+        seen: set[bool] = set()             # un constat innocenté ne prend pas la place d'un qui accuse
+        clear = clears.get(description)
         cursor = 0     # fin de l'intervalle déjà compté pour ce motif
         line = 1       # numéro de ligne à la position `cursor`
         for m in _occurrences(rx, anchors, html, folded):
             if description == EXTERNAL_FORM and not forms.leaves(m):
                 continue
+            cleared = clear(m) if clear else None
+            first = (cleared is None) not in seen
+            seen.add(cleared is None)
             if len(findings) >= cap:
                 if not first:
                     unkept += 1
@@ -605,7 +614,6 @@ def scan_html(html: str, address: str = "", bases: Collection[Base] = (), whole:
                     unkept += 1
             if not first:
                 repeats.append(len(findings))
-            first = False
             line += html.count("\n", cursor, m.start())
             cursor = m.start()
             start = max(0, m.start() - 30)
@@ -617,6 +625,7 @@ def scan_html(html: str, address: str = "", bases: Collection[Base] = (), whole:
                     line=line,
                     context=html[start : m.end() + 30].replace("\n", " ")[:200],
                     deep=m.start() >= _CALIBRATED_CHARS,
+                    cleared=cleared,
                 )
             )
     return HtmlScan(findings, dropped, findings_dropped=unkept)

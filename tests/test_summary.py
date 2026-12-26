@@ -19,7 +19,8 @@ def test_summary_keeps_the_indicators_and_drops_the_traffic():
              "forms": [{"action": "https://vol.test/p", "method": "post", "source": "s"}]},
         unseen_hosts=["cache.test", "c2.test"],
         downloads=[{"url": "https://b.test/f", "filename": "f.exe", "sha256": "0" * 64, "kind": "pe", "executable": True}],
-        static_findings=[{"rule": "r", "severity": "high", "match": "m", "line": 1, "context": "c"}] * 3))
+        static_findings=[{"rule": "r", "severity": "high", "match": "m", "line": 1, "context": "c"}] * 3
+        + [{"rule": "innocenté", "severity": "medium", "match": "m", "line": 1, "context": "c", "cleared": "raison"}]))
     assert out["hosts"] == ["a.test", "b.test", "c2.test", "cache.test"]
     assert out["forms"] == [{"action": "https://vol.test/p", "method": "post"}]
     assert out["downloads"][0]["sha256"] == "0" * 64 and out["downloads"][0]["executable"] is True

@@ -54,7 +54,7 @@ def judge(result_json: Optional[str]) -> tuple[Optional[str], FirstLook]:
     def settle(result: OcularResult) -> bool:
         nonlocal look
         look = FirstLook(verdict=result.verdict, doubts=_doubts(result),
-                         rules=sorted({f.rule for f in result.static_findings if f.severity != "low"}
+                         rules=sorted({f.rule for f in result.static_findings if f.severity != "low" and f.cleared is None}
                                       | {m.rule for m in (result.yara.matches if result.yara else ()) if m.level != "info"}))
         if result.verdict == "malicious":
             result.first_look = look

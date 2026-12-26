@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Optional
 
+from engine.cleared import TEXT_TABLE
 from engine.imposture import IMITATION
 from engine.result import Download, StaticFinding, Verdict, YaraMatch, YaraReport
 
@@ -21,6 +22,7 @@ _URGENCY = {"Account verification text", "Identity confirmation text",
 
 
 def compute_verdict(findings: list[StaticFinding]) -> Verdict:
+    findings = [f for f in findings if f.cleared is None]
     rules = {f.rule for f in findings}
     sev = {f.severity for f in findings}
     obf = _OBF & rules
@@ -76,7 +78,10 @@ def _document(finding: StaticFinding) -> str | None:
 def weighs(finding: StaticFinding) -> bool:
     """Cette détection accuse-t-elle ? Un indice de collecte, toujours. Un indice de code
     brouillé, seulement dans la page elle-même et dans la partie où il a été calibré : au
-    bout d'une très longue page honnête on finit par en trouver plusieurs, sans rapport."""
+    bout d'une très longue page honnête on finit par en trouver plusieurs, sans rapport. Un
+    indice innocenté (cf. engine.cleared), jamais."""
+    if finding.cleared is not None:
+        return False
     return finding.rule in _COLLECTION or (_document(finding) is None and not finding.deep)
 
 
@@ -101,6 +106,14 @@ def yara_verdict(matches: Sequence[YaraMatch]) -> Verdict:
     return "malicious" if "malicious" in levels else "suspicious" if "suspicious" in levels else "benign"
 
 
+def _by_document(findings: Sequence[StaticFinding]) -> list[Verdict]:
+    by_source: dict[str | None, list[StaticFinding]] = {}
+    for f in findings:
+        if weighs(f):
+            by_source.setdefault(_document(f), []).append(f)
+    return [compute_verdict(group) for group in by_source.values()]
+
+
 def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequence[Download] = (),
                             yara: Optional[YaraReport] = None, unread: bool = False) -> Verdict:
     """Verdict d'une page OUVERTE : le pire des verdicts de ses documents, plus
@@ -111,11 +124,7 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
     rien ne dit qui a cliqué : un exécutable y pèse, un simple export non.
 
     `unread` : une partie de la page n'a pas été lue. Ce qui a été vu garde son poids."""
-    by_source: dict[str | None, list[StaticFinding]] = {}
-    for f in findings:
-        if weighs(f):
-            by_source.setdefault(_document(f), []).append(f)
-    verdicts = [compute_verdict(group) for group in by_source.values()]
+    verdicts = _by_document(findings)
     verdicts.append(yara_verdict(yara.matches if yara else ()))
     if any((d.trigger == "page" and (d.smuggled or d.executable)) or (d.executable and (d.smuggled or d.trigger == "session"))
            for d in downloads):
@@ -126,4 +135,7 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
     # Du code qui aurait accusé, s'il n'était pas si loin : du remplissage ne le blanchit pas.
     # Un formulaire externe sans rien à y saisir n'y ajoute rien : tout grand site en a un.
     doubtful = compute_verdict([f for f in findings if _document(f) is None and f.rule != "External form action"]) != "benign"
+    # Une phrase alarmante que la page garde en réserve : elle peut la montrer après notre départ.
+    in_reserve = [f.model_copy(update={"cleared": None}) if f.cleared == TEXT_TABLE else f for f in findings]
+    doubtful = doubtful or any(v != "benign" for v in _by_document(in_reserve))
     return "unknown" if verdict == "benign" and (unread or doubtful) else verdict

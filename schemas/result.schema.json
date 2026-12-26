@@ -710,6 +710,18 @@
           "default": false,
           "title": "Deep",
           "type": "boolean"
+        },
+        "cleared": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cleared"
         }
       },
       "required": [

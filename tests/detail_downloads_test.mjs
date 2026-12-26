@@ -19,7 +19,8 @@ const RESULT = {
   static_findings: [{
     rule: 'Password input field', severity: 'medium', match: '<input>', line: 3, context: '',
     source: 'https://cadre.test/',
-  }, { rule: 'Brand imitation', severity: 'high', match: 'https://vol.test/', line: 0, context: 'raison écrite', source: null }],
+  }, { rule: 'Brand imitation', severity: 'high', match: 'https://vol.test/', line: 0, context: 'raison écrite', source: null },
+  { rule: 'URL decode', severity: 'medium', match: 'unescape', line: 4, context: '', source: null, cleared: 'simple <b>morceau</b>' }],
   downloads: [
     { url: 'blob:x', filename: 'facture<img src=x>.exe', sha256: 'sha256:' + 'ab'.repeat(32), size: 5000,
       kind: 'pe', executable: true, smuggled: true, trigger: 'page', truncated_fields: [] },
@@ -81,6 +82,7 @@ assert.match(shown, /a\.jsworker/, 'un code déclaré par un worker doit le dire
 assert.match(shown, /shadow DOM/);
 assert.match(shown, /Hôtes demandés hors de la liste réseau/);
 assert.match(shown, /cache\.test/);
+assert.match(shown, /N'accuse pas : simple <b>morceau<\/b>/, 'un constat innocenté dit pourquoi, et la raison reste du texte');
 assert.match(shown, /raison écrite/, 'une détection sans ligne doit dire pourquoi');
 assert.doesNotMatch(shown, /L0/);
 assert.match(shown, /Liens 25.*coupé.*Voir <img src=y>https:\/\/vol\.test\/xautre siteeffacé ensuite/s);

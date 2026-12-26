@@ -7,10 +7,10 @@ fait passer ses liens par chez lui. Partir seule n'accuse pas non plus. Seules a
 réunies dans UN document : l'identité qu'il affiche, et une page qui agit contre elle."""
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import Optional
 
-from engine.brands import Brand, brand_named, owns
+from engine.brands import BRANDS, Brand, brand_named, owns
 from engine.page_content import host_of, is_web, owner_of, read, same_owner
 from engine.result import StaticFinding
 from engine.same_site import stays_on_site
@@ -34,6 +34,32 @@ def departures(left: Sequence[tuple[str, str]], address: str) -> list[StaticFind
 
 def _elsewhere(brand: Brand, to: str, address: str) -> bool:
     return is_web(to) and not owns(brand, to) and not (address and stays_on_site(to, address))
+
+
+def at_home(documents: Iterable[tuple[str, str]]) -> set[Brand]:
+    """Les marques chez elles dans l'un de ces documents (adresse, HTML) : il porte leur nom, sur leur domaine."""
+    found = set()
+    for address, html in documents:
+        if is_web(address) and any(owns(brand, address) for brand in BRANDS):
+            brand = brand_named(read(html, address).title)
+            if brand and owns(brand, address):
+                found.add(brand)
+    return found
+
+
+# Un autre sous-domaine a pu être abandonné, puis repris par n'importe qui.
+_FRONT_DOORS = frozenset("www login signin account accounts auth id secure my mon connexion".split())
+
+
+def host_speaks(brands: Collection[Brand], address: str) -> Optional[str]:
+    """Pourquoi une phrase sur « votre compte » n'accuse pas à cette adresse : c'est bien là qu'on l'a.
+    Sans chiffrement, rien ne dit qui a répondu."""
+    if not address.lower().startswith("https://"):
+        return None
+    host = host_of(address)
+    front, _, rest = host.partition(".")
+    return next((f"{brand.name}, sur son propre site" for brand in brands if owns(brand, address)
+                 and (host in brand.domains or (front in _FRONT_DOORS and rest in brand.domains))), None)
 
 
 def judge(states: Sequence[str], address: str, gone_to: Collection[str], source: Optional[str],

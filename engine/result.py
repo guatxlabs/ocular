@@ -104,6 +104,8 @@ class StaticFinding(BaseModel):
     # Loin dans un long document : un indice de code brouillé n'y accuse plus à lui
     # seul (cf. engine.verdict.weighs).
     deep: bool = False
+    # Pourquoi elle n'accuse pas (cf. engine.cleared) ; `None` : elle compte.
+    cleared: Optional[str] = None
 
 
 class DynamicStep(BaseModel):
@@ -461,6 +463,7 @@ FIELD_VOLUME: dict[str, Decl] = {
     "StaticFinding.rule":                   Decl(_F),   # libellé du motif, table du dépôt
     "StaticFinding.match":                  Decl(_R),
     "StaticFinding.context":                Decl(_R),
+    "StaticFinding.cleared":                Decl(_F),   # raisons du dépôt (engine.cleared, engine.imposture)
     "StaticFinding.source":                 Decl(_R),   # URL déjà réduite à 500 car. par l'appelant
     "Download.url":                         Decl(_C, budget="url"),
     "Download.filename":                    Decl(_C),

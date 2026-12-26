@@ -10,13 +10,13 @@ from __future__ import annotations
 import hashlib
 import html as entities
 import re
-from collections.abc import Iterator
 from functools import lru_cache
 from typing import NamedTuple, Optional
 from posixpath import normpath
 from urllib.parse import urljoin, unquote, urlsplit
 
 from engine.domain_intel import registrable_domain
+from engine.markup import _WS, attributes_of, decoded, marks, word
 from engine.result import InlineScript, LinkInfo
 from engine.same_site import _AROUND, _WITHIN, _destination
 from engine.static import analysis_window
@@ -31,27 +31,6 @@ _MAX_READ_CHARS = 5_000_000            # d'adresses complétées : un long `<bas
 _MAX_SPARE = 20
 _MAX_DEPARTURES = 5000
 
-_WS = r"[ \t\n\f\r]"
-# Groupes : fermante, nom ; sinon un commentaire (`<!--`) ou ce qu'un navigateur prend pour tel.
-_MARK_RE = re.compile(r"<(?:(/?)([a-z][^ \t\n\f\r/>]*+)|!--|[!?]|/(?!>))", re.IGNORECASE)
-# Une balise selon la norme HTML (« before attribute name state » et suivants) : un `=` en tête
-# appartient au nom, et un guillemet n'ouvre une valeur qu'après un nom et un `=`.
-_NAME = r"[^ \t\n\f\r/>][^ \t\n\f\r/>=]*+"
-_VALUE = rf"{_WS}*+={_WS}*+(?:\"([^\"]*+)\"|'([^']*+)'|(?![\"'])([^ \t\n\f\r>]*+))"
-_TAG_END_RE = re.compile(rf"(?:[ \t\n\f\r/]++|{_NAME}(?:{_VALUE})?+)*+>")
-_ATTRIBUTE_RE = re.compile(rf"({_NAME})(?:{_VALUE})?+")
-_COMMENT_END_RE = re.compile(r"--!?>")
-# Dans un script, `<!--` puis `<script` : le `</script>` suivant n'est encore que du texte.
-_SCRIPT_MARK_RE = re.compile(r"<!--|-->|<(/?)script(?=[ \t\n\f\r/>])", re.IGNORECASE)
-# Leur contenu n'est pas du balisage, ou n'est pas affiché.
-_RAW = ("script", "style", "title", "textarea", "noscript", "iframe", "noembed", "noframes", "xmp")
-_RAW_END_RE = {name: re.compile(rf"</{name}(?=[ \t\n\f\r/>])", re.IGNORECASE) for name in _RAW}
-# Dans un dessin, `<title>` et les autres sont des balises ordinaires, sauf sous l'un de ces éléments,
-# où le HTML reprend.
-_DRAWINGS = ("svg", "math")
-_BACK_TO_HTML = ("foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml")
-_NESTING = frozenset(_DRAWINGS + _BACK_TO_HTML)
-_MAX_DEPTH = 500
 _AUTHORITY_RE = re.compile(r"https?:[/\\]{2}([^/\\?#]*+)", re.IGNORECASE)
 _BLOCKS = {"br", "p", "div", "li", "td", "th", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
 _SPACES_RE = re.compile(r"\s++")
@@ -102,17 +81,6 @@ def host_of(address: str) -> str:
         return ""
 
 
-def _decoded(value: str) -> str:
-    try:
-        return entities.unescape(value)
-    except ValueError:                  # `&#` suivi de milliers de chiffres
-        return value
-
-
-def _word(attributes: dict[str, str], name: str) -> str:
-    return _decoded(attributes.get(name, "")).strip().lower()
-
-
 def path_of(address: str) -> str:
     """Son chemin, décodé, tel que le lirait le serveur."""
     found = _AUTHORITY_RE.match(address)
@@ -137,7 +105,7 @@ def resolve(href: str, base: str) -> str:
     to = _destination(href, base.split(":", 1)[0].lower() if is_web(base) else "")
     if to:
         return to[:_URL_CHARS + 1]
-    written = _decoded(href).strip(_AROUND).translate(_WITHIN)[:_URL_CHARS + 1]
+    written = decoded(href).strip(_AROUND).translate(_WITHIN)[:_URL_CHARS + 1]
     if not written or written.startswith("#") or written.lower().startswith(_NOWHERE):
         return ""
     if to is None or not is_web(base):
@@ -146,78 +114,6 @@ def resolve(href: str, base: str) -> str:
         return urljoin(base[:_URL_CHARS], written)[:_URL_CHARS + 1]
     except ValueError:
         return written
-
-
-def _attributes(html: str, start: int, end: int) -> dict[str, str]:
-    """Le premier de chaque nom compte, comme dans un navigateur."""
-    found: dict[str, str] = {}
-    for name, double, single, bare in _ATTRIBUTE_RE.findall(html, start, end):
-        found.setdefault(name.lower(), double or single or bare)
-    return found
-
-
-def _comment_end(html: str, opened: re.Match[str]) -> int:
-    """0 : il emporte la suite."""
-    start = opened.end()
-    if opened[0] != "<!--":
-        return html.find(">", start) + 1
-    for short in (">", "->"):
-        if html.startswith(short, start):
-            return start + len(short)
-    closed = _COMMENT_END_RE.search(html, start)
-    return closed.end() if closed else 0
-
-
-def _script_end(html: str, at: int) -> int:
-    commented = nested = False
-    while found := _SCRIPT_MARK_RE.search(html, at):
-        at = found.end()
-        if found[0] == "<!--":
-            commented, at = True, found.start() + 2         # `<!-->` se referme aussitôt
-        elif found[0] == "-->":
-            commented = nested = False
-        elif not found[1]:
-            nested = commented
-        elif nested:
-            nested = False
-        else:
-            return found.start()
-    return len(html)
-
-
-def _marks(html: str) -> Iterator[tuple[str, str, int, int]]:
-    """`(genre, nom, début, fin)` : `text`, `open` (ses attributs), `close`, `raw` (contenu brut)."""
-    at = listed = 0                     # `listed` : fin du dernier script de dessin, pour n'en rien relire
-    within: list[str] = []              # dessins ouverts, et ce qui y ramène au HTML
-    while found := _MARK_RE.search(html, at):
-        if found.start() > at:
-            yield "text", "", at, found.start()
-        if found[2] is None:
-            at = _comment_end(html, found)
-            if not at:
-                return
-            continue
-        ended = _TAG_END_RE.match(html, found.end())
-        if not ended:
-            return                      # une balise jamais fermée emporte la suite
-        name, at = found[2].lower(), ended.end()
-        yield ("close" if found[1] else "open"), name, found.end(), at - 1
-        drawing = bool(within) and within[-1] in _DRAWINGS
-        if found[1]:
-            if name in _NESTING and name in within:
-                del within[len(within) - 1 - within[::-1].index(name):]
-        elif (name in _DRAWINGS or (drawing and name in _BACK_TO_HTML)) and html[at - 2] != "/" and len(within) < _MAX_DEPTH:
-            within.append(name)
-        if drawing and name == "script" and not found[1] and at >= listed:
-            listed = _script_end(html, at)
-            yield "raw", name, at, listed                       # il s'exécute ; ce qu'il contient reste du balisage
-        elif name in _RAW and not found[1] and not drawing:
-            close = _RAW_END_RE[name].search(html, at)
-            stop = _script_end(html, at) if name == "script" else close.start() if close else len(html)
-            yield "raw", name, at, stop
-            at = stop
-    if at < len(html):
-        yield "text", "", at, len(html)
 
 
 def read(html: str, address: str = "") -> PageContent:
@@ -251,7 +147,7 @@ def _read(html: str, address: str) -> PageContent:
         else:
             unread = unread or to not in leaving
 
-    for kind, name, start, end in _marks(html):
+    for kind, name, start, end in marks(html):
         if name == "template" and kind != "raw":
             templates = max(0, templates + (1 if kind == "open" else -1))
         if templates and name == "base":
@@ -265,7 +161,7 @@ def _read(html: str, address: str) -> PageContent:
                     spare.append(text_of(html[start:end])) if len(spare) < _MAX_SPARE else None
                 elif title is None:
                     title = text_of(html[start:end])
-            elif name == "script" and "src" not in attributes and _word(attributes, "type") in _JAVASCRIPT:
+            elif name == "script" and "src" not in attributes and word(attributes, "type") in _JAVASCRIPT:
                 code = html[start:end]
                 if not code.strip():
                     continue
@@ -283,24 +179,24 @@ def _read(html: str, address: str) -> PageContent:
                 shown.append(" ")
         elif name in ("a", "area"):
             end_link()
-            attributes = _attributes(html, start, end)
+            attributes = attributes_of(html, start, end)
             href = attributes.get("href") or attributes.get("xlink:href", "")
             shown, instead = [], attributes.get("aria-label") or attributes.get("alt") or attributes.get("title", "")
             if name == "area":
                 end_link()
         elif name == "img" and href:
-            shown.append(f" {_attributes(html, start, end).get('alt', '')} ")
+            shown.append(f" {attributes_of(html, start, end).get('alt', '')} ")
         elif name == "script":
-            attributes = _attributes(html, start, end)
+            attributes = attributes_of(html, start, end)
         elif name == "base" and base is None:
-            to = _attributes(html, start, end).get("href", "")
+            to = attributes_of(html, start, end).get("href", "")
             base = resolve(to, address) if to else None
         elif name == "meta":
-            found = _attributes(html, start, end)
-            if _word(found, "http-equiv") == "refresh" and (goal := _REFRESH_RE.match(_decoded(found.get("content", "")))):
+            found = attributes_of(html, start, end)
+            if word(found, "http-equiv") == "refresh" and (goal := _REFRESH_RE.match(decoded(found.get("content", "")))):
                 leave(goal[1].replace("&", "&amp;"))        # `resolve` décode
         elif name == "input":
-            asks = asks or _word(_attributes(html, start, end), "type") == "password"
+            asks = asks or word(attributes_of(html, start, end), "type") == "password"
         elif name in _BLOCKS and href:
             shown.append(" ")
     end_link()

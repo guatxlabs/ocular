@@ -130,11 +130,16 @@ def with_passing(observed: Observed, watch: FormWatch, last: PageDocument,
                              texts=tuple((source, "\n".join(shown)) for source, shown in texts.items()))
 
 
+def _sign(finding: StaticFinding) -> tuple[str, str, bool, bool]:
+    """Ce qui en fait le même constat dans deux états d'un document. Innocenté dans l'un, il peut accuser dans l'autre."""
+    return finding.rule, finding.match, finding.deep, finding.cleared is None
+
+
 def same_page(earlier: HtmlScan, later: HtmlScan) -> HtmlScan:
     """Deux états d'UNE page : leurs indices se corroborent. Ce qui figure dans les deux
     n'est compté qu'une fois."""
-    known = {(f.rule, f.match, f.deep) for f in earlier.findings if not f.source}
-    added = [f for f in later.findings if f.source or (f.rule, f.match, f.deep) not in known]
+    known = {_sign(f) for f in earlier.findings if not f.source}
+    added = [f for f in later.findings if f.source or _sign(f) not in known]
     return later._replace(
         findings=[*earlier.findings, *added],
         chars_dropped=max(earlier.chars_dropped, later.chars_dropped),
@@ -290,22 +295,30 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "", submitted:
     others = [(source, html, _address(source, observed.shadow_address)) for source, html in observed.documents]
     bases = _bases_by_document(dom_html.decode("utf-8", "replace"), others, observed, address)
     page = bases[SHADOW_SOURCE]
-    main = _scan(dom_html, address, page)
+    homes = imposture.at_home([(address, dom_html.decode("utf-8", "replace")), *((place, html) for _, html, place in others),
+                               *((place, html) for _, html, place in observed.earlier)])
+
+    def at_home(scan: HtmlScan, place: str) -> HtmlScan:
+        reason = imposture.host_speaks(homes, place)
+        return scan if reason is None else scan._replace(findings=[
+            f.model_copy(update={"cleared": reason}) if f.rule in _URGENCY else f for f in scan.findings])
+
+    main = at_home(_scan(dom_html, address, page), address)
     for moved_from, shown, shown_at in observed.earlier:
         if moved_from is None:
             yara.read(shown.encode("utf-8", "replace"), content="document", source="")
-            main = same_page(scan_html(shown, shown_at, page, whole), main)
+            main = same_page(at_home(scan_html(shown, shown_at, page, whole), shown_at), main)
         else:
             others.append((moved_from, shown, _address(moved_from, shown_at)))
     findings, dropped, unkept = list(main.findings), main.chars_dropped, main.findings_dropped
     known: set[tuple] = set()
     for i, (source, html, place) in enumerate(others):
         yara.read(html.encode("utf-8", "replace"), content="document", source=source)
-        scan = scan_html(html, place, bases[source], whole)
+        scan = at_home(scan_html(html, place, bases[source], whole), place)
         # Un état antérieur du même document ne répète pas ce qu'on y a déjà trouvé.
         findings += [f.model_copy(update={"source": source}) for f in scan.findings
-                     if i < len(observed.documents) or (source, f.rule, f.match, f.deep) not in known]
-        known |= {(source, f.rule, f.match, f.deep) for f in scan.findings}
+                     if i < len(observed.documents) or (source, *_sign(f)) not in known]
+        known |= {(source, *_sign(f)) for f in scan.findings}
         dropped += scan.chars_dropped
         unkept += scan.findings_dropped
     for source, shown in observed.texts:
@@ -314,11 +327,11 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "", submitted:
         within = dom_html if source in (None, SHADOW_SOURCE) else "\n".join(
             html for place, html in observed.documents if place == source).encode("utf-8", "replace")
         yara.read(within + b"\n" + shown.encode("utf-8", "replace"), content="document", source=source or "")
-        already = {f.rule for f in findings if (f.source or None) == source}
-        findings += [f.model_copy(update={"source": source}) for f in scan_html(shown).findings
+        already = {f.rule for f in findings if (f.source or None) == source and f.cleared is None}
+        findings += [f.model_copy(update={"source": source}) for f in at_home(scan_html(shown), _address(source, address)).findings
                      if f.rule in _URGENCY - already]
     for source, place, sent_to, _ in observed.sent:
-        accused = any(f.rule == EXTERNAL_FORM and (f.source or None) == source for f in findings)
+        accused = any(f.rule == EXTERNAL_FORM and f.cleared is None and (f.source or None) == source for f in findings)
         if not accused and leaves_site(sent_to, place, (base_of(place),)):
             findings.append(StaticFinding(rule=EXTERNAL_FORM, severity="medium", match=sent_to[:200], line=0,
                                           context="mot de passe envoyé à l'essai", source=source))

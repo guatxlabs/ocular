@@ -526,6 +526,7 @@ function mount(app, id, src) {
             el('div.fmatch', { title: f.match || '' }, f.match || ''),
             // Sans ligne, c'est un constat et non un passage du document : `context` en dit la raison.
             f.line === 0 && f.context ? el('div.fwhy', {}, f.context) : null,
+            f.cleared ? el('div.fwhy', {}, 'N\'accuse pas : ' + f.cleared) : null,
           ]),
           // `source` : détection dans une iframe, une popup ou un shadow DOM.
           el('span.fline', { title: [f.source, f.deep && 'loin dans la page : un indice de code n\'y accuse pas à lui seul'].filter(Boolean).join(' · ') },

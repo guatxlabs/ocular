@@ -65,7 +65,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "yara": [_pick(m, "rule", "ruleset", "level", "description", "content", "source", "sha256")
                  for m in _dicts((result.get("yara") or {}).get("matches"))],
     }
-    findings = Counter((f.get("rule"), f.get("severity")) for f in _dicts(result.get("static_findings")))
+    findings = Counter((f.get("rule"), f.get("severity")) for f in _dicts(result.get("static_findings")) if not f.get("cleared"))
     cut = [name for name, items in lists.items() if len(items) > _MAX_ITEMS]
     if len(hosts) > _MAX_HOSTS:
         cut.append("hosts")
