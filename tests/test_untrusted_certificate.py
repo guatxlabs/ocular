@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Certificat refusé : ce qu'il pèse, et comment l'avertissement est passé (faux navigateur)."""
+import asyncio
 import contextlib
 
 import pytest
@@ -10,6 +11,7 @@ from engine.triage import compute_triage
 from engine.verdict import UNTRUSTED_CERTIFICATE, compute_capture_verdict
 from runner_recon.capture import _goto_with_fallback
 from runner_recon.certificates import _ACCEPT_JS, RefusedCertificates
+from runner_recon.observe import MAX_POPUPS
 
 
 def _finding(rule, source=None):
@@ -36,6 +38,14 @@ class _Browser:
         self.refused, self.hard, self.code = list(refused), hard, code
         self.url, self.frames, self.main_frame, self.asked, self.accepted = "about:blank", [], None, [], []
 
+        self.listeners, self.closed = {}, False
+
+    def on(self, event, listener):
+        self.listeners[event] = listener
+
+    def is_closed(self):
+        return self.closed
+
     async def goto(self, url, **_):
         self.asked.append(url)
         self._open(url)
@@ -57,6 +67,11 @@ class _Browser:
     async def expect_navigation(self, **_):
         yield
         self._open(self.url)
+
+
+class _Frame(_Browser):
+    def is_detached(self):
+        return self.closed
 
 
 async def _open(browser, url="https://a.test/", **options):
@@ -120,7 +135,7 @@ async def test_a_session_keeps_only_those_of_the_site_on_screen():
 
 @pytest.mark.asyncio
 async def test_a_refused_frame_is_said_not_opened():
-    browser, frame = _Browser(), _Browser("https://cadre.test/")
+    browser, frame = _Browser(), _Frame("https://cadre.test/")
     frame.url = "https://cadre.test/"
     browser.frames = [frame]
     certificates = RefusedCertificates(browser, [])
@@ -133,3 +148,75 @@ async def test_what_the_warning_says_is_not_trusted():
     browser = _Browser("https://a.test/", code="<b>SSL_ERROR_</b>")
     (finding,) = (await _open(browser)).findings
     assert finding.context.startswith("certificat refusé :")
+
+
+@pytest.mark.asyncio
+async def test_a_long_or_dressed_up_address_hides_nothing():
+    host = ".".join(["a" * 60] * 4) + ".test"
+    browser = _Browser(f"https://{host}/")
+    certificates = await _open(browser, f"https://{host}/")
+    assert len(certificates.on(f"https://qui:mdp@{host.upper()}:443/connexion")) == 1
+    assert certificates.on(f"https://{host}:8443/") == () == certificates.on("https://[")
+
+
+@pytest.mark.asyncio
+async def test_refused_frames_do_not_push_out_the_page():
+    browser = _Browser("https://a.test/")
+    certificates = RefusedCertificates(browser, [])
+
+    async def frames(turn):
+        browser.frames = [_Frame(f"https://f{turn}-{i}.test/") for i in range(20)]
+        for i, frame in enumerate(browser.frames):
+            frame.url = f"https://f{turn}-{i}.test/"
+        await certificates.pass_through(1)
+    for turn in range(3):
+        await frames(turn)
+    with pytest.raises(RuntimeError):
+        await browser.goto("https://a.test/")
+    assert await certificates.pass_through(1)
+    await frames(3)
+    assert [f.match for f in certificates.findings if f.source is None] == ["https://a.test/"]
+    assert len(certificates.findings) == 50
+
+
+def _shown(address, *refused, kind=_Browser):
+    browser = kind(*(refused or [address]))
+    browser.url = address
+    return browser
+
+
+@pytest.mark.asyncio
+async def test_every_window_is_opened_and_keeps_its_certificate_when_it_moves():
+    windows = [_shown(f"https://w{i}.test/") for i in range(MAX_POPUPS)]
+    certificates = RefusedCertificates(_Browser(), [])
+    assert await certificates.pass_through(5, windows)
+    windows[-1].url = "https://w.test/connexion"        # la page qui demande le mot de passe
+    assert all(window.accepted for window in windows)
+    assert "https://w.test/connexion" in {f.source for f in certificates.findings}
+
+
+class _Failed:
+    failure = "SEC_ERROR_UNKNOWN_ISSUER"
+
+    def __init__(self, frame):
+        self.frame = frame
+
+    def is_navigation_request(self):
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_session_watches_windows_and_frames_too():
+    page, window, frame = _shown("https://a.test/", "-"), _shown("https://w.test/"), _shown("https://cadre.test/", kind=_Frame)
+    page.main_frame, window.main_frame = object(), object()
+    page.frames = [page.main_frame, frame]
+    certificates = RefusedCertificates(page, [])
+    certificates.watch()
+    page.listeners["popup"](window)
+    window.listeners["requestfailed"](_Failed(window.main_frame))
+    page.listeners["requestfailed"](_Failed(frame))
+    await asyncio.sleep(0.05)
+    assert {f.source for f in certificates.on("https://a.test/")} == {"https://w.test/", "https://cadre.test/"}
+    assert not window.accepted and not frame.accepted       # c'est l'analyste qui décide
+    window.url, frame.closed = "https://ailleurs.test/", True
+    assert certificates.on("https://a.test/") == ()

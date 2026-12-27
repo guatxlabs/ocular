@@ -28,6 +28,8 @@ ORDINARY = "<title>Ordinaire</title><p>Une page ordinaire, avec assez de mots.</
 PAGES = {"/ordinaire": ORDINARY, "/connexion": LOGIN,
          "/tardif": ORDINARY + f"<script>setTimeout(() => location = '{BAD}/connexion', 2500)</script>",
          "/cadre": ORDINARY + f"<iframe src='{BAD}/connexion'></iframe>",
+         "/repart": ORDINARY + "<script>setTimeout(() => location = '/connexion', 1500)</script>",
+         "/fenetre-repart": ORDINARY + f"<script>window.open('{BAD}/repart')</script>",
          "/fenetre": ORDINARY + f"<script>window.open('{BAD}/connexion')</script>"}
 used = []
 
@@ -62,7 +64,7 @@ async def main():
             result, _ = await work()
         print(json.dumps({"name": name, "result": json.loads(result.model_dump_json())}), flush=True)
     plain = "http://localhost:8080"
-    urls = {"ordinaire": BAD, "connexion": BAD, "unique": plain, "tardif": plain, "cadre": plain, "fenetre": plain}
+    urls = {"ordinaire": BAD, "connexion": BAD, "unique": plain, "tardif": plain, "cadre": plain, "fenetre": plain, "fenetre-repart": plain}
     steps = [{"goto": f"{BAD}/connexion"}, {"capture": "vue"}]
     capture.validate_steps = lambda steps, **_: steps            # `localhost` y est interdit
     await asyncio.gather(*(one(name, lambda n=name, h=host: capture.capture_url(f"{h}/{n}")) for name, host in urls.items()),
@@ -91,7 +93,7 @@ def seen(tmp_path_factory) -> dict[str, dict]:
         capture_output=True, text=True, timeout=240)
     said = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
     found = {line["name"]: line["result"] for line in said}
-    assert len(found) == 7, done.stderr[-3000:]
+    assert len(found) == 8, done.stderr[-3000:]
     return found
 
 
@@ -135,8 +137,9 @@ def test_a_step_can_go_there(seen):
     assert result["dom"]["title"] == "Compte" and result["verdict"] == "suspicious"
 
 
-def test_a_window_is_opened_like_the_page(seen):
-    result = seen["fenetre"]
+@pytest.mark.parametrize("name", ["fenetre", "fenetre-repart"])
+def test_a_window_is_opened_like_the_page(seen, name):
+    result = seen[name]
     assert result["dom"]["title"] == "Ordinaire" and result["verdict"] == "suspicious"
     assert ("Password input field", f"{_BAD}/connexion") in {(f["rule"], f["source"]) for f in result["static_findings"]}
 

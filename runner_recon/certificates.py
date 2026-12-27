@@ -15,13 +15,14 @@ import asyncio
 import contextlib
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from engine.result import StaticFinding
 from engine.verdict import UNTRUSTED_CERTIFICATE
 from engine.wrapper import is_main_frame_navigation
+from runner_recon.observe import MAX_POPUPS, SOURCE_CHARS
 from runner_recon.report import GOTO_LEFT_THE_PAGE
 
 _TLS_ERROR_RE = re.compile(r"SEC_ERROR_|SSL_ERROR_|MOZILLA_PKIX_|ERR_CERT_")
@@ -37,8 +38,7 @@ _REASONS = {
     "MOZILLA_PKIX_ERROR_SELF_SIGNED_CERT": "signé par le site lui-même",
 }
 _MAX_IN_A_ROW = 3           # un site refusé peut mener à un autre
-_MAX_POPUPS = 3
-_MAX_FRAMES = 20
+_MAX_FRAMES = 40
 _MAX_FOUND = 50
 _ANSWER_S = 3.0
 _WARNING_S = 3.0            # `goto` échoue avant que l'avertissement soit affiché
@@ -49,16 +49,23 @@ _WARNING_JS = """() => {
   if (!document.documentURI.startsWith("about:certerror")) return document.documentURI.startsWith("about:neterror") ? {} : null;
   let code = "";
   try { code = String(document.getFailedCertSecurityInfo().errorCodeString); } catch (_) {}
-  return {address: location.href.slice(0, 2000), code};
+  // Sans les identifiants (`https://xxx@site`) : assez longs, ils repousseraient le nom du site hors de la coupe.
+  return {address: (location.protocol + "//" + location.host + location.pathname + location.search).slice(0, 2000), code};
 }"""
 _ACCEPT_JS = "async () => { await document.addCertException(true); location.reload(); }"
 
 
-def _host(address: str) -> str:
+def _site(address: str) -> str:
+    """Hôte et port : ce que vise un certificat."""
     try:
-        return urlsplit(address).netloc.lower()
+        parts = urlsplit(address)
+        return f"{parts.hostname}:{parts.port or 443}"
     except ValueError:
         return address
+
+
+def _is_window(place: Any) -> bool:
+    return not hasattr(place, "is_detached")        # propre aux cadres
 
 
 class RefusedCertificates:
@@ -69,44 +76,80 @@ class RefusedCertificates:
         self._firefox = engine == "camoufox"
         self._accepts = self._firefox and alone
         self._looks: set[asyncio.Task] = set()
-        self._found: dict[tuple[Optional[str], str, str], StaticFinding] = {}
+        # (document, site, raison) -> détection, et la fenêtre ou le cadre où on l'a vue (`None` : la page).
+        self._found: dict[tuple[int, str, str], tuple[StaticFinding, Any]] = {}
 
     @property
     def findings(self) -> tuple[StaticFinding, ...]:
-        return tuple(self._found.values())
+        return self._named(self._found.values())
 
     def on(self, address: str) -> tuple[StaticFinding, ...]:
-        """Ceux du site de `address` seulement : une session en visite plusieurs."""
-        return tuple(f for f in self._found.values() if _host(f.match) == _host(address))
+        """Ceux de ce qui est à l'écran seulement : une session visite plusieurs sites."""
+        def shown(site: str, place: Any) -> bool:
+            if place is None:
+                return site == _site(address)
+            if _is_window(place):
+                return not place.is_closed() and site == _site(str(place.url))
+            return not place.is_detached()
+        return self._named(entry for (_, site, _), entry in self._found.items() if shown(site, entry[1]))
+
+    @staticmethod
+    def _named(entries: Iterable[tuple[StaticFinding, Any]]) -> tuple[StaticFinding, ...]:
+        """Une fenêtre qui a changé d'adresse garde son certificat : le mot de passe est demandé plus loin."""
+        named = [finding if place is None or not _is_window(place)
+                 else finding.model_copy(update={"source": str(place.url or "popup")[:SOURCE_CHARS]}) for finding, place in entries]
+        return tuple({(f.match, f.context, f.source): f for f in named}.values())
 
     def watch(self) -> None:
         """Session : l'analyste peut passer un avertissement à la main. On note chacun dès qu'il s'affiche."""
+        self._watch(self._page)
+
+    def _watch(self, page: Any) -> None:
         def failed(request: Any) -> None:
-            if is_main_frame_navigation(self._page, request) and _TLS_ERROR_RE.search(str(request.failure or "")):
-                task = asyncio.create_task(self._shown())
-                self._looks.add(task)
-                task.add_done_callback(self._looks.discard)
-        self._page.on("requestfailed", failed)
+            if not (request.is_navigation_request() and _TLS_ERROR_RE.search(str(request.failure or ""))):
+                return
+            looks = self._shown(page) if is_main_frame_navigation(page, request) else self._shown_in_frames(page)
+            task = asyncio.create_task(looks)
+            self._looks.add(task)
+            task.add_done_callback(self._looks.discard)
+        page.on("requestfailed", failed)
+        page.on("popup", self._watch)
 
-    async def _shown(self) -> Optional[dict]:
+    async def _shown(self, page: Any) -> bool:
         until = time.monotonic() + _WARNING_S
-        while (warning := await self._warning(self._page)) is None and time.monotonic() < until:
+        while (warning := await self._warning(page)) is None and time.monotonic() < until:
             await asyncio.sleep(0.1)
-        if not warning or not warning.get("address"):
-            return None
-        self._note(str(warning["address"]), str(warning.get("code")))
-        return warning
+        return self._note(warning, None if page is self._page else page)
 
-    def _note(self, address: str, code: str, source: Optional[str] = None) -> None:
-        known = (source, _host(address), code)
-        if known in self._found or len(self._found) >= _MAX_FOUND:
-            return
+    async def _shown_in_frames(self, page: Any) -> None:
+        until = time.monotonic() + _WARNING_S
+        while not await self._note_frames([page]) and time.monotonic() < until:
+            await asyncio.sleep(0.1)
+
+    async def _note_frames(self, pages: Sequence[Any]) -> bool:
+        framed = [frame for page in pages for frame in list(getattr(page, "frames", None) or [])
+                  if frame != getattr(page, "main_frame", None)][:_MAX_FRAMES]
+        warnings = await asyncio.gather(*map(self._warning, framed))
+        return any([self._note(warning, frame) for frame, warning in zip(framed, warnings)])
+
+    def _note(self, warning: Optional[dict], place: Any = None) -> bool:
+        """`False` : ce n'est pas un certificat refusé."""
+        if not warning or not warning.get("address"):
+            return False
+        address, code = str(warning["address"]), str(warning.get("code"))
+        known = (id(place), _site(address), code)
+        if known in self._found:
+            return True
+        if len(self._found) >= _MAX_FOUND:          # la page passe avant ses cadres, le récent avant l'ancien
+            del self._found[next((key for key, (_, at) in self._found.items() if at is not None), next(iter(self._found)))]
         code = code if _CODE_RE.fullmatch(code) else ""
         reason = _REASONS.get(code) or (f"refusé ({code})" if code else "refusé")
-        self._found[known] = StaticFinding(rule=UNTRUSTED_CERTIFICATE, severity="medium", match=address[:200], line=0,
-                                           context=f"certificat {reason} : le navigateur avertit avant d'ouvrir ce site",
-                                           source=source)
+        self._found[known] = StaticFinding(
+            rule=UNTRUSTED_CERTIFICATE, severity="medium", match=address[:200], line=0,
+            context=f"certificat {reason} : le navigateur avertit avant d'ouvrir ce site",
+            source=None if place is None else address[:SOURCE_CHARS]), place
         self._console.append({"level": "warning", "text": f"certificat {reason}"})
+        return True
 
     async def _warning(self, place: Any) -> Optional[dict]:
         with contextlib.suppress(Exception):            # page qui part, cadre détaché
@@ -122,9 +165,9 @@ class RefusedCertificates:
         if not self._firefox:
             if not (code := re.search(r"ERR_CERT_[A-Z_]{1,60}", said)):
                 return None
-            self._note(str(getattr(self._page, "url", "") or ""), code.group())
+            self._note({"address": str(getattr(self._page, "url", "") or "") or "?", "code": code.group()})
             return False
-        return await self._pass(self._page, timeout) if await self._shown() else None
+        return await self._pass(self._page, timeout) if await self._shown(self._page) else None
 
     async def pass_through(self, timeout: float, popups: Sequence[Any] = ()) -> bool:
         """La page, ou une fenêtre qu'elle a ouverte, bute-t-elle sur un avertissement ? `True` :
@@ -133,13 +176,10 @@ class RefusedCertificates:
             return False
         until = time.monotonic() + timeout
         opened = False
-        for place in (self._page, *popups[:_MAX_POPUPS]):
+        pages = [self._page, *popups[:MAX_POPUPS]]
+        for place in pages:
             opened |= await self._pass(place, max(0.1, until - time.monotonic()))
-        framed = [frame for page in (self._page, *popups[:_MAX_POPUPS]) for frame in list(getattr(page, "frames", None) or [])
-                  if frame != getattr(page, "main_frame", None)][:_MAX_FRAMES]
-        for warning in await asyncio.gather(*map(self._warning, framed)):
-            if warning and warning.get("address"):      # le cadre lui-même n'a plus d'adresse
-                self._note(str(warning["address"]), str(warning.get("code")), str(warning["address"]))
+        await self._note_frames(pages)
         return opened
 
     async def _pass(self, page: Any, timeout: float) -> bool:
@@ -149,11 +189,10 @@ class RefusedCertificates:
             warning = await self._warning(page)
             if not warning or not warning.get("address"):
                 return opened
-            address = str(warning["address"])
-            self._note(address, str(warning.get("code")), None if page is self._page else address)
-            if not self._accepts or (address, warning.get("code")) == before:       # l'accepter n'a rien changé
+            self._note(warning, None if page is self._page else page)
+            if not self._accepts or warning == before:       # l'accepter n'a rien changé
                 return opened
-            before = address, warning.get("code")
+            before = warning
             try:
                 async with page.expect_navigation(wait_until="domcontentloaded",
                                                   timeout=1000 * max(0.1, until - time.monotonic())):
