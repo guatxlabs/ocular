@@ -83,6 +83,54 @@ async def test_a_worker_that_never_shows_its_code_is_counted(monkeypatch):
     assert seen.dropped == 1 and not obs._workers and seen.yara.report().exhausted
 
 
+class _Maker(_Frame):
+    """Le document qui a fabriqué le worker : lui répond encore."""
+    def __init__(self, code, url="https://page.test/a"):
+        super().__init__(url, "")
+        self.code = code
+
+    async def evaluate(self, js, *args):
+        if isinstance(self.code, Exception):
+            raise self.code
+        return self.code if isinstance(self.code, _Raw) else [args[0][0], len(self.code), self.code]
+
+
+async def _run_brief_worker(*frames, url="blob:https://page.test/1", chromium=False):
+    page, obs = _Page(), PageObserver(NetworkCapture(), pierce=chromium)
+    page.main_frame = _Frame(page.url, "")
+    obs.attach(page)
+    page.frames = list(frames)
+    page.fire("worker", _Worker(RuntimeError("Worker was closed"), url=url))
+    await asyncio.sleep(0.05)
+    page.frames = []                    # seul le code du worker est jugé ici
+    return await obs.finish(2)
+
+
+@pytest.mark.parametrize("code", ["postMessage(navigator.language)", "self.onmessage = e => { self.close() }",
+                                  "c.fillText(String.fromCharCode(9654), 0, 0); this.x = a[b]"])
+async def test_the_code_of_a_worker_already_gone_is_read_from_its_page(code):
+    seen = await _run_brief_worker(_Maker(RuntimeError("autre"), "https://autre.test/"), _Maker(code))
+    (script,) = seen.scripts
+    assert script.worker and script.sha256 == "sha256:" + hashlib.sha256(code.encode()).hexdigest()
+    assert seen.dropped == 0 and not seen.yara.report().exhausted
+
+
+@pytest.mark.parametrize("code", [
+    RuntimeError("effacé"), "importScripts('blob:https://page.test/2')", "self['imp' + 'ortScripts'](u)", "eval(u)",
+    "self['\\x69mportScripts'](u)", "self[atob(n)](u)", "onmessage = e => self[e.data[0]](e.data[1])",
+    "const g = self; g[n](u)", "(function () { return this })()[n](u)", _Raw(["x", 1]),
+])
+async def test_a_brief_worker_that_may_load_more_is_never_cleared(code):
+    seen = await _run_brief_worker(_Maker(code))
+    assert seen.scripts == [] and seen.dropped == 1 and seen.yara.report().exhausted
+
+
+@pytest.mark.parametrize("how", [{"url": "https://page.test/w.js"}, {"chromium": True}])
+async def test_a_page_is_only_asked_for_what_it_made_and_where_it_cannot_lie(how):
+    seen = await _run_brief_worker(_Maker("1"), **how)
+    assert seen.scripts == [] and seen.dropped and seen.yara.report().exhausted
+
+
 async def test_a_mute_worker_is_counted_once_and_does_not_hold_the_capture(monkeypatch):
     seen, _, _ = await asyncio.wait_for(
         _run_worker(monkeypatch, _Worker("muet"), _BODY_TIMEOUT_S=0.01, _FRAME_TIMEOUT_S=0.05), 2)

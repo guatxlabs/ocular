@@ -44,6 +44,8 @@ for (const name of ["ferme", "arrete", "blob"]) {
                              : "/" + name + ".js";
   const w = new Worker(url); w.onmessage = () => w.terminate();
 }
+const bref = new Worker(URL.createObjectURL(new Blob(["onmessage = () => { postMessage('bref'); }"])));
+bref.onmessage = () => bref.terminate(); bref.postMessage(1);
 new Worker("/parle-ferme.js"); new SharedWorker("/parle-partage.js");
 new SharedWorker("/partage.js");
 navigator.serviceWorker.register("/service.js");
@@ -257,6 +259,12 @@ def test_worker_code_is_read(results, tier):
     assert scripts["/w.js"]["sha256"] and "Base64 decode" in scripts["/lib.js"]["rules"]
     (blob,) = [s for s in results[tier]["scripts"] if s["url"].startswith("blob:") and s["rules"]]
     assert blob["sha256"] and "Dynamic code evaluation" in blob["rules"]
+
+
+@pytest.mark.parametrize("tier", ["batch", "session"])
+def test_the_code_of_a_worker_gone_in_a_blink_is_read(results, tier):
+    size = len("onmessage = () => { postMessage('bref'); }")
+    assert [s["size"] for s in results[tier]["scripts"] if s["url"].startswith("blob:") and s["size"] == size and s["sha256"]]
 
 
 @pytest.mark.parametrize("tier", ["batch", "session"])

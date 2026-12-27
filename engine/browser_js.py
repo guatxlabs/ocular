@@ -460,6 +460,18 @@ WORKER_SOURCES_JS = """async (maxBytes) => {
   return [out, missing];
 }"""
 
+# Le même code, lu depuis la page qui l'a fabriqué : `[adresse, taille, texte]`, un caractère par octet.
+# Pas de `subarray` : Firefox l'interdit ici, sur des octets qui appartiennent à la page.
+PAGE_BLOB_JS = """async ([url, maxBytes]) => {
+  const blob = await (await fetch(url)).blob();
+  if (blob.size > maxBytes) return [url, blob.size, null];
+  const reader = new FileReader();
+  const read = new Promise((done, failed) => { reader.onload = done; reader.onerror = failed; });
+  reader.readAsBinaryString(blob);
+  await read;
+  return [url, blob.size, reader.result];
+}"""
+
 # Parcourt la page PAS À PAS (attente à chaque palier -> déclenche le lazy-load),
 # pause en bas, retour en haut. Tout est `await` -> `page.evaluate` ne rend la
 # main qu'à la FIN du parcours. Borné (hauteur + nombre de pas).

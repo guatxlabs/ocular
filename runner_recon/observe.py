@@ -19,13 +19,14 @@ import asyncio
 import contextlib
 import hashlib
 import os
+import re
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple, Optional
 from urllib.parse import urlsplit
 
-from engine.browser_js import SHADOW_HTML_JS, WORKER_SOURCES_JS, WORKER_URLS_JS, shadow_html
+from engine.browser_js import PAGE_BLOB_JS, SHADOW_HTML_JS, WORKER_SOURCES_JS, WORKER_URLS_JS, shadow_html
 from engine.downloads import fingerprint, identify, is_smuggled
 from engine.result import Download, ScriptInfo
 from engine.static import analyze_html
@@ -38,6 +39,10 @@ _MAX_READING = 2 * MAX_DOWNLOADS
 MAX_SCRIPTS = 150   # mesuré : ~140 sur la page d'accueil d'un grand site d'annonces
 MAX_POPUPS = 5
 MAX_FRAMES = 20
+_MAX_MAKERS = 3         # documents à qui demander le code d'un worker
+# Ce code en charge peut-être un autre : il le nomme, l'écrit en échappements, ou prend l'objet global
+# autrement que par un nom en clair (`self[nom]`, `const g = self`).
+_LOADS_MORE = re.compile(r"import|eval|Function|constructor|\\[ux0-7]|\b(?:self|this|globalThis)\b(?!\s*\.\s*[\w$])")
 MAX_WORKERS = 20        # vivants en même temps
 _MAX_WORKER_URLS = 500  # requêtes de workers retenues, toutes sources confondues
 _WORKER_POLL_S = 1.0
@@ -390,14 +395,42 @@ class PageObserver:
             self._capture.note(url, "", "worker", initiator=initiator)
 
     async def _read_worker_code(self, worker: Any) -> None:
-        while worker in self._unread_workers:
-            try:
-                await self._read_worker_sources(worker)
-            except asyncio.TimeoutError:          # occupé : `finish` compte ce qui manque
-                continue
-            except Exception:  # noqa: BLE001 - terminé avant d'avoir répondu
-                self._skip()
-            self._unread_workers.discard(worker)
+        # Demandé des deux côtés à la fois : bien des workers finissent en moins d'une seconde.
+        from_page = asyncio.ensure_future(self._code_from_page(str(worker.url)))
+        try:
+            while worker in self._unread_workers:
+                try:
+                    await self._read_worker_sources(worker)
+                except asyncio.TimeoutError:          # occupé : `finish` compte ce qui manque
+                    continue
+                except Exception:  # noqa: BLE001 - terminé avant d'avoir répondu
+                    code = await from_page
+                    if code is None:
+                        self._skip()
+                    else:
+                        self._keep_worker_script(*code)
+                self._unread_workers.discard(worker)
+        finally:
+            from_page.cancel()
+
+    async def _code_from_page(self, url: str) -> Optional[tuple[str, int, str, int]]:
+        """Le code d'un worker fabriqué dans la page, tant qu'elle ne l'a pas effacé. `None` : illisible, ou
+        il en charge peut-être un autre, qu'on n'aurait pas lu.
+
+        Jamais dans Chromium : on y lit avec le `fetch` de la page, qui rendrait le code qu'elle veut."""
+        if self._pierce or not url.startswith("blob:"):
+            return None
+        origin = "/".join(url[len("blob:"):].split("/")[:3]) + "/"
+        frames = [frame for page in [self._page, *self._popups] if page is not None for frame in page.frames]
+        makers = [frame for frame in frames if str(frame.url).startswith(origin)] or frames[:1]
+        room = min(_MAX_WORKER_SCRIPT_BYTES, _MAX_WORKER_SCRIPTS_TOTAL_BYTES - self._worker_script_bytes)
+        asked = [asyncio.wait_for(frame.evaluate(PAGE_BLOB_JS, [url, max(0, room)]), _BODY_TIMEOUT_S)
+                 for frame in makers[:_MAX_MAKERS]]
+        for answer in await asyncio.gather(*asked, return_exceptions=True):
+            if isinstance(answer, list) and len(answer) == 3 and isinstance(answer[2], str) \
+                    and not _LOADS_MORE.search(answer[2]):
+                return url, answer[1], answer[2], max(0, room)
+        return None
 
     async def _read_worker_sources(self, worker: Any) -> None:
         async with self._worker_reads:
