@@ -126,6 +126,13 @@ def reuse_seconds() -> int:
     return _env_int("OCULAR_REUSE_SECONDS", 3600, minimum=0)
 
 
+def dns_watch_enabled() -> bool:
+    """Un service qui n'atteint plus son DNS s'arrête pour que Docker le relance (cf.
+    `engine.dns_health`). OFF hors du compose : sans politique de redémarrage, il
+    resterait arrêté."""
+    return os.environ.get("OCULAR_DNS_WATCH", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
 def preflight_enabled() -> bool:
     """Contrôle de connexion avant d'ouvrir un navigateur (cf. `broker.preflight`).
     ON par défaut ; `OCULAR_PREFLIGHT=0` pour le couper."""
@@ -450,8 +457,9 @@ def sandbox_socket() -> str:
 
 def egress_socket() -> str:
     """Socket Unix du filtre de sortie. Côté service (`engine.egress_service`), où
-    écouter ; côté runner, par où sortir — le conteneur n'a alors aucun réseau. Vide :
-    le filtre tourne dans le conteneur du navigateur."""
+    écouter ; côté runner, par où sortir — le conteneur n'a alors aucun réseau ; côté web
+    et broker, à qui demander si le DNS répond. Vide : le filtre tourne dans le conteneur
+    du navigateur."""
     return os.environ.get("OCULAR_EGRESS_SOCKET", "").strip()
 
 

@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from engine.ssrf import resolve_allowed_ip
+from engine.ssrf import DnsResolutionError, resolve_allowed_ip
 from ocular_settings import llm_allow_internal, llm_base_url, llm_model
 from web.internal_http import CaptureError as _CaptureError
 
@@ -191,7 +191,10 @@ def _resolve_llm_pin(base: str, allow_internal: bool) -> tuple[str, str, bool]:
             raise _CaptureError(f"résolution LLM impossible: {exc}") from exc
         pinned = infos[0][4][0] if infos else None
     else:
-        pinned = resolve_allowed_ip(host, port)  # None si interne/échec
+        try:
+            pinned = resolve_allowed_ip(host, port)  # None si interne ou inconnu
+        except DnsResolutionError as exc:
+            raise _CaptureError(f"résolution LLM impossible: {exc}") from exc
 
     if not pinned:
         raise _CaptureError(

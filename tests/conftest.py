@@ -45,6 +45,15 @@ def _single_worker(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_dns_probe(request, monkeypatch):
+    """Le filtre de sortie sonde son DNS quand un nom ne se résout pas : un test unitaire
+    n'interroge pas celui de la machine. Ses propres tests donnent leurs serveurs."""
+    if request.node.get_closest_marker("integration") is None:
+        import engine.dns_health
+        monkeypatch.setattr(engine.dns_health, "servers", lambda path="": [])
+
+
+@pytest.fixture(autouse=True)
 def _no_preflight(monkeypatch):
     """Le broker se connecte au site avant d'ouvrir un navigateur : aucun test
     unitaire ne sort sur le réseau. Ses propres tests injectent leurs connexions."""

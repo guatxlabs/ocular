@@ -391,6 +391,17 @@ def test_the_egress_filter_sits_alone_on_its_network():
         assert not [ln for ln in lines if "egress" in ln]
 
 
+def test_every_service_that_resolves_names_follows_the_dns_of_the_host():
+    """Sans ces trois réglages, un service garde le DNS qu'avait l'hôte à son démarrage.
+    `restart` compris : c'est lui qui relance un service qui s'arrête exprès."""
+    for service in ("web", "broker", "egress"):
+        block = _compose_service_block(service)
+        assert 'OCULAR_DNS_WATCH: "${OCULAR_DNS_WATCH:-1}"' in block and "restart: unless-stopped" in block
+        assert 'OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"' in block
+    for service in ("web", "broker"):
+        assert "- ocular-egress:/run/ocular-egress:ro" in _compose_service_block(service)
+
+
 def test_the_volumes_named_to_docker_are_those_of_the_compose():
     """`sandbox` monte ce volume par son nom dans les captures : renommé d'un seul côté,
     Docker en créerait un vide et plus aucune page ne s'ouvrirait."""

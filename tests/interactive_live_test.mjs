@@ -120,7 +120,7 @@ assert.match(shown, /tour précédent/,
 
 // 4) une session privée de son filtre, ou de son navigateur, le dit en direct.
 assert.doesNotMatch(shown, /nouvelle session pour un résultat complet/);
-for (const [cause, said] of [['no_egress', /filtre de sortie a été perdu/], ['browser_failed', /navigateur s'est arrêté/]]) {
+for (const [cause, said] of [['no_egress', /filtre de sortie a été perdu/], ['no_dns', /DNS ne répondait plus/], ['browser_failed', /navigateur s'est arrêté/]]) {
   incomplete = cause;
   await until(`panne dite en direct : ${cause}`, () => said.test(screen())
     && /nouvelle session pour un résultat complet/.test(screen()));

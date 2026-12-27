@@ -86,7 +86,7 @@ def _drive_run_forever(monkeypatch, seed, on_job=None, on_cmd=None):
 
     monkeypatch.setattr(main.redis.Redis, "from_url", staticmethod(lambda _url: r))
     for name in ("_start_reaper", "_start_gc", "_start_sweeper", "_start_session_cmds"):
-        monkeypatch.setattr(main, name, lambda _client: None)
+        monkeypatch.setattr(main, name, lambda *_: None)
     monkeypatch.setattr(main, "sweep_orphans", lambda _reg: 0)
 
     processed = []

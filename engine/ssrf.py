@@ -97,7 +97,7 @@ def resolve_allowed_ip(host: str, port: int = 0) -> str | None:
     """Primitive de PINNING egress : résout `host` (littéral IP géré
     directement, sinon `socket.getaddrinfo`) et retourne la **première** IP
     résolue qui est `is_ip_allowed`, sous forme de `str`, ou `None` si aucune
-    IP autorisée n'a pu être obtenue (littéral interdit, échec DNS, ou
+    IP autorisée n'a pu être obtenue (littéral interdit, nom inconnu, ou
     toutes les IP résolues sont internes).
 
     C'est cette fonction que le garde egress doit appeler juste avant
@@ -105,6 +105,9 @@ def resolve_allowed_ip(host: str, port: int = 0) -> str | None:
     exactement à l'IP renvoyée (jamais de re-résolution) : la résolution au
     plus près de la connexion + le pinning sur cette IP défait le
     DNS-rebinding.
+
+    Serveur DNS injoignable : `DnsResolutionError`. Ce n'est pas un refus, et rien n'a
+    été appris sur l'hôte.
     """
     try:
         literal = ipaddress.ip_address(host)
@@ -116,7 +119,9 @@ def resolve_allowed_ip(host: str, port: int = 0) -> str | None:
 
     try:
         infos = socket.getaddrinfo(host, port or None)
-    except socket.gaierror:
+    except socket.gaierror as exc:
+        if exc.errno == socket.EAI_AGAIN:
+            raise DnsResolutionError(f"résolution DNS impossible: {host!r}") from exc
         return None
 
     for _family, _type, _proto, _canon, sockaddr in infos:

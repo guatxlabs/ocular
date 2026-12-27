@@ -269,6 +269,7 @@ const START_FAILURES = new Map([
 // Ce qu'une session en cours a perdu (`incomplete` de /live).
 const LIVE_LOSSES = new Map([
   ['no_egress', 'Le filtre de sortie a été perdu : des éléments de la page manquent.'],
+  ['no_dns', 'Le DNS ne répondait plus : des éléments de la page manquent. Recharge-la dans une minute.'],
   ['browser_failed', 'Le navigateur s\'est arrêté, ou la page s\'est fermée.'],
 ]);
 

@@ -13,7 +13,8 @@ from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlsplit
 
-from engine.ssrf import resolve_allowed_ip
+from engine.dns_health import DnsHealth, is_name
+from engine.ssrf import DnsResolutionError, resolve_allowed_ip
 from ocular_logging import get_logger
 
 logger = get_logger("egress_guard")
@@ -140,7 +141,9 @@ class EgressGuard:
         self,
         connect_timeout: float = _DEFAULT_CONNECT_TIMEOUT,
         idle_timeout: float = _DEFAULT_IDLE_TIMEOUT,
+        health: DnsHealth | None = None,
     ) -> None:
+        self.health = health or DnsHealth()
         self._server: asyncio.AbstractServer | None = None
         self._connect_timeout = connect_timeout
         self._idle_timeout = idle_timeout
@@ -152,6 +155,8 @@ class EgressGuard:
         self._clients: dict[int, _Client] = {}
         self._listener: socket.socket | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        self._lookups: set[asyncio.Future[str | None]] = set()
+        self._giving_up = False
 
     async def _resolve(self, host: str, port: int) -> str | None:
         client = _CLIENT.get()
@@ -247,6 +252,14 @@ class EgressGuard:
             if not client.connections:
                 self._clients.pop(group, None)
 
+    async def give_up(self) -> None:
+        """Avant de s'arrêter faute de DNS : dit pourquoi à qui attend encore un nom, au lieu
+        de lui couper la ligne."""
+        self._giving_up = True
+        for lookup in list(self._lookups):
+            lookup.cancel()
+        await asyncio.sleep(0.2)
+
     async def stop(self) -> None:
         if self._dns is not None:
             self._dns.shutdown(wait=False, cancel_futures=True)
@@ -304,6 +317,11 @@ class EgressGuard:
             await self._handle_connect(reader, writer, target)
             return
 
+        if (method, target) == ("GET", "/dns"):        # cf. `engine.dns_health.filter_resolves`
+            alive = await self.health.check()
+            await self._send_status(writer, *((204, "No Content") if alive else (503, "Service Unavailable")))
+            return
+
         if target.lower().startswith(("http://", "https://")):
             await self._handle_absolute_http(reader, writer, method, target, line)
             return
@@ -322,10 +340,8 @@ class EgressGuard:
         # CONNECT n'a pas de corps ; on draine les en-têtes (souvent absents/inutiles).
         await self._read_headers(reader)
 
-        ip = await self._resolve(host, port)
+        ip = await self._allowed_ip(writer, host, port)
         if ip is None:
-            logger.warning("egress blocked host=%s", host[:255])
-            await self._send_status(writer, 403, "Forbidden")
             return
 
         try:
@@ -365,10 +381,8 @@ class EgressGuard:
             await self._send_status(writer, 411, "Length Required")
             return
 
-        ip = await self._resolve(host, port)
+        ip = await self._allowed_ip(writer, host, port)
         if ip is None:
-            logger.warning("egress blocked host=%s", host[:255])
-            await self._send_status(writer, 403, "Forbidden")
             return
 
         try:
@@ -393,6 +407,29 @@ class EgressGuard:
             return
 
         await self._relay(reader, writer, upstream_reader, upstream_writer, request_body=int(length))
+
+    async def _allowed_ip(self, writer: asyncio.StreamWriter, host: str, port: int) -> str | None:
+        """Adresse où se connecter ; `None` : refus déjà répondu. Un DNS en panne n'est pas
+        un blocage : le journal des blocages sert à repérer les pages qui visent l'interne."""
+        lookup = asyncio.ensure_future(self._resolve(host, port))
+        self._lookups.add(lookup)
+        lookup.add_done_callback(self._lookups.discard)
+        try:
+            ip = await lookup
+        except (DnsResolutionError, asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            if isinstance(exc, asyncio.CancelledError) and not self._giving_up:
+                raise
+            # Le DNS est-il en panne, ou seulement celui de ce site ?
+            lost = self._giving_up or not await self.health.check()
+            logger.warning("egress dns failure host=%s dns_lost=%s", host[:255], lost)
+            await self._send_status(writer, 502, "DNS Unreachable" if lost else "Bad Gateway")   # cf. DNS_LOST
+            return None
+        if ip is None:
+            logger.warning("egress blocked host=%s", host[:255])
+            await self._send_status(writer, 403, "Forbidden")
+        elif is_name(host):
+            self.health.seen()
+        return ip
 
     # -- primitives ------------------------------------------------------
 

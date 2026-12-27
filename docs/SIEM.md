@@ -134,6 +134,8 @@ n'acceptait de connexion : aucun navigateur n'a été ouvert (`OCULAR_PREFLIGHT=
 même). `code: "interrupted"` : le broker a redémarré pendant la capture, soumettre l'URL de nouveau.
 `code: "no_egress"` : la capture n'a pas pu joindre le service `egress`, rien n'a été demandé au site.
 C'est une panne d'Ocular (`docker compose logs egress`), à corriger avant de soumettre de nouveau.
+`code: "no_dns"` : aucun nom de site ne pouvait être résolu, même après une minute d'attente. Rien n'est
+dit du site ; vérifier le réseau de l'hôte, puis soumettre de nouveau.
 `code: "browser_failed"` : le navigateur ne s'est pas ouvert, ou s'est arrêté avant toute réponse du
 site. Soumettre de nouveau ; si toutes les captures finissent ainsi, voir `docker compose logs broker`.
 
@@ -146,6 +148,7 @@ et son verdict n'est jamais `benign` :
 | `browser_failed` | navigateur arrêté, ou page qui s'est fermée, pendant la capture |
 | `page_unreadable` | page figée : le document final n'a pas pu être lu |
 | `no_egress` | service `egress` perdu pendant la capture |
+| `no_dns` | DNS injoignable pendant la capture : des éléments de la page manquent |
 | `unconfirmed` | mode `light` : rien trouvé, mais rien de confirmé (§5) |
 
 Une page peut provoquer les deux premiers exprès, pour cacher la suite : à regarder en session

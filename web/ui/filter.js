@@ -391,6 +391,7 @@ export function truncationNotice(truncation) {
 const INCOMPLETE_LABELS = new Map([
   ['browser_failed', 'le navigateur s\'est arrêté, ou la page s\'est fermée, pendant la capture'],
   ['no_egress', 'le filtre de sortie a été perdu pendant la capture'],
+  ['no_dns', 'le DNS ne répondait plus pendant la capture, des éléments de la page manquent'],
   ['page_unreadable', 'la page s\'est figée, son document final n\'a pas pu être lu'],
 ]);
 

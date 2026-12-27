@@ -82,6 +82,11 @@ services:
       OCULAR_MAX_PENDING_PER_ANALYST: "${OCULAR_MAX_PENDING_PER_ANALYST:-500}"
       # Âge maximal (s) d'un résultat redonné à un LOT à la place d'une capture.
       OCULAR_REUSE_SECONDS: "${OCULAR_REUSE_SECONDS:-3600}"
+      # Docker fige les serveurs DNS d'un conteneur à son démarrage. Quand l'hôte en
+      # change (VPN, autre réseau), le service redémarre seul, une fois que le filtre de
+      # sortie résout de nouveau. "0" pour l'éviter, cf. docs/DEPLOY-SECURITY.md §2.8.
+      OCULAR_DNS_WATCH: "${OCULAR_DNS_WATCH:-1}"
+      OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
@@ -116,7 +121,8 @@ services:
       # le broker.
       - ocular-artifacts:/artifacts
       - ocular-saved:/saved              # web LIT/ÉCRIT les analyses sauvegardées
-    depends_on: [redis]
+      - ocular-egress:/run/ocular-egress:ro   # demander si le DNS répond, rien d'autre
+    depends_on: [redis, egress]
     networks:
       - default          # redis
       - ocular-sessions  # vestigial : le proxy interactif passe désormais par
@@ -190,6 +196,9 @@ services:
       OCULAR_WEBHOOK_URL: "${OCULAR_WEBHOOK_URL:-}"
       OCULAR_WEBHOOK_SECRET: "${OCULAR_WEBHOOK_SECRET:-}"
       OCULAR_WEBHOOK_ALLOW_INSECURE: "${OCULAR_WEBHOOK_ALLOW_INSECURE:-}"
+      # Voir le service `web`. Les captures en cours vont au bout avant le redémarrage.
+      OCULAR_DNS_WATCH: "${OCULAR_DNS_WATCH:-1}"
+      OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"
     # Ni socket Docker, ni client Docker : c'est ici qu'on lit des résultats hostiles et
     # qu'on sort sur Internet. Les conteneurs se demandent au service `sandbox`.
     read_only: true
@@ -201,6 +210,7 @@ services:
     cpus: "1.0"
     volumes:
       - ocular-sandbox:/run/ocular-sandbox:ro      # socket du service `sandbox`
+      - ocular-egress:/run/ocular-egress:ro        # demander si le DNS répond, rien d'autre
       - ocular-artifacts:/artifacts                # broker ÉCRIT les artefacts
     depends_on: [redis, sandbox, egress]
     networks:
@@ -273,6 +283,8 @@ services:
     restart: unless-stopped
     environment:
       OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"
+      # DNS perdu (l'hôte en a changé) : le service redémarre pour prendre le nouveau.
+      OCULAR_DNS_WATCH: "${OCULAR_DNS_WATCH:-1}"
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]

@@ -13,7 +13,7 @@ Verdict = Literal["benign", "suspicious", "malicious", "unknown"]
 # Pourquoi une capture n'est pas allée au bout : navigateur mort ou page fermée, filtre de
 # sortie perdu, ou page figée dont le document final n'a pas pu être lu. `unconfirmed` : le
 # navigateur léger n'a rien trouvé, mais un site peut le reconnaître (cf. `broker.light`).
-Incomplete = Literal["browser_failed", "no_egress", "page_unreadable", "unconfirmed"]
+Incomplete = Literal["browser_failed", "no_egress", "no_dns", "page_unreadable", "unconfirmed"]
 # Pourquoi une page vue par le navigateur léger mérite une capture complète.
 Doubt = Literal["no_result", "no_text", "suspicious", "unreadable", "http_error", "password_field",
                 "download", "other_site", "high_score", "unread_body"]

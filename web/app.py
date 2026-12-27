@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import threading
 import time
 import uuid
@@ -29,6 +30,7 @@ from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
 from engine.artifacts import ref_to_filename, store_blobs
+from engine.dns_health import start_watch
 from engine.ssrf import validate_capture_url
 from engine.steps import StepValidationError, validate_steps
 from engine.summary import summarize
@@ -64,7 +66,15 @@ from web.models import (
 )
 from web.submissions import Refused, check_url, enqueue, new_job_id, reuse, submit_batch, url_to_open
 
-app = FastAPI(title="Ocular")
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # uvicorn s'arrête proprement sur SIGTERM, puis le service est relancé.
+    start_watch(lambda: os.kill(os.getpid(), signal.SIGTERM))
+    yield
+
+
+app = FastAPI(title="Ocular", lifespan=_lifespan)
 log = get_logger("web")
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"

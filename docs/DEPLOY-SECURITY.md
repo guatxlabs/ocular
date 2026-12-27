@@ -358,7 +358,7 @@ Le périmètre stable, c'est **la ou les bases de `default-address-pools`** que 
 
 ### 2.2 Egress DNS (HIGH)
 Le filtre résout **chaque** nom demandé (même ceux qu'il va bloquer) via le resolver du conteneur `egress` → une page hostile peut **exfiltrer par requêtes DNS** (`<données>.exfil.attaquant.com`) et sonder des noms internes, **même si le CONNECT TCP est ensuite refusé**.
-**À faire :** donner au service `egress` un resolver contrôlé (loguant/allowlistant), par `dns:` dans le compose : c'est lui, et lui seul, qui résout pour les pages. Non fermable en Python seul.
+**À faire :** donner au service `egress` un resolver contrôlé (loguant/allowlistant), par `dns:` dans le compose (qu'il réponde ou refuse la question `NS .` : muet, il serait pris pour une panne) : c'est lui, et lui seul, qui résout pour les pages. Non fermable en Python seul.
 
 ### 2.3 Isolation inter-sessions & VNC — ✅ FERMÉ DANS LE CODE (2026-07-18)
 Chaque session interactive vit désormais sur son **propre réseau docker**
@@ -500,6 +500,8 @@ echo "OCULAR_DOCKER_GID=965" >> deploy/.env
 En cas de mauvaise valeur, **l'échec est bruyant et sans risque de sécurité** : aucune capture ni session ne démarre, et rien ne repasse root.
 
 **En cas de panne d'un service.** `sandbox` redémarré : les captures en cours échouent avec une erreur nommée, leurs conteneurs sont retirés ; les suivantes restent en file jusqu'à son retour. `egress` redémarré : les connexions ouvertes sont coupées, les suivantes attendent jusqu'à 5 s son retour. `broker` arrêté : `sandbox` retire les conteneurs qu'il avait demandés.
+
+**Quand l'hôte change de DNS** (VPN, autre réseau). Docker recopie les serveurs DNS de l'hôte au démarrage d'un conteneur, jamais ensuite. `egress` sonde le sien toutes les 10 s ; perdu depuis 15 s, il s'arrête et Docker le relance avec les nouveaux. `web` et `broker` font de même une fois que `egress` résout de nouveau, le `broker` après ses captures en cours. Tout est revenu en une minute environ. Entre-temps, les captures attendent ; au-delà, elles finissent en erreur `no_dns`. Une session ouverte est coupée le temps que `web` redémarre. Hôte hors ligne : seul `egress` redémarre, une fois par minute. `OCULAR_DNS_WATCH=0` coupe ces redémarrages. La sonde demande les serveurs de la racine : aucun nom de site n'y figure.
 
 **Note `redis` — changement de comportement assumé.** Redis n'a jamais eu de volume : sa RDB s'écrivait sur le rootfs du conteneur (perdue à chaque recréation, conservée sur simple `restart`). Elle vit désormais sur un **tmpfs**, donc **en RAM** : les sessions ne survivent plus à un `restart` du conteneur redis. C'est délibéré — Redis porte les **secrets de session en clair**, qui n'ont pas à toucher le disque. Le `mode=1777` du tmpfs est **obligatoire** (redis tourne en uid 999, un tmpfs Docker est root:root 0755 par défaut) : sans lui, la première sauvegarde échoue et redis bascule en `MISCONF`, **refusant tout write** quelques minutes après le démarrage. Gardé par `tests/test_deploy_images.py`.
 

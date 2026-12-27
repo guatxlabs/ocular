@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import IO, Any, Optional
 from urllib.parse import urljoin
 
+from broker import filter_dns
 from bus.queue import Job
 from engine import domain_intel
+from engine.dns_health import EXIT_DNS_UNREACHABLE, DnsUnreachable
 from engine.egress_relay import EXIT_FILTER_UNREACHABLE, FilterUnreachable
 from engine.result import OcularResult
 from engine.triage import compute_triage
@@ -200,6 +202,16 @@ def _order(job: Job) -> tuple[str, bytes | None]:
 
 
 def run_job(job: Job) -> str:
+    try:
+        return _run_once(job)
+    except DnsUnreachable:
+        # Le filtre redémarre avec le DNS de l'hôte. Rien n'a été vu du site : on rejoue.
+        if not filter_dns.FILTER_DNS.ready([job.url or ""]):
+            raise
+    return _run_once(job)
+
+
+def _run_once(job: Job) -> str:
     kind, stdin = _order(job)
     log.info("runner launch job_id=%s kind=%s", job.job_id, kind)
     started = time.monotonic()
@@ -213,6 +225,10 @@ def run_job(job: Job) -> str:
             log.error("egress filter unreachable job_id=%s duration_ms=%d", job.job_id, duration_ms)
             raise FilterUnreachable("filtre de sortie injoignable depuis le conteneur de capture : service "
                                     "egress arrêté, ou moteur d'exécution qui bloque son socket")
+        if returncode == EXIT_DNS_UNREACHABLE:
+            log.error("dns unreachable job_id=%s duration_ms=%d", job.job_id, duration_ms)
+            raise DnsUnreachable("DNS injoignable : aucun nom de site ne peut être résolu, rien n'a été vu de "
+                                 "celui-ci. Vérifier le réseau de l'hôte, puis soumettre de nouveau")
         if returncode == EXIT_BROWSER_FAILED:
             log.error("browser failed job_id=%s duration_ms=%d err=%s", job.job_id, duration_ms,
                       stderr.decode(errors="replace").strip()[-300:])

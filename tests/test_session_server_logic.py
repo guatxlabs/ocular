@@ -335,6 +335,16 @@ def test_a_session_that_lost_its_filter_says_so(live_client):
     assert _judge(live_client, _OpenPage(), lost=True) == (("no_egress", "unknown"),) * 2
 
 
+def test_a_session_that_lost_its_dns_says_so():
+    contacts = ContactedHosts()
+    contacts.dns_lost = True
+    ss._state.update(contacts=contacts)
+    try:
+        assert ss._what_is_missing(_OpenPage()) == "no_dns"
+    finally:
+        ss._state.update(contacts=None)
+
+
 def test_losing_the_filter_does_not_hide_what_was_seen(live_client):
     hostile = _OpenPage(dom="<script>eval(atob('x'))</script>")
     assert _judge(live_client, hostile, lost=True) == (("no_egress", "malicious"),) * 2

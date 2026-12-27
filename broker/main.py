@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import threading
 import time as _time
+from typing import Optional
 
 import redis
 
 from broker.capacity import Admission, batch_size, workers
 from broker.completion import finish
+from broker.filter_dns import FILTER_DNS
 from broker.gc import collect
 from broker.launcher import run_batch, run_job
 from broker.light import judge
@@ -19,6 +21,7 @@ from broker.sessions import launch_session, purge_session_results, reap, stop_se
 from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
+from engine.dns_health import DnsUnreachable, start_watch
 from engine.egress_relay import FilterUnreachable
 from engine.wrapper import BrowserFailed
 from ocular_logging import get_logger
@@ -57,7 +60,8 @@ class Interrupted(Exception):
 
 
 _CODES: dict[type, str] = {Unreachable: "unreachable", Interrupted: "interrupted",
-                           FilterUnreachable: "no_egress", BrowserFailed: "browser_failed"}
+                           FilterUnreachable: "no_egress", DnsUnreachable: "no_dns",
+                           BrowserFailed: "browser_failed"}
 
 
 def error_result(job_id: str, exc: Exception) -> str:
@@ -361,7 +365,7 @@ def _session_cmd_loop(cmd_queue, registry, stop_event=None) -> None:
     )
 
 
-def _start_session_cmds(client) -> threading.Thread:
+def _start_session_cmds(client, stop_event=None) -> threading.Thread:
     """Démarre la consommation des commandes de session dans un thread démon
     (n'empêche jamais l'arrêt du process broker). Réutilise le client Redis
     déjà créé par `run_forever` (pas de connexion supplémentaire).
@@ -377,7 +381,7 @@ def _start_session_cmds(client) -> threading.Thread:
     registry = SessionRegistry(client)
     t = threading.Thread(
         target=_session_cmd_loop,
-        args=(cmd_queue, registry),
+        args=(cmd_queue, registry, stop_event),
         daemon=True,
         name="ocular-session-cmds",
     )
@@ -425,17 +429,24 @@ def run_forever() -> None:
     # au bout d'`OCULAR_SESSION_READY_TIMEOUT` (30 s) en renvoyant 504, alors
     # que le broker finissait par lancer le conteneur : session_id vivant perdu
     # côté client, conteneur ~4 g + sous-réseau Docker retenus entre-temps.
-    _start_session_cmds(client)
+    stopping = threading.Event()
+    others = [_start_session_cmds(client, stopping)]
     start_webhook(client)
     # Plusieurs travailleurs, identiques : l'un d'eux est ce thread-ci. Ils se
     # partagent la file Redis (`bzpopmin` ne rend un élément qu'à un seul).
     count, admission, preflight = workers(), Admission(), Preflight()
+    start_watch(stopping.set)
     log.info("job workers=%d pages_per_browser=%d light_pages_per_browser=%d", count, batch_size(),
              batch_size(light=True))
     for i in range(1, count):
-        threading.Thread(target=_job_loop, args=(queue, admission, preflight), daemon=True,
-                         name=f"ocular-job-{i}").start()
-    _job_loop(queue, admission, preflight)
+        others.append(threading.Thread(target=_job_loop, args=(queue, admission, preflight, stopping),
+                                       daemon=True, name=f"ocular-job-{i}"))
+        others[-1].start()
+    _job_loop(queue, admission, preflight, stopping)
+    # Arrêt demandé par la surveillance du DNS : les captures en cours vont au bout, celles
+    # en file attendent le broker suivant.
+    for thread in others:
+        thread.join()
 
 
 def _drop_dead(queue: RedisJobQueue, jobs: list[Job], preflight: Preflight) -> list[Job]:
@@ -449,9 +460,10 @@ def _drop_dead(queue: RedisJobQueue, jobs: list[Job], preflight: Preflight) -> l
     return [job for job in jobs if job.job_id not in dead]
 
 
-def _job_loop(queue: RedisJobQueue, admission: Admission, preflight: Preflight) -> None:
-    """Boucle d'un travailleur. Ne rend jamais la main."""
-    while True:
+def _job_loop(queue: RedisJobQueue, admission: Admission, preflight: Preflight,
+              stopping: Optional[threading.Event] = None) -> None:
+    """Boucle d'un travailleur. Ne rend la main qu'entre deux jobs, une fois `stopping` posé."""
+    while stopping is None or not stopping.is_set():
         # Le DÉPILAGE est gardé : la désérialisation (pydantic `Job`)
         # a lieu dans `dequeue`, hors du `try` de traitement ci-dessous. Un seul
         # élément corrompu en file (champ requis manquant, contenu non-JSON)
@@ -471,7 +483,8 @@ def _job_loop(queue: RedisJobQueue, admission: Admission, preflight: Preflight) 
             # On ne prend que ce qui attend DÉJÀ : un job isolé part tout de suite.
             if job.shareable and batch_size(job.light) > 1:
                 jobs += queue.dequeue_shareable(batch_size(job.light) - 1, light=job.light)
-            # Avant l'admission : attendre un site muet ne coûte que du temps.
+            # Avant l'admission : attendre le DNS ou un site muet ne coûte que du temps.
+            FILTER_DNS.ready(j.url or "" for j in jobs if j.profile == "capture")
             jobs = _drop_dead(queue, jobs, preflight)
             if not jobs:
                 continue

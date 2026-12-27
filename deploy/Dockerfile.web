@@ -31,4 +31,5 @@ USER 10002:10002
 
 EXPOSE 8000
 
-CMD ["uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# Arrêt demandé : une session ou un suivi ouvert ne le retient pas plus de 5 s.
+CMD ["uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

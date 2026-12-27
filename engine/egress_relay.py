@@ -33,6 +33,9 @@ _CONNECT_RETRY_BUSY = 0.01
 
 _MAX_HOSTS = 500
 
+# Début de la réponse du filtre quand il n'atteint plus aucun serveur DNS.
+DNS_LOST = b"HTTP/1.1 502 DNS Unreachable\r\n"
+
 # Code de sortie d'un conteneur de capture privé de son filtre (`EX_UNAVAILABLE`).
 EXIT_FILTER_UNREACHABLE = 69
 
@@ -60,6 +63,8 @@ class ContactedHosts:
         self.dropped = 0
         self.filter_reached = False
         self.filter_lost = False               # au moins une connexion au filtre a échoué
+        self.dns_lost = False                  # le filtre n'a pas pu résoudre un nom : DNS en panne
+        self.answered = False                  # le filtre a rendu autre chose que cette panne
         self.journal: PageJournal | PageSharedWorkers | None = None
         self.cut: Callable[[], None] | None = None      # coupe cette page du réseau, pour de bon
         # Entrées de la liste réseau que le journal confirme. Sortie de la liste, une entrée ne
@@ -70,6 +75,11 @@ class ContactedHosts:
     def cut_off(self) -> bool:
         """La page n'a jamais atteint le filtre : ce que montre le navigateur vient de lui."""
         return self.filter_lost and not self.filter_reached
+
+    @property
+    def without_dns(self) -> bool:
+        """Le DNS était en panne, et la page n'a RIEN reçu : elle n'a jamais été ouverte."""
+        return self.dns_lost and not self.answered
 
     @property
     def went_out(self) -> bool:
@@ -90,6 +100,13 @@ class ContactedHosts:
             del self._hosts[next(iter(self._hosts))]
         self._hosts[host] = None
 
+    def note_answer(self, head: bytes) -> None:
+        """`head` : premiers octets rendus par le filtre. Un site en HTTP simple peut imiter
+        cette ligne : il n'y gagne que de passer pour incomplet."""
+        lost = head.startswith(DNS_LOST)
+        self.dns_lost |= lost
+        self.answered |= not lost
+
     def absent_from(self, network: Iterable[dict[str, Any]]) -> list[str]:
         """Hôtes demandés dont le NAVIGATEUR n'a donné aucune adresse. Ce qu'un worker
         déclare lui-même ne compte pas : la page pourrait y écrire ce qu'elle veut."""
@@ -100,14 +117,14 @@ class ContactedHosts:
 
 
 async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                contacts: ContactedHosts | None = None) -> None:
-    """Recopie jusqu'à la fin du flux, puis l'annonce : fermer d'un coup couperait une
+                first: Callable[[bytes], None] | None = None) -> None:
+    """Recopie jusqu'à la fin du flux, `first` voyant le premier morceau, puis l'annonce : fermer d'un coup couperait une
     réponse que l'autre côté n'a pas fini de lire."""
     try:
         while chunk := await reader.read(_CHUNK):
-            if contacts is not None:
-                contacts.note(chunk)
-                contacts = None
+            if first is not None:
+                first(chunk)
+                first = None
             writer.write(chunk)
             await writer.drain()
     except OSError:
@@ -191,7 +208,9 @@ class EgressRelay:
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 await writer.drain()
                 return
-            await asyncio.gather(_copy(reader, upstream[1], self._contacts), _copy(upstream[0], writer))
+            seen = self._contacts
+            await asyncio.gather(_copy(reader, upstream[1], seen and seen.note),
+                                 _copy(upstream[0], writer, seen and seen.note_answer))
         except OSError:
             pass
         finally:

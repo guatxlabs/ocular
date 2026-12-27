@@ -102,6 +102,7 @@ assert.match(shown, /5 champs texte coupés/);
 assert.match(shown, /navigateur s'est arrêté/, 'capture interrompue rendue comme une capture entière');
 const { incompleteNotice, firstLookNotice } = await import(UI + 'filter.js');
 assert.equal(incompleteNotice(null), null);
+assert.match(incompleteNotice('no_dns'), /DNS ne répondait plus/);
 assert.match(incompleteNotice('cause_du_futur'), /cause_du_futur/);
 
 // 6. un premier regard non confirmé n'est ni un « benign », ni une panne.

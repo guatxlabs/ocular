@@ -364,7 +364,9 @@ def _what_is_missing(page: Any) -> Optional[Incomplete]:
     contacts = _state.get("contacts")
     if page.is_closed():
         return "browser_failed"
-    return "no_egress" if contacts and contacts.filter_lost else None
+    if contacts is None:
+        return None
+    return "no_egress" if contacts.filter_lost else "no_dns" if contacts.dns_lost else None
 
 
 async def _forget_what_was_shown() -> None:

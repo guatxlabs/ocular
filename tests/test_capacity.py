@@ -310,7 +310,7 @@ def test_broker_starts_its_workers_and_cleans_up_first(monkeypatch):
     monkeypatch.setenv("OCULAR_MAX_PARALLEL_JOBS", "3")
     monkeypatch.setattr(main.redis.Redis, "from_url", staticmethod(lambda _url: r))
     for name in ("_start_reaper", "_start_gc", "_start_sweeper", "_start_session_cmds", "sweep_orphans"):
-        monkeypatch.setattr(main, name, lambda _: None)
+        monkeypatch.setattr(main, name, lambda *_: None)
     monkeypatch.setattr(main, "Admission", lambda: Admission(available=lambda: 100_000))
     swept, together = [], threading.Barrier(3, timeout=5)
     monkeypatch.setattr(main.sandbox, "sweep_jobs", lambda: swept.append(r.zcard("ocular:queue")))

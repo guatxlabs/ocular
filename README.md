@@ -384,8 +384,8 @@ a renoncé, ou la session a été supprimée. La cause d'un échec reste lisible
 la destruction de la session, par son propriétaire.
 
 **Panne en cours de session.** `GET /sessions/{session_id}/live` et le résultat de `/capture` portent
-`incomplete` : `no_egress` si le filtre de sortie a été perdu, `browser_failed` si le navigateur s'est
-arrêté. Le verdict n'est alors jamais `benign`, pas plus que devant une page d'erreur du navigateur.
+`incomplete` : `no_egress` si le filtre de sortie a été perdu, `no_dns` si le DNS ne répondait plus,
+`browser_failed` si le navigateur s'est arrêté. Le verdict n'est alors jamais `benign`, pas plus que devant une page d'erreur du navigateur.
 
 Le client noVNC de l'UI se connecte ensuite à `/sessions/{session_id}/ws` avec ce jeton comme
 sous-protocole WebSocket. Plus simple : ouvrir `#/interactive` dans l'UI (`http://localhost:8000`

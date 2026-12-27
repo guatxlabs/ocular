@@ -36,6 +36,7 @@ log = get_logger("runner-recon")
 
 from engine.browser_js import CF_INDICATOR_JS, SCROLL_TO_LOAD_JS  # noqa: E402
 from engine.egress_policy import RoutedBrowser, hardened_launch_kwargs, maybe_start_egress_guard  # noqa: E402
+from engine.dns_health import EXIT_DNS_UNREACHABLE, DnsUnreachable  # noqa: E402
 from engine.egress_relay import EXIT_FILTER_UNREACHABLE, ContactedHosts, FilterUnreachable  # noqa: E402
 from engine.request_journal import RequestJournal, list_unreported  # noqa: E402
 from engine.result import DynamicStep, Incomplete, OcularResult, StealthInfo, Truncation  # noqa: E402
@@ -376,11 +377,13 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
 
 async def _open_page(page: Any, url: str, timeout_ms: int, console: list[dict],
                      contacts: ContactedHosts) -> None:
-    """`_goto_with_fallback`, sauf si le filtre est tombé avant toute sortie : la page
-    affichée serait celle du navigateur, et la juger mentirait sur le site."""
+    """`_goto_with_fallback`, sauf si le filtre est tombé avant toute sortie, ou s'il n'a plus
+    de DNS : la page affichée serait celle du navigateur, et la juger mentirait sur le site."""
     await _goto_with_fallback(page, url, timeout_ms, console)
     if contacts.cut_off:
         raise FilterUnreachable("filtre de sortie perdu avant l'ouverture de la page")
+    if contacts.without_dns:
+        raise DnsUnreachable("DNS injoignable à l'ouverture de la page")
 
 
 async def _is_lost(page: Any, unread: bool) -> bool:
@@ -402,6 +405,7 @@ async def _is_lost(page: Any, unread: bool) -> bool:
 _MISSING: dict[Incomplete, str] = {
     "browser_failed": "navigateur arrêté ou page fermée pendant la capture",
     "no_egress": "filtre de sortie perdu pendant la capture",
+    "no_dns": "DNS injoignable pendant la capture",
     "page_unreadable": "page figée, document final illisible",
 }
 
@@ -412,7 +416,7 @@ def _what_is_missing(capture: NetworkCapture, contacts: ContactedHosts, lost: bo
     En faire un échec laisserait une page tuer son navigateur, ou saturer le filtre, pour
     effacer ses traces. Rien vu du tout : `BrowserFailed`."""
     cause: Optional[Incomplete] = ("browser_failed" if lost else "no_egress" if contacts.filter_lost
-                                   else "page_unreadable" if unread else None)
+                                   else "no_dns" if contacts.dns_lost else "page_unreadable" if unread else None)
     if lost and not any(entry.get("status") for entry in capture.network):
         raise BrowserFailed("navigateur arrêté avant toute réponse du site")
     if cause:
@@ -1072,6 +1076,9 @@ def _emit(url: str, capture: Callable[[], Awaitable[_Capture]]) -> int:
     except FilterUnreachable:
         log.error("url=%s egress filter unreachable", url)
         return EXIT_FILTER_UNREACHABLE
+    except DnsUnreachable:
+        log.error("url=%s dns unreachable", url)
+        return EXIT_DNS_UNREACHABLE
     except StepValidationError as exc:
         log.error("url=%s invalid script err=%s", url, exc)
         return 1

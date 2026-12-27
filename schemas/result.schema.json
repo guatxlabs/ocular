@@ -1077,6 +1077,7 @@
           "enum": [
             "browser_failed",
             "no_egress",
+            "no_dns",
             "page_unreadable",
             "unconfirmed"
           ],
