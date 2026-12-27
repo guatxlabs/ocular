@@ -92,7 +92,7 @@ class _Maker(_Frame):
     async def evaluate(self, js, *args):
         if isinstance(self.code, Exception):
             raise self.code
-        return self.code if isinstance(self.code, _Raw) else [args[0][0], len(self.code), self.code]
+        return self.code.answer if isinstance(self.code, _Raw) else [args[0][0], len(self.code), self.code]
 
 
 async def _run_brief_worker(*frames, url="blob:https://page.test/1", chromium=False):
@@ -107,7 +107,8 @@ async def _run_brief_worker(*frames, url="blob:https://page.test/1", chromium=Fa
 
 
 @pytest.mark.parametrize("code", ["postMessage(navigator.language)", "self.onmessage = e => { self.close() }",
-                                  "c.fillText(String.fromCharCode(9654), 0, 0); this.x = a[b]"])
+                                  "c.fillText(String.fromCharCode(9654), 0, 0); this.x = a[b]",
+                                  "setTimeout(() => close(), 9); setTimeout(function () {}, 1); setInterval(async (a, b) => 1)"])
 async def test_the_code_of_a_worker_already_gone_is_read_from_its_page(code):
     seen = await _run_brief_worker(_Maker(RuntimeError("autre"), "https://autre.test/"), _Maker(code))
     (script,) = seen.scripts
@@ -118,11 +119,26 @@ async def test_the_code_of_a_worker_already_gone_is_read_from_its_page(code):
 @pytest.mark.parametrize("code", [
     RuntimeError("effacé"), "importScripts('blob:https://page.test/2')", "self['imp' + 'ortScripts'](u)", "eval(u)",
     "self['\\x69mportScripts'](u)", "self[atob(n)](u)", "onmessage = e => self[e.data[0]](e.data[1])",
-    "const g = self; g[n](u)", "(function () { return this })()[n](u)", _Raw(["x", 1]),
+    "const g = self; g[n](u)", "onmessage = e => e.target[e.data](u)", "onmessage = e => setTimeout(e.data)",
+    "const later = setTimeout; later(n)", "[].at['const' + 'ructor'](n)()", "[].at[`${a}ructor`](n)()", "(function () { return this })()[n](u)", _Raw(["x", 1]),
 ])
 async def test_a_brief_worker_that_may_load_more_is_never_cleared(code):
     seen = await _run_brief_worker(_Maker(code))
-    assert seen.scripts == [] and seen.dropped == 1 and seen.yara.report().exhausted
+    assert len(seen.scripts) == isinstance(code, str)          # lu quand même, sans innocenter la page
+    assert seen.dropped == 1 and seen.yara.report().exhausted
+
+
+async def test_brief_workers_share_one_budget(monkeypatch):
+    monkeypatch.setattr(observe, "_MAX_WORKER_SCRIPTS_TOTAL_BYTES", 15)
+    obs, page, _ = _observer()
+    page.frames = [_Maker("x" * 10)]
+    for n in range(3):
+        page.frames[0].code = _Raw(["", 10, str(n) * 10])
+        page.fire("worker", _Worker(RuntimeError("Worker was closed"), url=f"blob:https://page.test/{n}"))
+        await asyncio.sleep(0.05)
+    page.frames = []
+    seen = await obs.finish(2)
+    assert obs._worker_script_bytes == 10 and seen.dropped == 2 and len(seen.scripts) == 3
 
 
 @pytest.mark.parametrize("how", [{"url": "https://page.test/w.js"}, {"chromium": True}])

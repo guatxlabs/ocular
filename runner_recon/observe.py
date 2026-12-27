@@ -40,9 +40,13 @@ MAX_SCRIPTS = 150   # mesuré : ~140 sur la page d'accueil d'un grand site d'ann
 MAX_POPUPS = 5
 MAX_FRAMES = 20
 _MAX_MAKERS = 3         # documents à qui demander le code d'un worker
-# Ce code en charge peut-être un autre : il le nomme, l'écrit en échappements, ou prend l'objet global
-# autrement que par un nom en clair (`self[nom]`, `const g = self`).
-_LOADS_MORE = re.compile(r"import|eval|Function|constructor|\\[ux0-7]|\b(?:self|this|globalThis)\b(?!\s*\.\s*[\w$])")
+# Ce code en charge peut-être un autre : il le nomme, l'écrit en échappements ou en morceaux, prend
+# l'objet global autrement que par un nom en clair (`self[nom]`, `e.target`), ou confie à une minuterie
+# autre chose qu'une fonction.
+_LOADS_MORE = re.compile(
+    r"import|eval|Function|constructor|\\[ux0-7]|\b(?:self|this|globalThis)\b(?!\s*\.\s*[\w$])"
+    r"|[tT]arget|srcElement|composedPath|valueOf|atob|\$\{|[\"'`]\s*\+\s*[\"'`]"
+    r"|set(?:Timeout|Interval)(?!\s*\(\s*(?:async\s*)?(?:function\b|[\w$]+\s*=>|\([\w$\s,]*\)\s*=>))")
 MAX_WORKERS = 20        # vivants en même temps
 _MAX_WORKER_URLS = 500  # requêtes de workers retenues, toutes sources confondues
 _WORKER_POLL_S = 1.0
@@ -161,6 +165,7 @@ class PageObserver:
         self._closed_popups: deque[str] = deque(maxlen=MAX_FRAMES)
         self._workers: dict[Any, asyncio.Future] = {}
         self._worker_reads = asyncio.Semaphore(_PARALLEL_BODIES)
+        self._page_reads = asyncio.Semaphore(2)
         self._unread_workers: set[Any] = set()     # dont le code n'a pas (encore) été lu
         self._missing_imports: set[str] = set()
         self._worker_scripts: dict[tuple[str, int], tuple[ScriptInfo, asyncio.Future]] = {}
@@ -405,17 +410,16 @@ class PageObserver:
                     continue
                 except Exception:  # noqa: BLE001 - terminé avant d'avoir répondu
                     code = await from_page
-                    if code is None:
+                    if code:
+                        self._keep_worker_script(*code, self._worker_room())
+                    if code is None or not isinstance(code[2], str) or _LOADS_MORE.search(code[2]):
                         self._skip()
-                    else:
-                        self._keep_worker_script(*code)
                 self._unread_workers.discard(worker)
         finally:
             from_page.cancel()
 
-    async def _code_from_page(self, url: str) -> Optional[tuple[str, int, str, int]]:
-        """Le code d'un worker fabriqué dans la page, tant qu'elle ne l'a pas effacé. `None` : illisible, ou
-        il en charge peut-être un autre, qu'on n'aurait pas lu.
+    async def _code_from_page(self, url: str) -> Optional[tuple[str, Any, Any]]:
+        """Le code d'un worker fabriqué dans la page, tant qu'elle ne l'a pas effacé.
 
         Jamais dans Chromium : on y lit avec le `fetch` de la page, qui rendrait le code qu'elle veut."""
         if self._pierce or not url.startswith("blob:"):
@@ -423,19 +427,20 @@ class PageObserver:
         origin = "/".join(url[len("blob:"):].split("/")[:3]) + "/"
         frames = [frame for page in [self._page, *self._popups] if page is not None for frame in page.frames]
         makers = [frame for frame in frames if str(frame.url).startswith(origin)] or frames[:1]
-        room = min(_MAX_WORKER_SCRIPT_BYTES, _MAX_WORKER_SCRIPTS_TOTAL_BYTES - self._worker_script_bytes)
-        asked = [asyncio.wait_for(frame.evaluate(PAGE_BLOB_JS, [url, max(0, room)]), _BODY_TIMEOUT_S)
-                 for frame in makers[:_MAX_MAKERS]]
-        for answer in await asyncio.gather(*asked, return_exceptions=True):
-            if isinstance(answer, list) and len(answer) == 3 and isinstance(answer[2], str) \
-                    and not _LOADS_MORE.search(answer[2]):
-                return url, answer[1], answer[2], max(0, room)
+        async with self._page_reads:
+            for frame in makers[:_MAX_MAKERS]:
+                with contextlib.suppress(Exception):      # effacé, ou fabriqué par un autre document
+                    _, size, text = _items(await asyncio.wait_for(
+                        frame.evaluate(PAGE_BLOB_JS, [url, self._worker_room()]), _BODY_TIMEOUT_S))
+                    return url, size, text
         return None
+
+    def _worker_room(self) -> int:
+        return max(0, min(_MAX_WORKER_SCRIPT_BYTES, _MAX_WORKER_SCRIPTS_TOTAL_BYTES - self._worker_script_bytes))
 
     async def _read_worker_sources(self, worker: Any) -> None:
         async with self._worker_reads:
-            left = _MAX_WORKER_SCRIPTS_TOTAL_BYTES - self._worker_script_bytes
-            room = max(0, min(_MAX_WORKER_SCRIPT_BYTES, left))
+            room = self._worker_room()
             answer = _items(await asyncio.wait_for(worker.evaluate(WORKER_SOURCES_JS, room), _BODY_TIMEOUT_S))
             sources, missing = answer if len(answer) == 2 else ((), None)
             for url in _items(missing)[:_MAX_WORKER_SCRIPTS] if isinstance(missing, list) else [""]:

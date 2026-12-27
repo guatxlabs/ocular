@@ -103,7 +103,7 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   les captures scriptées ne sont essayées : quelqu'un y agit.
 - **Un worker parti trop vite n'est pas toujours lu.** Son code se lit alors depuis la page qui l'a fabriqué,
   si elle ne l'a pas encore effacé et s'il n'en charge visiblement pas un autre. Sinon la page est
-  « unknown ». Le HTML soumis et le premier regard léger ne le font pas : la page pourrait y mentir.
+  « unknown ». Un code composé à l'exécution lui échappe, comme dans tout script. Le HTML soumis et le premier regard léger ne le font pas : la page pourrait y mentir.
 - **Une marque n'est reconnue que par son nom écrit.** Ocular ne lit pas les images : un logo sans texte
   ni description lui échappe, comme une marque absente de `engine/brands.py`. Une imitation qui attend un
   clic, sans mot de passe à saisir ni départ automatique, garde son constat sans être accusée.
