@@ -374,6 +374,18 @@ def _occurrences(rx: re.Pattern[str], anchors: tuple[str, ...], text: str, folde
     if not anchors:
         yield from rx.finditer(text)
         return
+    if len(anchors) == 1:           # le cas courant, un quart de temps en moins
+        anchor, = anchors
+        find, match = folded.find, rx.match
+        at = find(anchor)
+        while at >= 0:
+            found = match(text, at)
+            if found:
+                yield found
+                at = find(anchor, max(at + 1, found.end()))
+            else:
+                at = find(anchor, at + 1)
+        return
     ahead = {anchor: folded.find(anchor) for anchor in anchors}
     ahead = {anchor: at for anchor, at in ahead.items() if at >= 0}
     while ahead:
