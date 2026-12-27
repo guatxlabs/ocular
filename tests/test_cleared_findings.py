@@ -53,6 +53,23 @@ def test_what_is_really_hidden_still_accuses(code):
     assert _accusing(page, "URL decode") and _judged(page)[0] == "malicious"
 
 
+# --- l'objet global, comme le retrouvent les outils d'assemblage
+
+@pytest.mark.parametrize("code", ['Function("return this")()', "new Function('return this;')()", 'Function( "return this" )()'])
+def test_reaching_the_global_object_runs_no_text(code):
+    page = f"<script>try {{ g = g || {code} }} catch (e) {{}}</script><input type=password>"
+    assert not _accusing(page, "Dynamic function creation") and _judged(page)[0] == "benign"
+
+
+@pytest.mark.parametrize("code", [
+    'Function("return this" + voler)()', 'Function("return this", voler)()', 'Function("return this.x")()', """Function("return this')")()""",
+    'Function("return this;voler()")()', 'Function(voler, "return this")(), Function("voler()")()',
+])
+def test_any_other_function_made_from_text_still_accuses(code):
+    page = f"<script>{code}</script><input type=password>"
+    assert _accusing(page, "Dynamic function creation") and _judged(page)[0] != "benign"
+
+
 # --- une phrase rangée dans une table de textes
 
 @pytest.mark.parametrize("table", [

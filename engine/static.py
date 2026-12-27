@@ -71,6 +71,7 @@ _STMT = r"[^;]{1,4096}"           # membre droit d'affectation JS — idem
 
 EXTERNAL_FORM = "External form action"
 _URL_DECODE = "URL decode"
+_NEW_FUNCTION = "Dynamic function creation"
 _URGENT = frozenset({"Account verification text", "Identity confirmation text", "Payment update text", "Account suspended text"})
 
 # (pattern, description, severity) — porté d'un détecteur interne antérieur.
@@ -82,7 +83,7 @@ PATTERNS: list[tuple[str, str, Severity]] = [
     (rf"location\.href{_WS}={_WS}[\"']({_SVAL})[\"']", "Forced URL change", "low"),
     (rf"document\.location{_WS}={_WS}[\"']({_SVAL})[\"']", "Forced navigation", "low"),
     (rf"eval{_WS}\({_WS}({_ARG})\)", "Dynamic code evaluation", "high"),
-    (rf"Function{_WS}\({_WS}[\"']({_SVAL0})[\"']", "Dynamic function creation", "high"),
+    (rf"Function{_WS}\({_WS}[\"']({_SVAL0})[\"']", _NEW_FUNCTION, "high"),
     # setTimeout/setInterval avec une chaîne = exécution de code par chaîne
     # (équivalent d'un eval différé) -> signal fort "high", et membres de _OBF
     # côté verdict (cf. engine/verdict.py).
@@ -592,7 +593,8 @@ def scan_html(html: str, address: str = "", bases: Collection[Base] = (), whole:
     cap, unkept = max_findings(), 0
     forms = _Forms(html, folded, address, bases, whole)
     clearing = Clearing(html)
-    clears = {_URL_DECODE: clearing.tag_piece, EXTERNAL_FORM: clearing.search_form, **dict.fromkeys(_URGENT, clearing.in_a_table)}
+    clears = {_URL_DECODE: clearing.tag_piece, _NEW_FUNCTION: clearing.global_object, EXTERNAL_FORM: clearing.search_form,
+              **dict.fromkeys(_URGENT, clearing.in_a_table)}
     repeats: list[int] = []     # positions, dans `findings`, de ce qui n'est pas une première
     for rx, description, severity, anchors in _COMPILED:
         seen: set[bool] = set()             # un constat innocenté ne prend pas la place d'un qui accuse

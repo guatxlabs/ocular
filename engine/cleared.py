@@ -20,6 +20,7 @@ from engine.markup import attributes_of, marks, word
 TAG_PIECE = "simple morceau de balise, lisible une fois décodé"
 TEXT_TABLE = "phrase rangée dans une table de textes d'un script, pas vue à l'écran"
 SEARCH_FORM = "formulaire de recherche : aucun mot de passe ne s'y saisit"
+GLOBAL_OBJECT = "« return this » : ne rend que l'objet global, sans exécuter de texte"
 UNPROVEN = frozenset({TEXT_TABLE, SEARCH_FORM})
 
 # --- Un morceau de balise décodé : `unescape("%3Cscript src='")`, l'écriture d'usage des vieux scripts.
@@ -126,6 +127,12 @@ class Clearing:
         if end < 0 or "\\" in written or "%u" in written.lower() or not _CALL_END_RE.match(html, end + 1):
             return None
         return TAG_PIECE if _PIECE_RE.fullmatch(unquote(written, "latin-1")) else None
+
+    def global_object(self, call: re.Match[str]) -> Optional[str]:
+        """`call` : un `Function("…"`. Presque tout site assemblé par un outil contient `Function("return this")()`."""
+        html = self._html
+        closed = html[call.start(1) - 1] == html[call.end(1)] and _CALL_END_RE.match(html, call.end())
+        return GLOBAL_OBJECT if closed and call[1].strip(" ;") == "return this" else None
 
     def in_a_table(self, phrase: re.Match[str]) -> Optional[str]:
         at = bisect_right(self._tables, (phrase.start(), len(self._html))) - 1
