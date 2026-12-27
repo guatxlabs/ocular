@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import pytest
+
 from engine.result import StaticFinding
 from engine.verdict import compute_verdict
 
@@ -185,3 +187,28 @@ def test_spanish_partial_phishing_signal_is_suspicious():
         _rf("Form action URL", "low"),
     ]
     assert compute_verdict(findings) == "suspicious"
+
+
+# --- Une adresse e-mail seule n'est pas un secret ---
+
+_EMAIL, _EXTERNAL = _rf("Email input field", "low"), _rf("External form action", "medium")
+
+
+def test_an_email_alone_may_go_to_another_site():
+    # Lettre d'information confiée à un prestataire, inscription chez l'éditeur du service.
+    assert compute_verdict([_EMAIL, _EXTERNAL]) == "benign"
+
+
+@pytest.mark.parametrize("beside, verdict", [
+    (("Password input field", "low"), "suspicious"),
+    (("Password field (name)", "low"), "suspicious"),
+    (("Username input field", "low"), "suspicious"),
+    (("Base64 decode", "medium"), "suspicious"),
+    (("Account verification text", "medium"), "malicious"),
+], ids=lambda value: value[0] if isinstance(value, tuple) else value)
+def test_an_email_going_to_another_site_still_accuses_beside(beside, verdict):
+    assert compute_verdict([_EMAIL, _EXTERNAL, _rf(*beside)]) == verdict
+
+
+def test_an_email_beside_urgency_still_accuses():
+    assert compute_verdict([_EMAIL, _rf("Account suspended text", "medium")]) == "suspicious"

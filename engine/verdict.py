@@ -17,6 +17,9 @@ _OBF = {"Dynamic code evaluation", "Dynamic function creation", "Base64 decode",
         "Delayed code execution", "Repeated code execution"}
 _CRED = {"Password input field", "Password field (name)",
          "Email input field", "Username input field"}
+# Ce qu'il est anormal d'envoyer à un autre site. Une adresse e-mail seule n'en est pas : toute lettre
+# d'information confiée à un prestataire le fait. Près d'un texte d'urgence, elle compte toujours.
+_SECRET = _CRED - {"Email input field"}
 _URGENCY = {"Account verification text", "Identity confirmation text",
             "Payment update text", "Account suspended text"}
 PASSWORD_RULES = {"Password input field", "Password field (name)"}
@@ -27,6 +30,11 @@ UNTRUSTED_CERTIFICATE = "Untrusted certificate"
 HTTPS_FAILED = "HTTPS link failed"
 # Le site a répondu par une erreur (403, 404, 500) : le lien est mort, ou il écarte ce visiteur-ci.
 HTTP_ERROR = "HTTP error page"
+
+
+def sends_a_secret_away(rules: set[str]) -> bool:
+    """`rules` : celles d'UN document."""
+    return bool(_SECRET & rules) and "External form action" in rules
 
 
 def compute_verdict(findings: list[StaticFinding]) -> Verdict:
@@ -51,7 +59,7 @@ def compute_verdict(findings: list[StaticFinding]) -> Verdict:
     # 2. Faisceau d'indices -> suspicious
     if cred and urgency:                    # collecte de credentials + langage d'urgence
         return "suspicious"
-    if cred and ext_form:                   # credentials postés vers un domaine externe
+    if sends_a_secret_away(rules):          # credentials postés vers un domaine externe
         # signal fort quelle que soit la langue ; reste suspicious (pas
         # malicious) car un OAuth/SSO légitime poste aussi en externe.
         return "suspicious"

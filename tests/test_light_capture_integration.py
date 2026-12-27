@@ -118,6 +118,11 @@ e.src = "/choix";""",
     "/ecrite": b"""<title>non</title><p>Une page ordinaire, avec assez de mots.</p><div id="h"><template shadowrootmode="closed">
 <p>verify your account</p><form action="http://ecrite.test/p"><input type="password"></form></template></div>
 <script>setTimeout(() => { document.getElementById("h").remove(); }, 400)</script>""",
+    # Une adresse e-mail confiée à un prestataire, et la même page avec un mot de passe.
+    "/lettre": b"""<title>Lettre</title><p>Une page ordinaire, avec assez de mots.</p>
+<form action="http://ailleurs.test/p" method="post"><input type="email" name="email"></form>""",
+    "/lettre-secret": b"""<title>Lettre</title><p>Une page ordinaire, avec assez de mots.</p>
+<form action="http://ailleurs.test/p" method="post"><input type="email" name="email"><input type="password"></form>""",
     "/perdue": b"<title>non</title><p>Une page ordinaire, avec assez de mots.</p>",
 })
 class H2(H):
@@ -157,7 +162,8 @@ def seen(tmp_path_factory):
              "js-ombre", "js-corps", "js-adresse", "js-page", "js-lent", "js-vide",
              "js-popup", "js-popup-blanche", "js-popup-ombre",
              "alerte-refaite", "alerte", "alerte-cadre", "chez-soi", "chez-le-collecteur",
-             "base-cadre", "base-bref", "base-dedans", "base-leurre", "base-leurre-ombre", "base-adresse"]
+             "base-cadre", "base-bref", "base-dedans", "base-leurre", "base-leurre-ombre", "base-adresse",
+             "lettre", "lettre-secret"]
     with pytest.MonkeyPatch.context() as mp:
         # Cible privée : le réseau du test remplace le filtre, rien d'autre ne change.
         mp.setattr(containers, "isolated_egress", lambda: True)
@@ -256,7 +262,7 @@ def test_a_new_address_is_not_a_new_document(seen):
 
 
 @pytest.mark.parametrize("name,doubts", [
-    ("calme", []), ("empreinte", []), ("js-vide", []), ("blanche", ["no_text"]), ("perdue", ["http_error"]), ("defi", ["no_result"]),
+    ("calme", []), ("empreinte", []), ("js-vide", []), ("lettre", []), ("lettre-secret", ["suspicious", "password_field"]), ("blanche", ["no_text"]), ("perdue", ["http_error"]), ("defi", ["no_result"]),
 ])
 def test_what_is_revisited(seen, name, doubts):
     assert judge(seen[0][name])[1].doubts == doubts

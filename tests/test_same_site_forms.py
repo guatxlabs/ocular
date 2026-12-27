@@ -652,3 +652,17 @@ def test_a_page_full_of_ordinary_fields_is_read_to_its_end():
     page = _form("/p") + '<button formaction="/q">ok</button>' + field * 20_000
     assert not _external(page, "https://site.example/a")
     assert _external(page + '<button formaction="//autre.test">', "https://site.example/a")
+
+
+@pytest.mark.parametrize("fields, verdict", [
+    ('<input type="email" name="email">', "benign"),
+    ('<input type="email" name="email"><input type="password">', "suspicious"),
+    ('<input type="email" name="email"><input type="password" style="display:none">', "suspicious"),
+    ('<input type="email" name="email"><input type="text" name="username">', "suspicious"),
+    ('<input type="email" name="email"><p>Votre compte est suspendu</p>', "malicious"),
+])
+def test_an_email_alone_may_leave_the_site(fields, verdict):
+    page = f'<p>Une page ordinaire</p><form method="post" action="https://autre.example/b">{fields}</form>'.encode()
+    scan = scan_page(page, NOTHING_OBSERVED, "https://site.example/a")
+    assert _RULE in {f.rule for f in scan.findings}
+    assert page_verdict(page, scan, NOTHING_OBSERVED) == verdict

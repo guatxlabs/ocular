@@ -111,6 +111,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   La liste des domaines où une marque héberge ses clients est tenue à la main : elle n'est pas complète.
   Il en va de même des renvois ouverts et des partages qu'elle offre sous un chemin de son propre site.
   Du texte masqué par la mise en forme, mêlé au nom de la marque, l'empêche aussi d'être reconnue.
+- **Un piège qui ne demande d'abord que l'adresse e-mail n'est pas accusé pour cela.** Tant que le mot de
+  passe n'est pas dans la page, rien ne distingue ce premier écran d'une inscription à une lettre
+  d'information. Un texte d'urgence, une marque imitée ou du code brouillé l'accusent toujours.
 - **La copie exacte d'une vraie page de connexion, reçue en fichier, reste « suspicious »** si elle parle
   de confirmer un compte ou un paiement : sans adresse, rien ne la distingue de l'imitation.
 - **Titre, liens et mots de passe se lisent dans le HTML que rend le navigateur.** Une page qui range par

@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import pytest
+
 from engine.result import OcularResult, Triage, TriageSignal
 
 
@@ -240,3 +242,11 @@ def test_validate_weights_rejects_bad_band_order(tmp_path, monkeypatch):
     weights, err = load_weights()
     assert weights["version"] == "builtin-5"  # fallback
     assert err is not None
+
+
+@pytest.mark.parametrize("field, counted", [("Email input field", False), ("Username input field", True), ("Password input field", True)])
+def test_an_email_alone_is_not_a_credential_sent_away(field, counted):
+    """Le second avis suit la règle du verdict : une adresse e-mail seule n'est pas un secret."""
+    findings = [_rf(field), _rf("External form action", "medium")]
+    tri = compute_triage(findings, verdict="benign")
+    assert ("cred_external_form" in {s.key for s in tri.signals}) == counted

@@ -12,7 +12,7 @@ from engine.domain_intel import chain_domains
 from engine.imposture import IMITATION
 from engine.result import DomInfo, Download, StaticFinding, Triage, TriageSignal, Verdict, YaraMatch
 from engine.triage_weights import BUILTIN, MANY_THIRD_PARTIES_THRESHOLD, YOUNG_DOMAIN_DAYS
-from engine.verdict import _CRED, _OBF, _URGENCY, UNTRUSTED_CERTIFICATE, rules_by_document, weighs
+from engine.verdict import _CRED, _OBF, _URGENCY, UNTRUSTED_CERTIFICATE, rules_by_document, sends_a_secret_away, weighs
 
 
 def _network_hosts(network: list[dict[str, Any]]) -> set[str]:
@@ -90,7 +90,7 @@ def extract_signals(
     severities = {f.severity for f in findings if f.source is None}
     obf = _OBF & documents.get(None, set())
     cred_urgency = any(_CRED & r and _URGENCY & r for r in documents.values())
-    cred_ext = any(_CRED & r and "External form action" in r for r in documents.values())
+    cred_ext = any(sends_a_secret_away(r) for r in documents.values())
     ext_form = any("External form action" in r for r in documents.values())
     imitation = any(IMITATION in r for r in documents.values())
     refused = sum(f.rule == UNTRUSTED_CERTIFICATE for f in findings)
