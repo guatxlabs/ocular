@@ -60,6 +60,7 @@ from runner_recon.report import (  # noqa: E402
     NOTHING_OBSERVED,
     Opening,
     dom_info,
+    error_page,
     is_browser_error_page,
     page_verdict,
     scan_page,
@@ -801,7 +802,8 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         unread = not last[0]
         dom_html, title, final_url = shown = last if not unread else next(
             (o.document for o in reversed(opened) if o.document[0]), last)
-        browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
+        browser_error, error = await asyncio.gather(is_browser_error_page(page, _ANSWER_TIMEOUT_S),
+                                                    error_page(page, _ANSWER_TIMEOUT_S))
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
@@ -815,7 +817,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         if shared and (lost or unread):
             raise NeedsOwnBrowser(url)
         incomplete = _what_is_missing(capture, contacts, lost, unread)
-        observed = with_departures(observed, capture)._replace(refused=certificates.findings)
+        observed = with_departures(observed, capture)._replace(refused=(*certificates.findings, *error))
         unseen = contacts.absent_from(capture.network)
         capture.over = True
         if not unread:
@@ -1023,14 +1025,15 @@ async def capture_scripted(
         await forms.stop()
         last_id = await document_id(page, "camoufox")
         dom_html, title, final_url = last = await bounded_dom(page, url, capture.console)
-        browser_error = await is_browser_error_page(page, _ANSWER_TIMEOUT_S)
+        browser_error, error = await asyncio.gather(is_browser_error_page(page, _ANSWER_TIMEOUT_S),
+                                                    error_page(page, _ANSWER_TIMEOUT_S))
         observed = with_earlier(await observer.finish(_FINISH_TIMEOUT_S),
                                 await openings.documents(_ANSWER_TIMEOUT_S), last, last_id)
         observed = with_passing(observed, forms, last, last_id)
         if not await list_unreported(capture, contacts):
             observed = with_missing(observed)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
-        observed = observed._replace(refused=certificates.findings)
+        observed = observed._replace(refused=(*certificates.findings, *error))
 
         builder.set_dom(dom_html)
         scan = scan_page(dom_html, observed, final_url)

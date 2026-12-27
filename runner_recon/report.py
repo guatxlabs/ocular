@@ -19,7 +19,7 @@ from engine.brands import is_shared
 from engine.result import DomInfo, InlineScript, LinkInfo, StaticFinding, Truncation, Verdict
 from engine.same_site import base_of, Base, leaves_site
 from engine.static import EXTERNAL_FORM, HtmlScan, document_bases, extract_forms, extract_mailtos, scan_html
-from engine.verdict import _URGENCY, SHADOW_SOURCE, compute_capture_verdict
+from engine.verdict import _URGENCY, HTTP_ERROR, SHADOW_SOURCE, compute_capture_verdict
 from engine.wrapper import NetworkCapture
 from engine.yara_scan import YaraScan
 from runner_recon.observe import SOURCE_CHARS, Observed, same_origin
@@ -373,6 +373,34 @@ async def is_browser_error_page(page: Any, timeout: float) -> bool:
         uri = await asyncio.wait_for(page.evaluate("document.documentURI"), timeout)
         return str(uri).startswith(("about:neterror", "about:certerror", "chrome-error:"))
     return False
+
+
+# Celles que Firefox affiche quand le site a répondu par une erreur sans rien à montrer.
+_EMPTY_ERROR_RE = re.compile(r"about:neterror\?e=(httpErrorPage|serverError)(&|$)")
+_ANSWERED_JS = """() => {
+  const [opened] = performance.getEntriesByType("navigation");
+  return [document.documentURI, opened ? opened.responseStatus : 0];
+}"""
+
+
+async def error_page(page: Any, timeout: float) -> tuple[StaticFinding, ...]:
+    """Le document affiché est-il une page d'erreur du site (403, 404, 500) ? Le code est demandé au
+    navigateur : l'adresse ne suffit pas à retrouver la réponse, la page peut en changer sans rien
+    recharger. Une page qui mentirait ici aurait plus simple : répondre 200."""
+    said = None
+    with contextlib.suppress(Exception):
+        said = await asyncio.wait_for(page.evaluate(_ANSWERED_JS), timeout)
+    if not isinstance(said, list) or len(said) != 2:
+        return ()
+    uri, status = said
+    if type(status) is int and 400 <= status <= 599:
+        why = f"le site a répondu {status} : la page lue est une page d'erreur"
+    elif _EMPTY_ERROR_RE.match(str(uri)):
+        why = "le site a répondu par une erreur, sans page"
+    else:
+        return ()
+    return (StaticFinding(rule=HTTP_ERROR, severity="low", match=str(page.url)[:200], line=0,
+                          context=f"{why} ; un site répond aussi cela à un visiteur qu'il écarte"),)
 
 
 def with_dropped(truncation: Optional[Truncation], dropped: int) -> Truncation:

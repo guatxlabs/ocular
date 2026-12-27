@@ -54,6 +54,7 @@ from runner_recon.report import (
     GOTO_LEFT_THE_PAGE,
     NOTHING_OBSERVED,
     dom_info,
+    error_page,
     is_browser_error_page,
     page_verdict,
     scan_page,
@@ -383,6 +384,10 @@ def _with_what_was_shown(observed: Observed, dom: bytes, url: str, last_id: Opti
     if certificates is not None:
         observed = observed._replace(refused=certificates.on(url))
     return with_passing(observed, forms.seen_on(last_id), (dom, "", url), last_id) if forms is not None else observed
+
+
+async def _with_error_page(observed: Observed, page: Any) -> Observed:
+    return observed._replace(refused=(*observed.refused, *await error_page(page, _ANSWER_TIMEOUT_S)))
 
 
 @app.post("/goto", dependencies=[Depends(require_session_secret)])
@@ -856,6 +861,7 @@ async def live() -> dict[str, Any]:
     observer = _state.get("observer")
     dom, on_screen, missing, address = await _on_screen(page, observer)
     missing += not await _list_unreported(wait=False)
+    on_screen = await _with_error_page(on_screen, page)
 
     analysis, stale = await _live_analysis(dom, on_screen, address)
     network = cap.network if cap else []
@@ -947,6 +953,7 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
         observer = _state.get("observer")
         observed = await observer.finish(_OBSERVED_TIMEOUT_S, final=False) if observer else NOTHING_OBSERVED
         observed = _with_what_was_shown(observed, dom, final, await document_id(page, "camoufox"))
+        observed = await _with_error_page(observed, page)
         if not await _list_unreported(wait=True):
             observed = with_missing(observed)
     except Exception as exc:  # pragma: no cover - dépend de l'état réel de la page

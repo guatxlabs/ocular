@@ -288,8 +288,8 @@ class _OpenPage:
 
     url = "https://a.test/"
 
-    def __init__(self, dom="<p>contenu</p>", uri="https://a.test/", closed=False):
-        self._dom, self._uri, self._closed = dom, uri, closed
+    def __init__(self, dom="<p>contenu</p>", uri="https://a.test/", closed=False, status=200):
+        self._dom, self._uri, self._closed, self._status = dom, uri, closed, status
 
     def is_closed(self):
         return self._closed
@@ -300,6 +300,8 @@ class _OpenPage:
         return self._dom
 
     async def evaluate(self, script):
+        if "responseStatus" in script:
+            return [self._uri, self._status]
         return self._uri if script == "document.documentURI" else None
 
     async def title(self):
@@ -330,6 +332,10 @@ def _judge(client, page, lost=False):
 
 def test_an_ordinary_page_is_judged_as_before(live_client):
     assert _judge(live_client, _OpenPage()) == ((None, "benign"), (None, "benign"))
+
+
+def test_an_error_page_is_not_cleared_in_a_session(live_client):
+    assert _judge(live_client, _OpenPage(status=403)) == ((None, "unknown"),) * 2
 
 
 def test_a_session_that_lost_its_filter_says_so(live_client):

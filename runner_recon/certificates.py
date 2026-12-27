@@ -44,9 +44,11 @@ _GOTO_CODE_RE = re.compile(r"Page\.goto: (?:net::)?([A-Z_]{4,80}|Timeout )")
 # Rien n'écoute en https, ou le nom n'existe pas. `PROXY`, `TUNNEL` : c'est notre filtre qui le dit.
 _NOBODY_RE = re.compile(r"NS_ERROR_(CONNECTION_REFUSED|UNKNOWN_HOST|PROXY_[A-Z_]+)"
                         r"|ERR_(CONNECTION_REFUSED|NAME_NOT_RESOLVED|TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED)")
+_SAYS_ERROR = "répond par une erreur"
 _HTTPS_FAILURES = (
     (re.compile("VERSION|CYPHER|CIPHER"), "n'accepte pas le chiffrement d'un navigateur actuel"),
     (re.compile("RX_RECORD_TOO_LONG|ERR_SSL_PROTOCOL_ERROR"), "ne parle pas https"),
+    (re.compile("ERROR_RESPONSE|HTTP_RESPONSE_CODE_FAILURE"), _SAYS_ERROR),
     (re.compile("RESET|CLOSED|EMPTY_RESPONSE"), "coupe la connexion"),
     (re.compile("^Timeout |TIMEOUT|TIMED_OUT"), "ne répond pas à temps"),
 )
@@ -96,10 +98,11 @@ class RefusedCertificates:
         self._found: dict[tuple[int, str, str], tuple[StaticFinding, Any]] = {}
         self._elsewhere: tuple[StaticFinding, ...] = ()     # la page lue n'est pas celle du lien
         self._answered = False                              # même par une simple redirection
+        self._status: Any = None                            # de la dernière réponse
         page.on("response", self._heard)
 
-    def _heard(self, _: Any) -> None:
-        self._answered = True
+    def _heard(self, response: Any) -> None:
+        self._answered, self._status = True, getattr(response, "status", None)
 
     @property
     def refused(self) -> bool:
@@ -115,6 +118,8 @@ class RefusedCertificates:
         code = read.group(1) if read else ""
         if _NOBODY_RE.fullmatch(code) and not self._answered:
             return None
+        if "EMPTY_RESPONSE" in code and isinstance(self._status, int) and self._status >= 400:
+            return _SAYS_ERROR                          # même message que pour une connexion coupée
         if self._firefox and "SSL_ERROR" in code:       # souvent `UNKNOWN` ; sa page d'erreur est plus précise
             code = str((await self._warning(self._page) or {}).get("code") or code)
         return next((why for known, why in _HTTPS_FAILURES if known.search(code)), "échoue")

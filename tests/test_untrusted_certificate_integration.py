@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.verdict import HTTPS_FAILED, UNTRUSTED_CERTIFICATE
+from engine.verdict import HTTP_ERROR, HTTPS_FAILED, UNTRUSTED_CERTIFICATE
 
 pytestmark = pytest.mark.integration
 
@@ -31,6 +31,10 @@ PAGES = {"/ordinaire": ORDINARY, "/connexion": LOGIN,
          "/repart": ORDINARY + "<script>setTimeout(() => location = '/connexion', 1500)</script>",
          "/fenetre-repart": ORDINARY + f"<script>window.open('{BAD}/repart#ancre')</script>",
          "/fenetre": ORDINARY + f"<script>window.open('{BAD}/connexion')</script>"}
+# `/403-texte` : le code, puis ce que la page contient.
+ERRORS = {"texte": ORDINARY, "adresse": ORDINARY + "<script>history.pushState({}, '', '/ordinaire')</script>",
+          "passe": ORDINARY + "<script>setTimeout(() => location = '/ordinaire', 800)</script>",
+          "mene": ORDINARY + "<script>setTimeout(() => location = '/404-texte', 800)</script>"}
 used = []
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -41,10 +45,13 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", f"{BAD}/connexion" if len(used) == 1 else "/ordinaire")
             self.end_headers()
             return
-        self.send_response(200)
+        code, _, name = self.path[1:].partition("-")
+        body = PAGES.get(self.path, ERRORS.get(name, "")).encode()
+        self.send_response(int(code) if code.isdigit() else 200)
         self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(PAGES.get(self.path, "").encode())
+        self.wfile.write(body)
     def log_message(self, *said): pass
 
 def serve(port, tls):
@@ -73,19 +80,22 @@ async def main():
     serve(9443, True); serve(8080, False); serve(80, False)
     serve_old(9444, b"\x15\x03\x01\x00\x02\x02\x46")          # alerte « version refusée »
     serve_old(9445, b"")                                        # coupe
-    turn = asyncio.Semaphore(3)
+    turn = asyncio.Semaphore(4)
     async def one(name, work):
         async with turn:
             result, _ = await work()
         print(json.dumps({"name": name, "result": json.loads(result.model_dump_json())}), flush=True)
     plain = "http://localhost:8080"
     urls = {"ordinaire": BAD, "connexion": BAD, "unique": plain, "tardif": plain, "cadre": plain, "fenetre": plain, "fenetre-repart": plain}
-    others = {"vieux": "https://localhost:9444/", "coupe": "https://localhost:9445/", "http-seul": "https://localhost/ordinaire"}
+    others = {"vieux": "https://localhost:9444/", "coupe": "https://localhost:9445/", "http-seul": "https://localhost/ordinaire",
+              **{path: f"{plain}/{path}" for path in ("403-texte", "404-adresse", "500-vide", "403-passe", "200-mene")},
+              "404-https": f"{BAD}/404-vide"}
     steps = [{"goto": f"{BAD}/connexion"}, {"capture": "vue"}]
     capture.validate_steps = lambda steps, **_: steps            # `localhost` y est interdit
     await asyncio.gather(*(one(name, lambda n=name, h=host: capture.capture_url(f"{h}/{n}")) for name, host in urls.items()),
                          *(one(name, lambda u=url: capture.capture_url(u)) for name, url in others.items()),
-                         one("script", lambda: capture.capture_scripted(f"{plain}/ordinaire", steps)))
+                         one("script", lambda: capture.capture_scripted(f"{plain}/ordinaire", steps)),
+                         one("script-404", lambda: capture.capture_scripted(f"{plain}/404-texte", steps[1:])))
 
 asyncio.run(main())
 """
@@ -104,13 +114,13 @@ def seen(tmp_path_factory) -> dict[str, dict]:
     for path in (tls, *tls.iterdir()):
         path.chmod(0o755)
     done = subprocess.run(
-        ["docker", "run", "--rm", "--network", "none", "--memory", "4g", "--cpus", "3", "--shm-size", "512m",
+        ["docker", "run", "--rm", "--network", "none", "--memory", "5g", "--cpus", "4", "--shm-size", "512m",
          "-e", "OCULAR_EGRESS_GUARD=0", "-v", f"{tls}:/tls:ro", "--entrypoint", "bash", _IMAGE, "-c",
          'Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 & sleep 1; DISPLAY=:99 exec python -c "$0"', _RUN],
         capture_output=True, text=True, timeout=240)
     said = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
     found = {line["name"]: line["result"] for line in said}
-    assert len(found) == 11, done.stderr[-3000:]
+    assert len(found) == 18, done.stderr[-3000:]
     return found
 
 
@@ -180,3 +190,26 @@ def test_a_site_without_https_is_an_ordinary_one(seen):
     result = seen["http-seul"]
     assert result["dom"]["final_url"] == "http://localhost/ordinaire" and result["verdict"] == "benign"
     assert HTTPS_FAILED not in _rules(result)
+
+
+@pytest.mark.parametrize(("name", "code"), [("403-texte", "403"), ("404-adresse", "404"), ("200-mene", "404"), ("script-404", "404")])
+def test_an_error_page_does_not_clear_the_link(seen, name, code):
+    result = seen[name]
+    assert result["dom"]["title"] == "Ordinaire" and result["verdict"] == "unknown" and result["incomplete"] is None
+    said, = [f["context"] for f in result["static_findings"] if f["rule"] == HTTP_ERROR]
+    assert code in said
+
+
+def test_an_error_without_a_page_is_explained(seen):
+    assert seen["500-vide"]["verdict"] == "unknown" and HTTP_ERROR in _rules(seen["500-vide"])
+
+
+def test_an_error_behind_a_refused_certificate_says_both(seen):
+    assert seen["404-https"]["verdict"] == "unknown"
+    assert {UNTRUSTED_CERTIFICATE, HTTP_ERROR} <= _rules(seen["404-https"])
+
+
+def test_an_error_on_the_way_to_an_ordinary_page_changes_nothing(seen):
+    result = seen["403-passe"]
+    assert result["dom"]["final_url"].endswith("/ordinaire") and result["verdict"] == "benign"
+    assert HTTP_ERROR not in _rules(result)

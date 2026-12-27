@@ -15,7 +15,7 @@ from urllib.parse import urldefrag, urlsplit
 from broker.launcher import edit_result, retriage
 from engine.domain_intel import registrable_domain
 from engine.result import Doubt, FirstLook, OcularResult
-from engine.verdict import PASSWORD_RULES
+from engine.verdict import HTTP_ERROR, PASSWORD_RULES
 
 
 def _site(url: str) -> str:
@@ -25,12 +25,13 @@ def _site(url: str) -> str:
 def _doubts(result: OcularResult) -> list[Doubt]:
     """Ce qui empêche de s'en tenir à ce premier regard."""
     arrived = urldefrag(result.dom.final_url)[0]
+    error_page = any(f.rule == HTTP_ERROR for f in result.static_findings)
     signs: dict[Doubt, bool] = {
         "suspicious": result.verdict == "suspicious",
-        "unreadable": result.verdict == "unknown" or result.incomplete is not None,
+        "unreadable": (result.verdict == "unknown" and not error_page) or result.incomplete is not None,
         # Refus, page absente, défi (202) : ce que répond aussi un site qui a reconnu le navigateur.
-        "http_error": any(entry.status not in (None, 200) for entry in result.network
-                          if entry.resource_type == "document" and urldefrag(entry.url)[0] == arrived),
+        "http_error": error_page or any(entry.status not in (None, 200) for entry in result.network
+                                        if entry.resource_type == "document" and urldefrag(entry.url)[0] == arrived),
         "password_field": any(f.rule in PASSWORD_RULES for f in result.static_findings),
         "download": bool(result.downloads),
         # Un visiteur indésirable est souvent renvoyé vers un site connu.

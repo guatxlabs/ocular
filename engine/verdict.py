@@ -25,6 +25,8 @@ PASSWORD_RULES = {"Password input field", "Password field (name)"}
 UNTRUSTED_CERTIFICATE = "Untrusted certificate"
 # Le lien `https` a échoué, la page lue est celle de l'adresse en `http` : un visiteur ne l'aurait pas vue.
 HTTPS_FAILED = "HTTPS link failed"
+# Le site a répondu par une erreur (403, 404, 500) : le lien est mort, ou il écarte ce visiteur-ci.
+HTTP_ERROR = "HTTP error page"
 
 
 def compute_verdict(findings: list[StaticFinding]) -> Verdict:
@@ -145,7 +147,7 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
     # Du code qui aurait accusé, s'il n'était pas si loin : du remplissage ne le blanchit pas.
     # Un formulaire externe sans rien à y saisir n'y ajoute rien : tout grand site en a un.
     doubtful = compute_verdict([f for f in findings if _document(f) is None and f.rule != "External form action"]) != "benign"
-    doubtful = doubtful or any(f.rule in (UNTRUSTED_CERTIFICATE, HTTPS_FAILED) for f in findings)
+    doubtful = doubtful or any(f.rule in (UNTRUSTED_CERTIFICATE, HTTPS_FAILED, HTTP_ERROR) for f in findings)
     # Une phrase alarmante gardée en réserve, un champ de recherche où un script mettrait le mot de passe :
     # la page peut s'en servir après notre départ.
     in_reserve = [f.model_copy(update={"cleared": None}) if f.cleared in UNPROVEN else f for f in findings]

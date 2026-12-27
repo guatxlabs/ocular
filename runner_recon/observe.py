@@ -120,7 +120,7 @@ class Observed(NamedTuple):
     # D'où et vers où la page est partie sans clic (cf. `NetworkCapture.departures`). Vide
     # quand quelqu'un la pilote : on ne sait plus qui l'a voulu.
     left: tuple[tuple[str, str], ...] = ()
-    # Certificats que le navigateur a refusés (cf. `certificates`).
+    # Ce que l'ouverture dit du site : certificat refusé, `https` en échec (cf. `certificates`), page d'erreur.
     refused: tuple[StaticFinding, ...] = ()
 
 
