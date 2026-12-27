@@ -27,6 +27,7 @@ def _judged(*sent: Sent, unread: int = 0):
 
 @pytest.mark.parametrize("url, verdict", [
     ("https://vol.example/p", "suspicious"), ("http://site.example/login", "suspicious"),
+    ("wss://vol.example/p", "suspicious"), ("ws://site.example/p", "suspicious"), ("wss://api.site.example/p", "benign"),
     ("https://api.site.example/login", "benign"), ("https://site.example/login", "benign"),
 ])
 def test_only_another_site_accuses(url, verdict):

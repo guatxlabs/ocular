@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import secrets
 import string
 from collections.abc import Callable, Sequence
@@ -23,7 +24,7 @@ from typing import Any, NamedTuple, Optional
 
 from engine import sent_bodies
 from engine.same_site import base_of, leaves_site
-from runner_recon.observe import MAX_FRAMES, SOURCE_CHARS
+from runner_recon.observe import MAX_FRAMES, MAX_POPUPS, SOURCE_CHARS
 
 TRIAL_S = 14.0               # en tout
 _MAX_TRIES = 3              # mots de passe essayés dans une page
@@ -35,6 +36,7 @@ _REST_S = 0.4               # un second envoi suit souvent le premier : le voleu
 _MAX_SENT = 100
 _MAX_SEEN = 20
 _LATE_S = 2.0               # de plus, si la page est restée là
+_SENT_TO = ("http://", "https://", "ws://", "wss://")
 _FIRST = ("camille", "julie", "thomas", "nicolas", "sarah", "laura", "david", "emma", "lucas", "marie")
 _LAST = ("martin", "bernard", "petit", "robert", "moreau", "simon", "garcia", "roux", "fournier", "girard")
 _MAILS = ("gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com")
@@ -61,6 +63,37 @@ _BUTTONS_JS = """(password) => {
   // Un bouton transparent se clique aussi, souvent posé sur l'image d'une vraie page.
   return [...all.filter(clear), ...all.filter((el) => !clear(el))].slice(0, 3);
 }"""
+
+# Coupée du réseau, la page n'ouvre plus de WebSocket, et n'enverrait donc rien : on lui fait croire
+# qu'il s'ouvre, et `send` nous parle à la place du serveur. Rend de quoi relever ce qui a été dit.
+_SOCKETS_JS = """() => {
+  const Native = window.WebSocket, own = Native.prototype, read = JSON.stringify, soon = setTimeout;
+  const address = Object.getOwnPropertyDescriptor(own, 'url').get, state = Object.getOwnPropertyDescriptor(own, 'readyState');
+  const waiting = new WeakSet(), closed = new WeakSet();
+  let said = [], size = 0, lost = false;
+  const keep = (url, text) => {
+    size += url.length + text.length;
+    if (size > 2000000) lost = true; else said[said.length] = [url, text];
+  };
+  Object.defineProperty(own, 'readyState', {...state, get() { state.get.call(this); return closed.has(this) ? 3 : waiting.has(this) ? 0 : 1; }});
+  own.close = function close() { address.call(this); closed.add(this); };
+  own.send = function send(data) {
+    const url = address.call(this);
+    if (data instanceof Blob) data.text().then((text) => keep(url, text), () => { lost = true; });
+    else keep(url, data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? new TextDecoder().decode(data) : String(data));
+  };
+  own.constructor = window.WebSocket = new Proxy(Native, {construct(target, given, asked) {
+    const socket = Reflect.construct(target, given, asked);
+    keep(address.call(socket), '');
+    waiting.add(socket);
+    for (const end of ['error', 'close']) socket.addEventListener(end, (e) => e.stopImmediatePropagation());
+    soon(() => { waiting.delete(socket); if (!closed.has(socket)) socket.dispatchEvent(new Event('open')); }, 60);
+    return socket;
+  }});
+  return () => { const told = read([said, lost]); said = []; lost = false; size = 0; return told; };
+}"""
+# Firefox nous évalue à part de la page : ce qu'on y change n'est vu d'elle que posé chez elle.
+_LISTEN_JS = "(source) => (window.wrappedJSObject || window).eval('(' + source + ')')()"
 
 
 class Sent(NamedTuple):
@@ -139,6 +172,8 @@ class _Field:
 class _Trial:
     def __init__(self, page: Any, popups: Sequence[Any]) -> None:
         self._pages = [page, *popups]
+        self._opened: dict[Any, Optional[_Try]] = {}     # fenêtres ouvertes pendant l'essai, et par lequel
+        self._ears: dict[Any, Any] = {}             # par document : de quoi relever ses WebSocket
         self._tries: list[_Try] = []
         self._seen: list[_Field] = []
         self._sent: dict[Sent, None] = {}
@@ -168,30 +203,58 @@ class _Trial:
 
     async def _judge(self, request: Any, tries: tuple[_Try, ...]) -> None:
         url, method, body = str(request.url), str(request.method), await _body(request)
-        said = url + "\n" + (body or "")
         # Un formulaire envoyé en `POST` est un envoi, même si la page a chiffré ce qu'il porte.
-        sender = next((one for one in reversed(tries) if carries(one.secret, said)), None) \
-            or (_who_leaves(request, tries) if method == "POST" else None)
+        sender = _whose(url + "\n" + (body or ""), tries) or (_who_leaves(request, tries) if method == "POST" else None)
         if sender is None:
             self._unread += body is None and url.startswith(("http://", "https://"))
             return
-        if url.startswith(("http://", "https://")):
+        self._note(sender, url, method, _departs(request, sender))
+
+    def _note(self, sender: _Try, url: str, method: str, departs: bool = False) -> None:
+        if url.startswith(_SENT_TO):
             sent = Sent(sender.source, sender.place, url.split("?")[0].split("#")[0], method)
             if sent in self._sent or len(self._sent) < _MAX_SENT:
                 self._sent[sent] = None
             else:
                 self._unread += 1
         if sender is self._tries[-1]:
-            self._departed = self._departed or _departs(request, sender)
+            self._departed = self._departed or departs
             self._elsewhere = self._elsewhere or (
-                url.startswith("http") and leaves_site(url, sender.place, (base_of(sender.place),)))
+                url.startswith(_SENT_TO) and leaves_site(as_web(url), sender.place, (base_of(sender.place),)))
             self._told.set()
 
-    async def _answered(self, wait: float = _ANSWER_S) -> bool:
+    def _on_page(self, opened: Any) -> None:
+        """La page ouvre une fenêtre : « reconnectez-vous » s'y affiche aussi bien."""
+        if opened in self._pages or opened in self._opened:
+            return
+        if len(self._opened) >= MAX_POPUPS:
+            self._unread += 1
+            return
+        self._opened[opened] = self._tries[-1] if self._tries else None
+        self._pages.append(opened)
+
+    async def _listen(self, frame: Any) -> None:
+        """Relève ce que ce document envoie par WebSocket, dès la première fois et jusqu'à ce qu'il parte."""
+        ear = self._ears.get(frame)
+        if ear is not None:
+            with contextlib.suppress(Exception):
+                said, lost = json.loads(await asyncio.wait_for(ear.evaluate("(take) => take()"), _ACT_S))
+                self._unread += bool(lost)
+                for url, text in said:
+                    if sender := _whose(f"{url}\n{text}", self._tries):
+                        self._note(sender, str(url), "SEND" if text else "GET")
+                return
+        with contextlib.suppress(Exception):        # pas encore de document, ou il a changé
+            self._ears[frame] = await asyncio.wait_for(frame.evaluate_handle(_LISTEN_JS, _SOCKETS_JS), _ACT_S)
+
+    async def _listen_all(self) -> None:
+        await asyncio.gather(*(self._listen(frame) for _, frame in self._frames()))
+
+    async def _answered(self) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(self._told.wait(), wait)
+            await asyncio.wait_for(self._told.wait(), _ANSWER_S)
             await asyncio.sleep(_REST_S)
-        return self._told.is_set()
+        await self._listen_all()
 
     # -- ce qu'on y fait ---------------------------------------------------
 
@@ -258,10 +321,12 @@ class _Trial:
                 self._unread += last
         return []
 
+    def _frames(self) -> list[tuple[Any, Any]]:
+        return [(page, frame) for page in self._pages if not page.is_closed()
+                for frame in sorted(page.frames, key=lambda f, page=page: f != page.main_frame)[:MAX_FRAMES + 1]]
+
     async def _untried(self) -> list[_Field]:
-        frames = [(page, frame) for page in self._pages if not page.is_closed()
-                  for frame in sorted(page.frames, key=lambda f, page=page: f != page.main_frame)[:MAX_FRAMES + 1]]
-        found = await asyncio.gather(*(self._fields_of(*where) for where in frames))
+        found = await asyncio.gather(*(self._fields_of(*where) for where in self._frames()))
         return [field for some in found for field in some if not field.done and field not in self._given_up]
 
     def _begin(self, page: Any, frame: Any) -> _Try:
@@ -269,19 +334,24 @@ class _Trial:
         # Les étiquettes de `observe.documents` : un envoi se rattache au document qui l'a fait.
         source = None if main and own else str((page.url or "popup") if own else (frame.url or "iframe"))[:SOURCE_CHARS]
         # Sans adresse à elle (`srcdoc`), une iframe est chez la page qui la porte.
-        place = str(frame.url if str(frame.url).startswith("http") else page.url)
+        place = next((str(at) for at in (frame.url, page.url) if str(at).startswith("http")), str(self._pages[0].url))
+        if page in self._opened:            # écrite par la page essayée, donc jugée avec elle
+            opener = self._opened[page]
+            source, place = (opener.source, opener.place) if opener else (None, str(self._pages[0].url))
         self._elsewhere = False
         self._tries.append(_Try(*_password(), frame, source, place))
         return self._tries[-1]
 
     async def run(self) -> None:
-        for context in {page.context for page in self._pages}:
+        contexts = {page.context for page in self._pages}
+        for context in contexts:
             context.on("request", self._on_request)
+            context.on("page", self._on_page)
         quiet = True
         # Relus après chaque essai : un second champ n'apparaît parfois qu'après le premier.
         while fields := await self._untried():
             if not self._tries:
-                await asyncio.gather(*(page.route("**/*", _stay) for page in self._pages if not page.is_closed()))
+                await asyncio.gather(*(context.route("**/*", _stay) for context in contexts), self._listen_all())
             if len(self._tries) == _MAX_TRIES:
                 break
             field = fields[0]
@@ -292,9 +362,19 @@ class _Trial:
             quiet = quiet and (self._elsewhere or self._departed)
         if not quiet:
             await asyncio.sleep(_LATE_S)
+            await self._listen_all()
         if self._reading:
             await asyncio.wait(set(self._reading), timeout=_ACT_S)
         self._finished = True
+
+
+def as_web(url: str) -> str:
+    """L'adresse web du serveur que joint un WebSocket."""
+    return "http" + url[2:] if url.startswith(("ws://", "wss://")) else url
+
+
+def _whose(said: str, tries: Sequence[_Try]) -> Optional[_Try]:
+    return next((one for one in reversed(tries) if carries(one.secret, said)), None)
 
 
 def _departs(request: Any, sender: _Try) -> bool:

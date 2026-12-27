@@ -24,7 +24,7 @@ from engine.wrapper import NetworkCapture
 from engine.yara_scan import YaraScan
 from runner_recon.observe import SOURCE_CHARS, Observed, same_origin
 from runner_recon.passing_forms import FormWatch, PassingForm, PassingText
-from runner_recon.tried_forms import Tried
+from runner_recon.tried_forms import Tried, as_web
 
 # Messages de `page.goto` qui ne sont PAS un échec de connexion : l'URL a livré un
 # fichier, ou la page est partie ailleurs avant d'avoir fini de charger. Rejouer
@@ -337,7 +337,7 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "", submitted:
                      if f.rule in _URGENCY - already]
     for source, place, sent_to, _ in observed.sent:
         accused = any(f.rule == EXTERNAL_FORM and f.cleared is None and (f.source or None) == source for f in findings)
-        if not accused and leaves_site(sent_to, place, (base_of(place),)):
+        if not accused and leaves_site(as_web(sent_to), place, (base_of(place),)):
             findings.append(StaticFinding(rule=EXTERNAL_FORM, severity="medium", match=sent_to[:200], line=0,
                                           context="mot de passe envoyé à l'essai", source=source))
     posing, unread = _imposture(dom_html.decode("utf-8", "replace"), others, observed, address, submitted)
