@@ -41,12 +41,12 @@ MAX_POPUPS = 5
 MAX_FRAMES = 20
 _MAX_MAKERS = 3         # documents à qui demander le code d'un worker
 # Ce code en charge peut-être un autre : il le nomme, l'écrit en échappements ou en morceaux, prend
-# l'objet global autrement que par un nom en clair (`self[nom]`, `e.target`), ou confie à une minuterie
-# autre chose qu'une fonction.
+# l'objet global autrement que par un nom en clair (`self[nom]`, `e.target`), ou se sert d'une minuterie,
+# qui exécute aussi du texte. Mesuré : aucun des workers brefs de grands sites n'en a besoin.
 _LOADS_MORE = re.compile(
     r"import|eval|Function|constructor|\\[ux0-7]|\b(?:self|this|globalThis)\b(?!\s*\.\s*[\w$])"
-    r"|[tT]arget|srcElement|composedPath|valueOf|atob|\$\{|[\"'`]\s*\+\s*[\"'`]"
-    r"|set(?:Timeout|Interval)(?!\s*\(\s*(?:async\s*)?(?:function\b|[\w$]+\s*=>|\([\w$\s,]*\)\s*=>))")
+    r"|[tT]arget|srcElement|composedPath|valueOf|setTimeout|setInterval"
+    r"|atob|\$\{|\.\s*concat\b|/\*|[\"'`]\s*\+\s*[\"'`]")
 MAX_WORKERS = 20        # vivants en même temps
 _MAX_WORKER_URLS = 500  # requêtes de workers retenues, toutes sources confondues
 _WORKER_POLL_S = 1.0

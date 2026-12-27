@@ -107,8 +107,7 @@ async def _run_brief_worker(*frames, url="blob:https://page.test/1", chromium=Fa
 
 
 @pytest.mark.parametrize("code", ["postMessage(navigator.language)", "self.onmessage = e => { self.close() }",
-                                  "c.fillText(String.fromCharCode(9654), 0, 0); this.x = a[b]",
-                                  "setTimeout(() => close(), 9); setTimeout(function () {}, 1); setInterval(async (a, b) => 1)"])
+                                  "c.fillText(String.fromCharCode(9654), 0, 0); this.x = a[b]"])
 async def test_the_code_of_a_worker_already_gone_is_read_from_its_page(code):
     seen = await _run_brief_worker(_Maker(RuntimeError("autre"), "https://autre.test/"), _Maker(code))
     (script,) = seen.scripts
@@ -120,7 +119,8 @@ async def test_the_code_of_a_worker_already_gone_is_read_from_its_page(code):
     RuntimeError("effacé"), "importScripts('blob:https://page.test/2')", "self['imp' + 'ortScripts'](u)", "eval(u)",
     "self['\\x69mportScripts'](u)", "self[atob(n)](u)", "onmessage = e => self[e.data[0]](e.data[1])",
     "const g = self; g[n](u)", "onmessage = e => e.target[e.data](u)", "onmessage = e => setTimeout(e.data)",
-    "const later = setTimeout; later(n)", "[].at['const' + 'ructor'](n)()", "[].at[`${a}ructor`](n)()", "(function () { return this })()[n](u)", _Raw(["x", 1]),
+    "setTimeout(function () { return n }())", "[].at['const'.concat('ructor')](n)()",
+    "[].at['const'/**/+'ructor'](n)()", "[].at['const' + 'ructor'](n)()", "[].at[`${a}ructor`](n)()", "(function () { return this })()[n](u)", _Raw(["x", 1]),
 ])
 async def test_a_brief_worker_that_may_load_more_is_never_cleared(code):
     seen = await _run_brief_worker(_Maker(code))
