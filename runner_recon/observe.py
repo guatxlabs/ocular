@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 
 from engine.browser_js import PAGE_BLOB_JS, SHADOW_HTML_JS, WORKER_SOURCES_JS, WORKER_URLS_JS, shadow_html
 from engine.downloads import fingerprint, identify, is_smuggled
-from engine.result import Download, ScriptInfo
+from engine.result import Download, ScriptInfo, StaticFinding
 from engine.static import analyze_html
 from engine.verdict import _OBF, SHADOW_SOURCE
 from engine.wrapper import NetworkCapture
@@ -120,6 +120,8 @@ class Observed(NamedTuple):
     # D'où et vers où la page est partie sans clic (cf. `NetworkCapture.departures`). Vide
     # quand quelqu'un la pilote : on ne sait plus qui l'a voulu.
     left: tuple[tuple[str, str], ...] = ()
+    # Certificats que le navigateur a refusés (cf. `certificates`).
+    refused: tuple[StaticFinding, ...] = ()
 
 
 def same_origin(one: str, other: str) -> bool:

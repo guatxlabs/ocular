@@ -47,6 +47,7 @@ from engine.submitted import as_file
 from engine.urlnorm import url_input_hash
 from engine.verdict import compute_capture_verdict, worst_verdict, yara_verdict
 from engine.wrapper import NetworkCapture, ResultBuilder, wrapper_payload
+from runner_recon.certificates import RefusedCertificates
 from runner_recon.observe import Observed, PageObserver, document_id, read_page
 from runner_recon.passing_forms import FormWatch
 from runner_recon.report import (
@@ -327,7 +328,9 @@ async def _launch_browser() -> None:
     observer.attach(page)
     forms = FormWatch("camoufox", lambda: [page, *observer.popups], typed=True)
     await forms.start()
-    _state.update(forms=forms, cm=cm, page=page, cap=cap, observer=observer, contacts=contacts, routed=routed)
+    certificates = RefusedCertificates(page, cap.console)
+    certificates.watch()
+    _state.update(certificates=certificates, forms=forms, cm=cm, page=page, cap=cap, observer=observer, contacts=contacts, routed=routed)
     # Le plein écran de la fenêtre est assuré par matchbox-window-manager, démarré
     # dans entrypoint_vnc.sh (kiosk) : la fenêtre couvre exactement l'Xvfb (défaut
     # 1920x1080, OCULAR_SESSION_SCREEN), plus de crop bas/droite. Rien à faire ici.
@@ -376,7 +379,9 @@ async def _forget_what_was_shown() -> None:
 
 
 def _with_what_was_shown(observed: Observed, dom: bytes, url: str, last_id: Optional[str]) -> Observed:
-    forms = _state.get("forms")
+    forms, certificates = _state.get("forms"), _state.get("certificates")
+    if certificates is not None:
+        observed = observed._replace(refused=certificates.on(url))
     return with_passing(observed, forms.seen_on(last_id), (dom, "", url), last_id) if forms is not None else observed
 
 
@@ -399,6 +404,9 @@ async def _go_to(url: str) -> Any:
     except Exception as exc:  # pragma: no cover - dépend du réseau/cible réelle
         # L'URL a livré un fichier, ou la page est déjà repartie : rien n'a échoué.
         if any(mark in str(exc) for mark in GOTO_LEFT_THE_PAGE):
+            return {"ok": True}
+        certificates = _state.get("certificates")
+        if certificates is not None and await certificates.opens_after(exc, 20.0):
             return {"ok": True}
         return JSONResponse({"error": type(exc).__name__}, status_code=502)
     return {"ok": True}
@@ -554,7 +562,7 @@ async def _live_analysis(dom: str, seen: Observed, url: str) -> tuple[dict[str, 
     une optimisation. Le réseau et la console, eux, restent ceux du tour courant
     (ils viennent du tampon de capture, pas de l'analyse)."""
     # `repr` sépare les morceaux : du texte ne passe pas d'un document à l'autre sans être vu.
-    digest = hashlib.sha256(repr((url, dom, seen.documents, seen.shadow_address, seen.earlier, seen.texts))
+    digest = hashlib.sha256(repr((url, dom, seen.documents, seen.shadow_address, seen.earlier, seen.texts, seen.refused))
                             .encode("utf-8", "replace")).hexdigest()
     cached = _LIVE_ANALYSIS.get(digest)
     if cached is not None:

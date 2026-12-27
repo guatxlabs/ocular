@@ -341,7 +341,7 @@ def scan_page(dom_html: bytes, observed: Observed, address: str = "", submitted:
             findings.append(StaticFinding(rule=EXTERNAL_FORM, severity="medium", match=sent_to[:200], line=0,
                                           context="mot de passe envoyé à l'essai", source=source))
     posing, unread = _imposture(dom_html.decode("utf-8", "replace"), others, observed, address, submitted)
-    findings += posing
+    findings += [*posing, *observed.refused]
     if unread:
         yara.skip()             # une part de la page n'a pas été lue : jamais « benign »
     return HtmlScan(findings, dropped, yara.report(), unkept)

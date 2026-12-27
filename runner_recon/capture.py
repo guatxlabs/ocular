@@ -52,6 +52,7 @@ from engine.wrapper import (  # noqa: E402
     is_main_frame_navigation,
 )
 from ocular_settings import capture_observe_seconds, egress_socket  # noqa: E402
+from runner_recon.certificates import RefusedCertificates  # noqa: E402
 from runner_recon.observe import Observed, PageObserver, document_id, read_page  # noqa: E402
 from runner_recon.passing_forms import FormWatch  # noqa: E402
 from runner_recon.report import (  # noqa: E402
@@ -78,6 +79,7 @@ Engine = Literal["camoufox", "chromium"]
 # broker (`sandbox/containers.py:TIMEOUTS`, 90 s), et la part que
 # l'observation doit laisser à la suite : DOM, écrans, bilan.
 _CAPTURE_BUDGET_S = 75.0
+_MAX_ARRIVALS = 3              # pages observées à leur tour, derrière un certificat refusé
 _AFTER_OBSERVATION_S = 30.0
 _FINISH_TIMEOUT_S = 18.0         # un téléchargement en cours a 15 s
 _SCREENSHOT_TIMEOUT_S = 5.0
@@ -336,7 +338,8 @@ async def solve_turnstile(
     return solved
 
 
-async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: list[dict]) -> None:
+async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: list[dict],
+                              certificates: Optional[RefusedCertificates] = None) -> None:
     """Navigue `page` vers `url` ; si CETTE PREMIÈRE tentative lève ET que le
     schéma est `https`, retente UNE SEULE fois avec le même hôte/chemin/query
     en `http://` (jamais de boucle : au plus un fallback). Journalise l'échec
@@ -350,7 +353,13 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
     Pas de valeur de retour : `page` porte déjà l'état de navigation (succès
     ou dernier échec) que les appelants lisent ensuite via `page.url` /
     `page.content()` / `page.title()`, exactement comme avant l'introduction
-    du fallback."""
+    du fallback.
+
+    Un certificat refusé n'a pas de repli en `http` : la page qu'on y trouverait n'est pas celle
+    du lien, et un site n'aurait qu'à l'y faire anodine."""
+    async def refused(exc: Exception) -> bool:
+        return certificates is not None and await certificates.opens_after(exc, timeout_ms / 1000) is not None
+
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         return
@@ -358,6 +367,8 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
         if any(mark in str(exc) for mark in GOTO_LEFT_THE_PAGE):
             return
         console.append({"level": "error", "text": f"goto: {type(exc).__name__}"})
+        if await refused(exc):
+            return
 
     scheme = urlsplit(url).scheme.lower()
     if scheme != "https":
@@ -370,16 +381,17 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
         await page.goto(fallback_url, wait_until="domcontentloaded", timeout=timeout_ms)
     except Exception as exc:
         console.append({"level": "error", "text": f"goto: {type(exc).__name__}"})
+        await refused(exc)
         return
 
     console.append({"level": "warning", "text": "scheme-fallback https->http"})
 
 
 async def _open_page(page: Any, url: str, timeout_ms: int, console: list[dict],
-                     contacts: ContactedHosts) -> None:
+                     contacts: ContactedHosts, certificates: Optional[RefusedCertificates] = None) -> None:
     """`_goto_with_fallback`, sauf si le filtre est tombé avant toute sortie, ou s'il n'a plus
     de DNS : la page affichée serait celle du navigateur, et la juger mentirait sur le site."""
-    await _goto_with_fallback(page, url, timeout_ms, console)
+    await _goto_with_fallback(page, url, timeout_ms, console, certificates)
     if contacts.cut_off:
         raise FilterUnreachable("filtre de sortie perdu avant l'ouverture de la page")
     if contacts.without_dns:
@@ -702,13 +714,14 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
     openings = _Openings(page, url, capture.console, engine)
     observer = PageObserver(capture, pierce=engine == "chromium")
     forms = FormWatch(engine, lambda: [page, *observer.popups], openings.departures)
+    certificates = RefusedCertificates(page, capture.console, engine, alone=not shared)
     try:
         observer.attach(page)
 
         openings.watch(_CAPTURE_BUDGET_S)
         await forms.start()
         asked = time.monotonic()
-        await _open_page(page, url, timeout_ms, capture.console, contacts)
+        await _open_page(page, url, timeout_ms, capture.console, contacts, certificates)
         loaded = time.monotonic()
 
         # UNE échéance pour tout ce qui suit : le broker tue le conteneur à 90 s,
@@ -759,10 +772,18 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         since = max(loaded, time.monotonic() - _CF_SEARCH_S) if turnstile_solved is None else None
         spent = time.monotonic() - since if since is not None else 0.0
         low, high = capture_observe_seconds()
-        if not page.is_closed():
+        for _ in range(_MAX_ARRIVALS):
+            if page.is_closed():
+                break
             await observer.settle(min(low, spent + left(_AFTER_OBSERVATION_S)),
                                   min(high, spent + left(_AFTER_OBSERVATION_S)),
                                   expects_redirect=lambda: announces_redirect(page), since=since)
+            if not await certificates.pass_through(left(_AFTER_OBSERVATION_S), observer.popups):
+                break
+            since, spent = None, 0.0        # autre page : observée à son tour
+            await read_now()
+        if shared and engine == "camoufox" and certificates.findings:
+            raise NeedsOwnBrowser(url)
 
         await forms.stop()
         opened = await openings.documents(min(_FIRST_DOM_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
@@ -786,7 +807,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         if shared and (lost or unread):
             raise NeedsOwnBrowser(url)
         incomplete = _what_is_missing(capture, contacts, lost, unread)
-        observed = with_departures(observed, capture)
+        observed = with_departures(observed, capture)._replace(refused=certificates.findings)
         unseen = contacts.absent_from(capture.network)
         capture.over = True
         if not unread:
@@ -934,7 +955,8 @@ async def capture_scripted(
         openings.watch(_FIRST_DOM_TIMEOUT_S)
         forms = FormWatch("camoufox", lambda: [page, *observer.popups], typed=True)
         await forms.start()
-        await _open_page(page, url, timeout_ms, capture.console, contacts)
+        certificates = RefusedCertificates(page, capture.console)
+        await _open_page(page, url, timeout_ms, capture.console, contacts, certificates)
         await openings.read(_FIRST_DOM_TIMEOUT_S)
 
         # Turnstile AVANT de rejouer les steps : sinon le script (sleep/click/
@@ -964,13 +986,14 @@ async def capture_scripted(
         openings.stop_watching()        # les pages suivantes sont celles que l'analyste demande
         journal = await run_steps(
             page, validated_steps, screenshot_cb=screenshot_cb, deadline=deadline,
-            on_action=observer.note_action,
+            on_action=observer.note_action, certificates=certificates,
         )
         # Ce que le DERNIER step a déclenché (envoi, téléchargement) arrive après
         # lui. Court, et jamais au-delà du budget total des steps.
         left = max(0.0, deadline - time.monotonic())
         low, _high = capture_observe_seconds()
         await observer.settle(min(left, low, 2.0), min(left, low, 5.0))
+        await certificates.pass_through(max(1.0, min(left, 10.0)), observer.popups)
         if journal and journal[-1].get("error") == "timeout budget":
             # Note console (pas une exception) : le résultat partiel (journal +
             # screenshots déjà pris) est quand même émis ci-dessous — jamais de
@@ -999,6 +1022,7 @@ async def capture_scripted(
         if not await list_unreported(capture, contacts):
             observed = with_missing(observed)
         incomplete = _what_is_missing(capture, contacts, await _is_lost(page, not dom_html), not dom_html)
+        observed = observed._replace(refused=certificates.findings)
 
         builder.set_dom(dom_html)
         scan = scan_page(dom_html, observed, final_url)

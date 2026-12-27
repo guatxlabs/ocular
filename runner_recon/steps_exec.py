@@ -9,14 +9,19 @@ import time
 
 from engine.steps import MAX_WAIT_MS, redact_step
 
+_GOTO_S = 30.0
 SCROLL_JS_TOP = "window.scrollTo(0, 0)"
 SCROLL_JS_BOTTOM = "window.scrollTo(0, document.body.scrollHeight)"
 
 
-async def _apply(page, step, screenshot_cb):
+async def _apply(page, step, screenshot_cb, certificates=None):
     (verb, arg), = step.items()
     if verb == "goto":
-        await page.goto(arg, wait_until="networkidle")
+        try:
+            await page.goto(arg, wait_until="networkidle")
+        except Exception as exc:
+            if certificates is None or not await certificates.opens_after(exc, _GOTO_S):
+                raise
     elif verb == "fill":
         await page.fill(arg["sel"], arg["value"])
     elif verb == "click":
@@ -70,7 +75,7 @@ async def _apply(page, step, screenshot_cb):
 ACTION_VERBS = frozenset({"click", "press"})
 
 
-async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None, on_action=None):
+async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None, on_action=None, certificates=None):
     """Exécute `steps` (déjà validés par engine.steps) sur `page`.
 
     Retourne le journal `[{index, verb, ok, ms, step, error?}]` — `step` est
@@ -90,6 +95,9 @@ async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None
     le budget — journalisé de la même façon.
 
     `on_action` (optionnel) : appelé avant chaque step de `ACTION_VERBS`.
+
+    `certificates` (optionnel, `runner_recon.certificates`) : un site au certificat refusé
+    s'ouvre quand même, qu'un `goto` le vise ou qu'un clic y ait mené.
     """
     journal = []
     for i, step in enumerate(steps):
@@ -108,11 +116,10 @@ async def run_steps(page, steps, *, screenshot_cb, deadline: float | None = None
         if on_action is not None and verb in ACTION_VERBS:
             on_action()
         try:
-            if deadline is not None:
-                remaining = max(deadline - t0, 0.0)
-                await asyncio.wait_for(_apply(page, step, screenshot_cb), timeout=remaining)
-            else:
-                await _apply(page, step, screenshot_cb)
+            async with asyncio.timeout(None if deadline is None else max(deadline - t0, 0.0)):
+                if certificates is not None:
+                    await certificates.pass_through(_GOTO_S)
+                await _apply(page, step, screenshot_cb, certificates)
             journal.append({
                 "index": i,
                 "verb": verb,

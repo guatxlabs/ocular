@@ -12,7 +12,7 @@ from engine.domain_intel import chain_domains
 from engine.imposture import IMITATION
 from engine.result import DomInfo, Download, StaticFinding, Triage, TriageSignal, Verdict, YaraMatch
 from engine.triage_weights import BUILTIN, MANY_THIRD_PARTIES_THRESHOLD, YOUNG_DOMAIN_DAYS
-from engine.verdict import _CRED, _OBF, _URGENCY, rules_by_document, weighs
+from engine.verdict import _CRED, _OBF, _URGENCY, UNTRUSTED_CERTIFICATE, rules_by_document, weighs
 
 
 def _network_hosts(network: list[dict[str, Any]]) -> set[str]:
@@ -93,6 +93,7 @@ def extract_signals(
     cred_ext = any(_CRED & r and "External form action" in r for r in documents.values())
     ext_form = any("External form action" in r for r in documents.values())
     imitation = any(IMITATION in r for r in documents.values())
+    refused = sum(f.rule == UNTRUSTED_CERTIFICATE for f in findings)
     hosts = _network_hosts(network)
     n_err = sum(1 for c in (console or []) if str(c.get("level")) == "error")
     n_redir = len(dom.redirect_chain) if dom else 0
@@ -103,6 +104,7 @@ def extract_signals(
         "cred_and_urgency":      (cred_urgency, "identifiants + urgence" if cred_urgency else ""),
         "cred_external_form":    (cred_ext, "identifiants + form externe" if cred_ext else ""),
         "brand_imitation":       (imitation, "page qui se présente comme une marque et mène ailleurs" if imitation else ""),
+        "untrusted_certificate": (bool(refused), f"{refused} site(s)" if refused else ""),
         "external_form":         (ext_form, "action de formulaire externe" if ext_form else ""),
         "mailto_exfil":          (bool(dom and dom.mailtos), f"{len(dom.mailtos)} mailto:" if dom and dom.mailtos else ""),
         "high_severity_finding": ("high" in severities, "finding sévérité haute" if "high" in severities else ""),

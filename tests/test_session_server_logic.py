@@ -6,8 +6,9 @@ from fastapi.testclient import TestClient
 import runner_recon_vnc.session_server as ss
 from engine.browser_js import SHADOW_HTML_JS
 from engine.egress_relay import ContactedHosts
+from engine.result import StaticFinding
 from engine.static import scan_html
-from engine.verdict import compute_verdict
+from engine.verdict import UNTRUSTED_CERTIFICATE, compute_verdict
 from engine.wrapper import NetworkCapture
 from runner_recon_vnc.session_server import build_capture_result
 
@@ -333,6 +334,32 @@ def test_an_ordinary_page_is_judged_as_before(live_client):
 
 def test_a_session_that_lost_its_filter_says_so(live_client):
     assert _judge(live_client, _OpenPage(), lost=True) == (("no_egress", "unknown"),) * 2
+
+
+def test_a_session_opens_a_site_whose_certificate_is_refused(live_client):
+    class Certificates:
+        async def opens_after(self, failure, _timeout):
+            return "SEC_ERROR_" in str(failure)
+
+        def on(self, address):
+            return (StaticFinding(rule=UNTRUSTED_CERTIFICATE, severity="medium", match=address, line=0, context=""),)
+
+    class Page(_OpenPage):
+        failure = "SEC_ERROR_EXPIRED_CERTIFICATE"
+
+        async def goto(self, *_, **__):
+            raise RuntimeError(self.failure)
+
+    page, ask = Page(), {"headers": {"X-Session-Secret": _LIVE_SECRET}, "json": {"url": "https://a.test/"}}
+    ss._state.update(page=page, forms=None, certificates=Certificates())
+    try:
+        assert live_client.post("/goto", **ask).status_code == 200
+        assert _judge(live_client, page) == ((None, "unknown"), (None, "unknown"))
+        page.failure = "NS_ERROR_CONNECTION_REFUSED"
+        ss._state.update(page=page)
+        assert live_client.post("/goto", **ask).status_code == 502
+    finally:
+        ss._state.update(page=None, certificates=None)
 
 
 def test_a_session_that_lost_its_dns_says_so():

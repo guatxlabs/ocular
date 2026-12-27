@@ -126,7 +126,8 @@ pas pour innocenter une URL ([`docs/SIEM.md`](docs/SIEM.md) §5). `OCULAR_LIGHT_
 double le rythme de ces premiers regards en gardant chaque capture complète seule dans son conteneur.
 
 Si aucun document n'a pu être lu (navigateur mort, connexion refusée, URL qui livre directement un
-fichier), le verdict est `unknown`, jamais `benign` : rien n'a été jugé. Une page qui
+fichier), le verdict est `unknown`, jamais `benign` : rien n'a été jugé. Un site dont le navigateur refuse
+le certificat est ouvert quand même, comme par un visiteur qui accepte le risque, et le refus est dit. Une page qui
 fait tomber son navigateur, se ferme ou se fige n'efface pas ses traces : ce qui a été vu est rendu, et
 `incomplete` dit pourquoi la suite manque ([`docs/SIEM.md`](docs/SIEM.md)).
 

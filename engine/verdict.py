@@ -19,6 +19,9 @@ _CRED = {"Password input field", "Password field (name)",
          "Email input field", "Username input field"}
 _URGENCY = {"Account verification text", "Identity confirmation text",
             "Payment update text", "Account suspended text"}
+# Site dont le navigateur refuse le certificat (cf. `runner_recon.certificates`) : rien ne prouve qu'il est
+# celui qu'il dit. Beaucoup d'honnêtes l'ont laissé expirer.
+UNTRUSTED_CERTIFICATE = "Untrusted certificate"
 
 
 def compute_verdict(findings: list[StaticFinding]) -> Verdict:
@@ -47,6 +50,8 @@ def compute_verdict(findings: list[StaticFinding]) -> Verdict:
         # signal fort quelle que soit la langue ; reste suspicious (pas
         # malicious) car un OAuth/SSO légitime poste aussi en externe.
         return "suspicious"
+    if cred and UNTRUSTED_CERTIFICATE in rules:
+        return "suspicious"
     if "high" in sev:                       # un eval/Function/setTimeout string isolé, une marque imitée
         return "suspicious"
     if obf and (cred or ext_form):          # obfuscation + collecte/form externe
@@ -61,7 +66,7 @@ _RANK: tuple[Verdict, ...] = ("benign", "unknown", "suspicious", "malicious")
 # comptent. Les motifs d'obfuscation y sont le bruit normal des régies et des
 # widgets tiers : les compter rendrait « malicious » toute page à publicité.
 # Une fausse marque aussi : elle a déjà été jugée dans son propre document.
-_COLLECTION = _CRED | _URGENCY | {"External form action", IMITATION}
+_COLLECTION = _CRED | _URGENCY | {"External form action", IMITATION, UNTRUSTED_CERTIFICATE}
 
 
 # Étiquette des détections trouvées dans les shadow roots de la page soumise.
@@ -135,6 +140,7 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
     # Du code qui aurait accusé, s'il n'était pas si loin : du remplissage ne le blanchit pas.
     # Un formulaire externe sans rien à y saisir n'y ajoute rien : tout grand site en a un.
     doubtful = compute_verdict([f for f in findings if _document(f) is None and f.rule != "External form action"]) != "benign"
+    doubtful = doubtful or any(f.rule == UNTRUSTED_CERTIFICATE for f in findings)
     # Une phrase alarmante gardée en réserve, un champ de recherche où un script mettrait le mot de passe :
     # la page peut s'en servir après notre départ.
     in_reserve = [f.model_copy(update={"cleared": None}) if f.cleared in UNPROVEN else f for f in findings]
