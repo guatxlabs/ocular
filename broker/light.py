@@ -15,8 +15,7 @@ from urllib.parse import urldefrag, urlsplit
 from broker.launcher import edit_result, retriage
 from engine.domain_intel import registrable_domain
 from engine.result import Doubt, FirstLook, OcularResult
-
-_PASSWORD_RULES = {"Password input field", "Password field (name)"}
+from engine.verdict import PASSWORD_RULES
 
 
 def _site(url: str) -> str:
@@ -32,7 +31,7 @@ def _doubts(result: OcularResult) -> list[Doubt]:
         # Refus, page absente, défi (202) : ce que répond aussi un site qui a reconnu le navigateur.
         "http_error": any(entry.status not in (None, 200) for entry in result.network
                           if entry.resource_type == "document" and urldefrag(entry.url)[0] == arrived),
-        "password_field": any(f.rule in _PASSWORD_RULES for f in result.static_findings),
+        "password_field": any(f.rule in PASSWORD_RULES for f in result.static_findings),
         "download": bool(result.downloads),
         # Un visiteur indésirable est souvent renvoyé vers un site connu.
         "other_site": _site(result.dom.final_url) != _site(result.target),

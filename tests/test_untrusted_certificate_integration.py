@@ -29,7 +29,7 @@ PAGES = {"/ordinaire": ORDINARY, "/connexion": LOGIN,
          "/tardif": ORDINARY + f"<script>setTimeout(() => location = '{BAD}/connexion', 2500)</script>",
          "/cadre": ORDINARY + f"<iframe src='{BAD}/connexion'></iframe>",
          "/repart": ORDINARY + "<script>setTimeout(() => location = '/connexion', 1500)</script>",
-         "/fenetre-repart": ORDINARY + f"<script>window.open('{BAD}/repart')</script>",
+         "/fenetre-repart": ORDINARY + f"<script>window.open('{BAD}/repart#ancre')</script>",
          "/fenetre": ORDINARY + f"<script>window.open('{BAD}/connexion')</script>"}
 used = []
 

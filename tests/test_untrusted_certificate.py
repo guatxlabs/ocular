@@ -14,15 +14,17 @@ from runner_recon.certificates import _ACCEPT_JS, RefusedCertificates
 from runner_recon.observe import MAX_POPUPS
 
 
-def _finding(rule, source=None):
-    return StaticFinding(rule=rule, severity="medium", match="x", line=0, context="", source=source)
+def _finding(rule, source=None, severity="medium"):
+    return StaticFinding(rule=rule, severity=severity, match="x", line=0, context="", source=source)
 
 
 @pytest.mark.parametrize("rules, verdict", [
     ([(UNTRUSTED_CERTIFICATE, None)], "unknown"),
     ([(UNTRUSTED_CERTIFICATE, "https://cadre.test/")], "unknown"),
     ([(UNTRUSTED_CERTIFICATE, None), ("Password input field", None)], "suspicious"),
-    ([(UNTRUSTED_CERTIFICATE, "https://cadre.test/"), ("Password input field", None)], "unknown"),
+    ([(UNTRUSTED_CERTIFICATE, "https://f.test/#a"), ("Password input field", "popup")], "suspicious"),
+    ([(UNTRUSTED_CERTIFICATE, "https://cadre.test/", "low"), ("Password input field", None)], "unknown"),
+    ([(UNTRUSTED_CERTIFICATE, None), ("Email input field", None)], "unknown"),
 ])
 def test_what_it_weighs(rules, verdict):
     findings = [_finding(*rule) for rule in rules]
@@ -38,13 +40,10 @@ class _Browser:
         self.refused, self.hard, self.code = list(refused), hard, code
         self.url, self.frames, self.main_frame, self.asked, self.accepted = "about:blank", [], None, [], []
 
-        self.listeners, self.closed = {}, False
+        self.listeners, self.closed, self.context, self.pages = {}, False, self, []
 
     def on(self, event, listener):
         self.listeners[event] = listener
-
-    def is_closed(self):
-        return self.closed
 
     async def goto(self, url, **_):
         self.asked.append(url)
@@ -160,9 +159,10 @@ async def test_a_long_or_dressed_up_address_hides_nothing():
 
 
 @pytest.mark.asyncio
-async def test_refused_frames_do_not_push_out_the_page():
-    browser = _Browser("https://a.test/")
+async def test_refused_frames_push_out_neither_the_page_nor_its_windows():
+    browser, window = _Browser("https://a.test/"), _shown("https://w.test/")
     certificates = RefusedCertificates(browser, [])
+    assert await certificates.pass_through(1, [window])
 
     async def frames(turn):
         browser.frames = [_Frame(f"https://f{turn}-{i}.test/") for i in range(20)]
@@ -175,8 +175,8 @@ async def test_refused_frames_do_not_push_out_the_page():
         await browser.goto("https://a.test/")
     assert await certificates.pass_through(1)
     await frames(3)
-    assert [f.match for f in certificates.findings if f.source is None] == ["https://a.test/"]
-    assert len(certificates.findings) == 50
+    assert [f.match for f in certificates.findings if f.severity == "medium"] == ["https://w.test/", "https://a.test/"]
+    assert len(certificates.findings) == 32
 
 
 def _shown(address, *refused, kind=_Browser):
@@ -186,13 +186,11 @@ def _shown(address, *refused, kind=_Browser):
 
 
 @pytest.mark.asyncio
-async def test_every_window_is_opened_and_keeps_its_certificate_when_it_moves():
+async def test_every_window_is_opened():
     windows = [_shown(f"https://w{i}.test/") for i in range(MAX_POPUPS)]
     certificates = RefusedCertificates(_Browser(), [])
     assert await certificates.pass_through(5, windows)
-    windows[-1].url = "https://w.test/connexion"        # la page qui demande le mot de passe
-    assert all(window.accepted for window in windows)
-    assert "https://w.test/connexion" in {f.source for f in certificates.findings}
+    assert all(window.accepted for window in windows) and len(certificates.findings) == MAX_POPUPS
 
 
 class _Failed:
@@ -206,17 +204,27 @@ class _Failed:
 
 
 @pytest.mark.asyncio
-async def test_a_session_watches_windows_and_frames_too():
-    page, window, frame = _shown("https://a.test/", "-"), _shown("https://w.test/"), _shown("https://cadre.test/", kind=_Frame)
-    page.main_frame, window.main_frame = object(), object()
-    page.frames = [page.main_frame, frame]
+async def test_a_session_watches_windows_and_frames_too(monkeypatch):
+    page, window = _shown("https://a.test/", "-"), _shown("https://w.test/")
+    slow, known = (_shown(f"https://{name}.test/", kind=_Frame) for name in ("lent", "connu"))
+    page.main_frame = page.pages = None
+    page.frames, page.pages = [slow, known], [page]
+    slow.page = known.page = page
+    answer, late = slow.evaluate, []
+
+    async def later(script):
+        late.append(1)
+        return await answer(script) if len(late) > 3 else None
+    slow.evaluate = later
     certificates = RefusedCertificates(page, [])
     certificates.watch()
-    page.listeners["popup"](window)
-    window.listeners["requestfailed"](_Failed(window.main_frame))
-    page.listeners["requestfailed"](_Failed(frame))
-    await asyncio.sleep(0.05)
-    assert {f.source for f in certificates.on("https://a.test/")} == {"https://w.test/", "https://cadre.test/"}
-    assert not window.accepted and not frame.accepted       # c'est l'analyste qui décide
-    window.url, frame.closed = "https://ailleurs.test/", True
+    page.listeners["page"](window)          # son premier départ a échoué avant qu'on la connaisse
+    page.listeners["requestfailed"](_Failed(known))
+    page.listeners["requestfailed"](_Failed(slow))
+    await asyncio.sleep(0.6)
+    assert [f.source for f in certificates.findings] == ["https://w.test/", "https://connu.test/", "https://lent.test/"]
+    assert not window.accepted and not known.accepted       # c'est l'analyste qui décide
+    window.frames, page.pages, known.closed = [window], [page, window], True
+    assert {f.source for f in certificates.on("https://a.test/")} == {"https://w.test/", "https://connu.test/", "https://lent.test/"}
+    window.url, page.frames, slow.closed = "https://ailleurs.test/", [], True
     assert certificates.on("https://a.test/") == ()

@@ -19,8 +19,9 @@ _CRED = {"Password input field", "Password field (name)",
          "Email input field", "Username input field"}
 _URGENCY = {"Account verification text", "Identity confirmation text",
             "Payment update text", "Account suspended text"}
+PASSWORD_RULES = {"Password input field", "Password field (name)"}
 # Site dont le navigateur refuse le certificat (cf. `runner_recon.certificates`) : rien ne prouve qu'il est
-# celui qu'il dit. Beaucoup d'honnêtes l'ont laissé expirer.
+# celui qu'il dit. Beaucoup d'honnêtes l'ont laissé expirer. `low` : une iframe, restée fermée.
 UNTRUSTED_CERTIFICATE = "Untrusted certificate"
 
 
@@ -49,8 +50,6 @@ def compute_verdict(findings: list[StaticFinding]) -> Verdict:
     if cred and ext_form:                   # credentials postés vers un domaine externe
         # signal fort quelle que soit la langue ; reste suspicious (pas
         # malicious) car un OAuth/SSO légitime poste aussi en externe.
-        return "suspicious"
-    if cred and UNTRUSTED_CERTIFICATE in rules:
         return "suspicious"
     if "high" in sev:                       # un eval/Function/setTimeout string isolé, une marque imitée
         return "suspicious"
@@ -133,6 +132,10 @@ def compute_capture_verdict(findings: Sequence[StaticFinding], downloads: Sequen
     verdicts.append(yara_verdict(yara.matches if yara else ()))
     if any((d.trigger == "page" and (d.smuggled or d.executable)) or (d.executable and (d.smuggled or d.trigger == "session"))
            for d in downloads):
+        verdicts.append("suspicious")
+    # Sans regarder dans quel document : la page choisit leurs adresses, et peut les séparer.
+    if any(f.rule == UNTRUSTED_CERTIFICATE and f.severity != "low" for f in findings) \
+            and any(f.rule in PASSWORD_RULES and weighs(f) for f in findings):
         verdicts.append("suspicious")
     verdict = worst_verdict(*verdicts)
     # Un fichier encore en lecture, ou perdu, ne dit rien de bon de la page.
