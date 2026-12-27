@@ -457,7 +457,10 @@ async def test_files_read_at_once_are_bounded(monkeypatch, tmp_path):
     files = [_Download(tmp_path, f"https://x.test/{n}", f"{n}.txt", hang=True) for n in range(4)]
     for f in files:
         page.fire("download", f)
-    await asyncio.sleep(0.05)
+    for _ in range(200):                # une machine lente met plus de temps à supprimer les deux refusés
+        await asyncio.sleep(0.02)
+        if not any(f.file.exists() for f in files[2:]):
+            break
     assert [f.cancelled for f in files] == [False, False, True, True]
     assert [f.file.exists() for f in files] == [True, True, False, False]
     assert [bool(d.error and "trop" in d.error) for d in obs.downloads] == [False, False, True, True]
