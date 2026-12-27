@@ -34,7 +34,8 @@ const RESULT = {
   ] },
   unseen_hosts: ['cache.test'],
   scripts: [{ url: 'https://cdn.test/a.js', sha256: 'sha256:' + 'cd'.repeat(32), size: 10,
-    rules: ['Dynamic code evaluation'], worker: true, truncated_fields: [] }],
+    rules: ['Dynamic code evaluation'], worker: true, truncated_fields: [] },
+    ...Array.from({ length: 53 }, (_, i) => ({ url: `https://cdn.test/m${i}.js`, sha256: null, size: 1, rules: [] }))],
   dom: {
     title: 't', final_url: 'https://cible.test/', redirect_chain: [], mailtos: [],
     links: [
@@ -87,6 +88,7 @@ assert.match(shown, /raison écrite/, 'une détection sans ligne doit dire pourq
 assert.doesNotMatch(shown, /L0/);
 assert.match(shown, /Liens 25.*coupé.*Voir <img src=y>https:\/\/vol\.test\/xautre siteeffacé ensuite/s);
 assert.match(shown, /Voir les autres liens 5/);
+assert.match(shown, /Voir les autres scripts 4.*m52\.js/s, 'la suite est repliée, pas perdue');
 assert.match(shown, /Scripts de la page 1.*2\.9 Kio.*location\.replace.*coupé/s);
 assert.equal(appNode.querySelectorAll('a').filter((a) => /vol\.test/.test(a.getAttribute?.('href') || a.href || '')).length, 0, 'jamais de lien cliquable vers la page');
 assert.match(shown, /↪ L3/, 'une détection hors du document principal doit le dire');

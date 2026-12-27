@@ -36,7 +36,7 @@ from engine.yara_scan import YaraScan
 
 MAX_DOWNLOADS = 20
 _MAX_READING = 2 * MAX_DOWNLOADS
-MAX_SCRIPTS = 150   # mesuré : ~140 sur la page d'accueil d'un grand site d'annonces
+MAX_SCRIPTS = 1000  # mesuré : 660 sur la page de connexion d'une grande messagerie ; le cumul borne la mémoire
 MAX_POPUPS = 5
 MAX_FRAMES = 20
 _MAX_MAKERS = 3         # documents à qui demander le code d'un worker

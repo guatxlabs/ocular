@@ -33,6 +33,7 @@ function dedupCountLabel(unique, total) {
 }
 
 const LINKS_SHOWN = 20;
+const SCRIPTS_SHOWN = 50;
 const SEV_ORDER = ['critical', 'high', 'medium', 'low'];
 
 // ---- points d'entrée : une source « job », une source « saved » ----
@@ -608,18 +609,21 @@ function mount(app, id, src) {
     ]);
   }
 
+  // Une page moderne en charge parfois des centaines : la suite est repliée.
   function buildScripts(raw) {
     const items = Array.isArray(raw) ? raw : [];
     if (!items.length) return null;
-    const table = el('table.qtable', {}, [
+    const table = (part) => el('div.plscroll', {}, [el('table.qtable', {}, [
       el('thead', {}, [el('tr', {}, [
         el('th', {}, 'sha256'), el('th', {}, 'taille'), el('th', {}, 'url'), el('th', {}, 'motifs'),
       ])]),
-      el('tbody', {}, items.map((s) => scriptRow(el, s))),
-    ]);
+      el('tbody', {}, part.map((s) => scriptRow(el, s))),
+    ])]);
+    const more = items.slice(SCRIPTS_SHOWN);
     return el('div.detsec', {}, [
       el('h3', {}, ['Scripts externes ', el('span.cnt', {}, String(items.length))]),
-      el('div.card', {}, [el('div.plscroll', {}, [table])]),
+      el('div.card', {}, [table(items.slice(0, SCRIPTS_SHOWN)),
+        more.length ? el('details.morelinks', {}, [el('summary', {}, ['Voir les autres scripts ', el('span.cnt', {}, String(more.length))]), table(more)]) : null]),
     ]);
   }
 

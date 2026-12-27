@@ -181,6 +181,8 @@ setTimeout(() => { b.remove(); history.pushState({}, "", "/autre"); document.get
     # Montré pendant un départ, une fois la page déjà lue.
     "/passe-depart": PASSING % b"document.getElementById('h')"
         + b"<script>setTimeout(() => { location.href = '/lente'; }, 2500)</script>",
+    "/en-morceaux": b"<!doctype html><title>x</title><p>Une page ordinaire, avec assez de mots.</p>"
+        + b"".join(b"<script defer src=/m%d.js></script>" % i for i in range(700)),
 }
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -222,7 +224,7 @@ _PATHS = ("/depart", "/tardive", "/refresh", "/minuteur", "/calme", "/dl/mise-a-
           "/js-popup", "/js-popup-cadre", "/js-popup-ecrite", "/js-popup-ailleurs", "/js-popup-dessous",
           "/js-popup-texte", "/js-popup-vide", "/js-popup-longue", "/js-popup-tiers", "/js-popup-coupee",
           "/chez-soi", "/chez-le-collecteur", "/base-cadre", "/base-bref", "/base-dedans",
-          "/base-leurre", "/base-leurre-ombre", "/base-adresse")
+          "/base-leurre", "/base-leurre-ombre", "/base-adresse", "/en-morceaux")
 
 
 @pytest.fixture(scope="module")
@@ -330,6 +332,12 @@ def test_external_script_content_is_read(captures):
     script = next(s for s in captures["/depart"]["scripts"] if s["url"].endswith("/ext.js"))
     assert script["sha256"] and script["size"] == len('eval(atob("dmFyIGE9MQ=="));')
     assert {"Dynamic code evaluation", "Base64 decode"} <= set(script["rules"])
+
+
+def test_a_page_cut_into_hundreds_of_scripts_is_read_in_full(captures):
+    """Des sites modernes en chargent plus de 600 : ce n'est pas une raison de les laisser « unknown »."""
+    r = captures["/en-morceaux"]
+    assert len({s["url"] for s in r["scripts"] if s["sha256"]}) == 700 and r["verdict"] == "benign"
 
 
 def test_submitted_url_that_is_a_file(captures):
