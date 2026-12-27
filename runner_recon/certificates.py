@@ -8,7 +8,10 @@ les certificats serait plus simple, mais une page le verrait, en chargeant une i
 au certificat faux. Un site sous HSTS reste fermé : personne ne peut y passer outre.
 
 L'exception vaut pour tout le navigateur : jamais dans un navigateur partagé, où une autre page
-du même site s'ouvrirait sans qu'on sache que son certificat est refusé."""
+du même site s'ouvrirait sans qu'on sache que son certificat est refusé.
+
+Quand la connexion chiffrée échoue pour une autre raison, personne ne peut ouvrir le lien. La même
+adresse est relue en `http` ; sauf si rien n'écoutait en `https`, on dit que ce n'est pas la page du lien."""
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +23,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from engine.result import StaticFinding
-from engine.verdict import UNTRUSTED_CERTIFICATE
+from engine.verdict import HTTPS_FAILED, UNTRUSTED_CERTIFICATE
 from runner_recon.observe import MAX_POPUPS, SOURCE_CHARS
 from runner_recon.report import GOTO_LEFT_THE_PAGE
 
@@ -36,6 +39,17 @@ _REASONS = {
     "ERR_CERT_AUTHORITY_INVALID": "émis par une autorité inconnue",
     "MOZILLA_PKIX_ERROR_SELF_SIGNED_CERT": "signé par le site lui-même",
 }
+# Le code est lu en tête du message : la suite cite le lien, donc du texte choisi par la page.
+_GOTO_CODE_RE = re.compile(r"Page\.goto: (?:net::)?([A-Z_]{4,80}|Timeout )")
+# Rien n'écoute en https, ou le nom n'existe pas. `PROXY`, `TUNNEL` : c'est notre filtre qui le dit.
+_NOBODY_RE = re.compile(r"NS_ERROR_(CONNECTION_REFUSED|UNKNOWN_HOST|PROXY_[A-Z_]+)"
+                        r"|ERR_(CONNECTION_REFUSED|NAME_NOT_RESOLVED|TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED)")
+_HTTPS_FAILURES = (
+    (re.compile("VERSION|CYPHER|CIPHER"), "n'accepte pas le chiffrement d'un navigateur actuel"),
+    (re.compile("RX_RECORD_TOO_LONG|ERR_SSL_PROTOCOL_ERROR"), "ne parle pas https"),
+    (re.compile("RESET|CLOSED|EMPTY_RESPONSE"), "coupe la connexion"),
+    (re.compile("^Timeout |TIMEOUT|TIMED_OUT"), "ne répond pas à temps"),
+)
 _MAX_IN_A_ROW = 3           # un site refusé peut mener à un autre
 _MAX_FRAMES = 40
 _MAX_ALIKE = 30
@@ -43,9 +57,12 @@ _ANSWER_S = 3.0
 _WARNING_S = 3.0            # `goto` échoue avant que l'avertissement soit affiché
 _OPENS_S = 20.0
 
-# `null` : ni avertissement, ni autre page d'erreur du navigateur.
+# `null` : ni avertissement, ni autre page d'erreur du navigateur. Sans `address` : une autre erreur.
 _WARNING_JS = """() => {
-  if (!document.documentURI.startsWith("about:certerror")) return document.documentURI.startsWith("about:neterror") ? {} : null;
+  if (document.documentURI.startsWith("about:neterror")) {
+    try { return {code: String(document.getNetErrorInfo().errorCodeString)}; } catch (_) { return {}; }
+  }
+  if (!document.documentURI.startsWith("about:certerror")) return null;
   let code = "";
   try { code = String(document.getFailedCertSecurityInfo().errorCodeString); } catch (_) {}
   // Sans les identifiants (`https://xxx@site`) : assez longs, ils repousseraient le nom du site hors de la coupe.
@@ -77,10 +94,38 @@ class RefusedCertificates:
         self._looks: set[asyncio.Task] = set()
         # (document, site, raison) -> détection, et la fenêtre ou le cadre où on l'a vue (`None` : la page).
         self._found: dict[tuple[int, str, str], tuple[StaticFinding, Any]] = {}
+        self._elsewhere: tuple[StaticFinding, ...] = ()     # la page lue n'est pas celle du lien
+        self._answered = False                              # même par une simple redirection
+        page.on("response", self._heard)
+
+    def _heard(self, _: Any) -> None:
+        self._answered = True
+
+    @property
+    def refused(self) -> bool:
+        return bool(self._found)
 
     @property
     def findings(self) -> tuple[StaticFinding, ...]:
-        return tuple(finding for finding, _ in self._found.values())
+        return (*(finding for finding, _ in self._found.values()), *self._elsewhere)
+
+    async def https_failure(self, failure: Exception) -> Optional[str]:
+        """Pourquoi le lien `https` n'a rien donné. `None` : ce site n'a pas de `https`."""
+        read = _GOTO_CODE_RE.match(str(failure))
+        code = read.group(1) if read else ""
+        if _NOBODY_RE.fullmatch(code) and not self._answered:
+            return None
+        if self._firefox and "SSL_ERROR" in code:       # souvent `UNKNOWN` ; sa page d'erreur est plus précise
+            code = str((await self._warning(self._page) or {}).get("code") or code)
+        return next((why for known, why in _HTTPS_FAILURES if known.search(code)), "échoue")
+
+    def read_in_http(self, link: str, why: str, opened: bool) -> None:
+        now = str(self._page.url)
+        if opened and urlsplit(now).scheme == "https" and _site(now) == _site(link):
+            return                                      # le second essai a bien ouvert ce site
+        read = "la page lue est celle de l'adresse en http, pas celle du lien" if opened else "aucune page n'a pu être lue"
+        self._elsewhere = (StaticFinding(rule=HTTPS_FAILED, severity="medium", match=link[:200], line=0,
+                                         context=f"en https, ce site {why} : {read}"),)
 
     def on(self, address: str) -> tuple[StaticFinding, ...]:
         """Ceux de ce qui est à l'écran seulement : une session visite plusieurs sites."""

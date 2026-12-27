@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.verdict import UNTRUSTED_CERTIFICATE
+from engine.verdict import HTTPS_FAILED, UNTRUSTED_CERTIFICATE
 
 pytestmark = pytest.mark.integration
 
@@ -20,7 +20,7 @@ _IMAGE = "ocular-runner-recon:latest"
 _BAD = "https://localhost:9443"
 
 _RUN = r"""
-import asyncio, http.server, json, ssl, threading
+import asyncio, http.server, json, socketserver, ssl, threading
 from runner_recon import capture
 
 BAD, LOGIN = "https://localhost:9443", "<title>Compte</title><p>Connexion</p><form action='/in' method=post><input name=u><input type=password name=p></form>"
@@ -56,8 +56,23 @@ def serve(port, tls):
         server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
+class Old(socketserver.BaseRequestHandler):
+    # En `https`, un serveur trop vieux ; en `http`, au même port, une page ordinaire.
+    def handle(self):
+        if self.request.recv(4096)[:1] == b"\x16":
+            self.request.sendall(self.server.says)
+        else:
+            self.request.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n" + ORDINARY.encode())
+
+def serve_old(port, says):
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", port), Old)
+    server.says = says
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
 async def main():
-    serve(9443, True); serve(8080, False)
+    serve(9443, True); serve(8080, False); serve(80, False)
+    serve_old(9444, b"\x15\x03\x01\x00\x02\x02\x46")          # alerte « version refusée »
+    serve_old(9445, b"")                                        # coupe
     turn = asyncio.Semaphore(3)
     async def one(name, work):
         async with turn:
@@ -65,9 +80,11 @@ async def main():
         print(json.dumps({"name": name, "result": json.loads(result.model_dump_json())}), flush=True)
     plain = "http://localhost:8080"
     urls = {"ordinaire": BAD, "connexion": BAD, "unique": plain, "tardif": plain, "cadre": plain, "fenetre": plain, "fenetre-repart": plain}
+    others = {"vieux": "https://localhost:9444/", "coupe": "https://localhost:9445/", "http-seul": "https://localhost/ordinaire"}
     steps = [{"goto": f"{BAD}/connexion"}, {"capture": "vue"}]
     capture.validate_steps = lambda steps, **_: steps            # `localhost` y est interdit
     await asyncio.gather(*(one(name, lambda n=name, h=host: capture.capture_url(f"{h}/{n}")) for name, host in urls.items()),
+                         *(one(name, lambda u=url: capture.capture_url(u)) for name, url in others.items()),
                          one("script", lambda: capture.capture_scripted(f"{plain}/ordinaire", steps)))
 
 asyncio.run(main())
@@ -93,7 +110,7 @@ def seen(tmp_path_factory) -> dict[str, dict]:
         capture_output=True, text=True, timeout=240)
     said = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
     found = {line["name"]: line["result"] for line in said}
-    assert len(found) == 8, done.stderr[-3000:]
+    assert len(found) == 11, done.stderr[-3000:]
     return found
 
 
@@ -148,3 +165,18 @@ def test_a_frame_that_stays_closed_does_not_clear_the_page(seen):
     result = seen["cadre"]
     assert result["dom"]["title"] == "Ordinaire" and result["verdict"] == "unknown"
     assert [(f["match"], f["source"]) for f in result["static_findings"] if f["rule"] == UNTRUSTED_CERTIFICATE] == [(f"{_BAD}/connexion",) * 2]
+
+
+@pytest.mark.parametrize(("name", "why"), [("vieux", "chiffrement"), ("coupe", "coupe la connexion")])
+def test_a_page_read_in_http_does_not_clear_the_https_link(seen, name, why):
+    result = seen[name]
+    assert result["dom"]["title"] == "Ordinaire" and result["dom"]["final_url"].startswith("http://")
+    assert result["verdict"] == "unknown"
+    said, = [f["context"] for f in result["static_findings"] if f["rule"] == HTTPS_FAILED]
+    assert why in said
+
+
+def test_a_site_without_https_is_an_ordinary_one(seen):
+    result = seen["http-seul"]
+    assert result["dom"]["final_url"] == "http://localhost/ordinaire" and result["verdict"] == "benign"
+    assert HTTPS_FAILED not in _rules(result)

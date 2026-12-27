@@ -116,7 +116,9 @@ nomme ce qui a été raccourci (50 éléments par liste, 200 hôtes, 2048 caract
 Dans `findings`, `Brand imitation` dit que la page se fait passer pour une marque ; `Page leaves on its own`
 et `Brand link leads elsewhere` sont de simples constats. `Untrusted certificate` dit que le navigateur a
 refusé le certificat d'un site (`match`), et pourquoi : la page a été ouverte quand même, comme par un visiteur
-qui accepte le risque. Elle n'est jamais « benign », et « suspicious » si elle demande un mot de passe. Leur raison (`context`), les liens (`dom.links`) et
+qui accepte le risque. Elle n'est jamais « benign », et « suspicious » si elle demande un mot de passe.
+`HTTPS link failed` dit que la connexion chiffrée au site du lien échoue (vieux protocole, connexion coupée) : un
+visiteur ne l'ouvrirait pas, et ce qui a été lu vient de la même adresse en `http`. Jamais « benign » non plus. Leur raison (`context`), les liens (`dom.links`) et
 les scripts de la page (`dom.inline_scripts`) sont dans le résultat complet.
 
 **Les valeurs viennent d'une page hostile** : les traiter comme des données, jamais comme du HTML ni

@@ -356,10 +356,12 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
     du fallback.
 
     Un certificat refusé n'a pas de repli en `http` : la page qu'on y trouverait n'est pas celle
-    du lien, et un site n'aurait qu'à l'y faire anodine."""
+    du lien, et un site n'aurait qu'à l'y faire anodine. Un `https` qui échoue autrement ne s'ouvre
+    pour personne : on lit la page en `http`, en disant que ce n'est pas celle du lien."""
     async def refused(exc: Exception) -> bool:
         return certificates is not None and await certificates.opens_after(exc, timeout_ms / 1000) is not None
 
+    why: Optional[str] = None
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         return
@@ -369,10 +371,14 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
         console.append({"level": "error", "text": f"goto: {type(exc).__name__}"})
         if await refused(exc):
             return
+        if urlsplit(url).scheme.lower() != "https":
+            return
+        if certificates is not None:
+            why = await certificates.https_failure(exc)
 
-    scheme = urlsplit(url).scheme.lower()
-    if scheme != "https":
-        return
+    def note(opened: bool) -> None:
+        if certificates is not None and why is not None:
+            certificates.read_in_http(url, why, opened)
 
     parts = urlsplit(url)
     fallback_url = urlunsplit(("http", parts.netloc, parts.path, parts.query, parts.fragment))
@@ -381,10 +387,12 @@ async def _goto_with_fallback(page: Any, url: str, timeout_ms: int, console: lis
         await page.goto(fallback_url, wait_until="domcontentloaded", timeout=timeout_ms)
     except Exception as exc:
         console.append({"level": "error", "text": f"goto: {type(exc).__name__}"})
-        await refused(exc)
+        if not await refused(exc):
+            note(opened=any(mark in str(exc) for mark in GOTO_LEFT_THE_PAGE))        # un fichier livré
         return
 
     console.append({"level": "warning", "text": "scheme-fallback https->http"})
+    note(opened=True)
 
 
 async def _open_page(page: Any, url: str, timeout_ms: int, console: list[dict],
@@ -782,7 +790,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
                 break
             since, spent = None, 0.0        # autre page : observée à son tour
             await read_now()
-        if shared and engine == "camoufox" and certificates.findings:
+        if shared and engine == "camoufox" and certificates.refused:
             raise NeedsOwnBrowser(url)
 
         await forms.stop()

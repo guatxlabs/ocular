@@ -8,7 +8,7 @@ import pytest
 
 from engine.result import DomInfo, StaticFinding
 from engine.triage import compute_triage
-from engine.verdict import UNTRUSTED_CERTIFICATE, compute_capture_verdict
+from engine.verdict import HTTPS_FAILED, UNTRUSTED_CERTIFICATE, compute_capture_verdict
 from runner_recon.capture import _goto_with_fallback
 from runner_recon.certificates import _ACCEPT_JS, RefusedCertificates
 from runner_recon.observe import MAX_POPUPS
@@ -122,7 +122,7 @@ async def test_another_tls_failure_still_falls_back_to_http(monkeypatch):
         return {} if browser.url in browser.refused else None
     browser.evaluate = neterror
     certificates = await _open(browser)
-    assert browser.asked == ["https://a.test/", "http://a.test/"] and certificates.findings == ()
+    assert browser.asked == ["https://a.test/", "http://a.test/"] and [f.rule for f in certificates.findings] == [HTTPS_FAILED]
 
 
 @pytest.mark.asyncio
