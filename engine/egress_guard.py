@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlsplit
 
-from engine.dns_health import DnsHealth, is_name
+from engine.dns_health import DNS_LOST, DnsHealth, is_name
 from engine.ssrf import DnsResolutionError, resolve_allowed_ip
 from ocular_logging import get_logger
 
@@ -495,6 +495,8 @@ class EgressGuard:
                 final = request_body is None
                 while not final:
                     status = await self._read_line(upstream_reader)
+                    if status == DNS_LOST:             # un site qui se ferait passer pour nous
+                        status = b"HTTP/1.1 502 Bad Gateway\r\n"
                     client_writer.write(status)
                     if not status.startswith(b"HTTP/"):
                         break                          # pas du HTTP/1 : rien à réécrire

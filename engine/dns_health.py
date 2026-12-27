@@ -42,6 +42,10 @@ EXIT_DNS_UNREACHABLE = 75
 
 _SERVFAIL = 2
 
+# Réponse du filtre à une page quand il n'atteint plus aucun serveur DNS. Le relais s'y fie :
+# le filtre est seul à pouvoir l'écrire.
+DNS_LOST = b"HTTP/1.1 502 DNS Unreachable\r\n"
+
 
 class DnsUnreachable(RuntimeError):
     """Le filtre de sortie ne résout plus aucun nom : la page n'a pas pu s'ouvrir."""

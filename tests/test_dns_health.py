@@ -14,9 +14,9 @@ import pytest
 
 import engine.dns_health as dns
 import engine.egress_guard as egress_guard
-from engine.dns_health import DnsHealth, filter_resolves, needs_dns, probe, servers, watch_own_dns
+from engine.dns_health import DNS_LOST, DnsHealth, filter_resolves, needs_dns, probe, servers, watch_own_dns
 from engine.egress_guard import EgressGuard
-from engine.egress_relay import DNS_LOST, ContactedHosts, EgressRelay
+from engine.egress_relay import ContactedHosts, EgressRelay
 from engine.egress_service import watch_dns
 from engine.ssrf import DnsResolutionError
 
@@ -237,6 +237,28 @@ async def test_the_page_remembers_that_a_name_could_not_be_resolved(path, monkey
             writer.close()
             await relay.stop()
         assert contacts.dns_lost is not alive and contacts.absent_from([]) == ["a.test"]
+
+
+async def test_a_site_cannot_pass_for_a_dns_outage(path, monkeypatch):
+    """En HTTP simple, ses premiers octets sont relayés tels quels : imiter la ligne du filtre
+    ferait finir sa capture en erreur, et jeter ce qu'on a vu de lui."""
+    monkeypatch.setattr(egress_guard, "resolve_allowed_ip", lambda host, port: "127.0.0.1")
+
+    async def site(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(DNS_LOST + b"Content-Length: 5\r\n\r\npiege")
+        await writer.drain()
+        writer.close()
+    contacts = ContactedHosts()
+    async with _filter(path, False), await asyncio.start_server(site, "127.0.0.1", 0) as server:
+        relay = EgressRelay(path, contacts)
+        reader, writer = await asyncio.open_connection("127.0.0.1", await relay.start())
+        writer.write(f"GET http://a.test:{server.sockets[0].getsockname()[1]}/ HTTP/1.1\r\n\r\n".encode())
+        answer = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        await relay.stop()
+    assert answer.startswith(b"HTTP/1.1 502 ") and answer.endswith(b"piege")
+    assert contacts.answered and not contacts.dns_lost
 
 
 # --- web et broker ------------------------------------------------------------------

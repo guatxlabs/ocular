@@ -13,8 +13,7 @@ import broker.filter_dns as filter_dns
 import runner_recon.capture as cap
 from broker import launcher, main
 from bus.queue import Job, RedisJobQueue
-from engine.dns_health import EXIT_DNS_UNREACHABLE, DnsUnreachable
-from engine.egress_relay import DNS_LOST
+from engine.dns_health import DNS_LOST, EXIT_DNS_UNREACHABLE, DnsUnreachable
 from engine.ssrf import DnsResolutionError, resolve_allowed_ip
 
 _JOB = Job(job_id="c", profile="capture", url="https://a.test/")

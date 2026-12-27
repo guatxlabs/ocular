@@ -19,6 +19,8 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
+from engine.dns_health import DNS_LOST
+
 if TYPE_CHECKING:
     from engine.request_journal import PageJournal
     from engine.shared_workers import PageSharedWorkers
@@ -32,9 +34,6 @@ _CONNECT_RETRY_BUSY = 0.01
 
 
 _MAX_HOSTS = 500
-
-# Début de la réponse du filtre quand il n'atteint plus aucun serveur DNS.
-DNS_LOST = b"HTTP/1.1 502 DNS Unreachable\r\n"
 
 # Code de sortie d'un conteneur de capture privé de son filtre (`EX_UNAVAILABLE`).
 EXIT_FILTER_UNREACHABLE = 69
@@ -101,8 +100,8 @@ class ContactedHosts:
         self._hosts[host] = None
 
     def note_answer(self, head: bytes) -> None:
-        """`head` : premiers octets rendus par le filtre. Un site en HTTP simple peut imiter
-        cette ligne : il n'y gagne que de passer pour incomplet."""
+        """`head` : premiers octets rendus par le filtre, qui ne laisse aucun site imiter
+        cette ligne."""
         lost = head.startswith(DNS_LOST)
         self.dns_lost |= lost
         self.answered |= not lost
