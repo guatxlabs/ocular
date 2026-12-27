@@ -66,34 +66,43 @@ _BUTTONS_JS = """(password) => {
 
 # Coupée du réseau, la page n'ouvre plus de WebSocket, et n'enverrait donc rien : on lui fait croire
 # qu'il s'ouvre, et `send` nous parle à la place du serveur. Rend de quoi relever ce qui a été dit.
+# Firefox nous évalue à part de la page, avec des fonctions qu'elle n'a pas pu truquer : ce qu'on
+# change n'est vu d'elle que posé chez elle (`wrappedJSObject`).
 _SOCKETS_JS = """() => {
-  const Native = window.WebSocket, own = Native.prototype, read = JSON.stringify, soon = setTimeout;
-  const address = Object.getOwnPropertyDescriptor(own, 'url').get, state = Object.getOwnPropertyDescriptor(own, 'readyState');
+  const theirs = (object) => object.wrappedJSObject || object;
+  const Native = window.WebSocket, own = Native.prototype, write = JSON.stringify, soon = setTimeout, Read = Response, Said = Event;
+  const {getOwnPropertyDescriptor: described, defineProperty: define} = Object, make = Reflect.construct;
+  const address = described(own, 'url').get, state = described(own, 'readyState').get;
   const waiting = new WeakSet(), closed = new WeakSet();
   let said = [], size = 0, lost = false;
   const keep = (url, text) => {
     size += url.length + text.length;
     if (size > 2000000) lost = true; else said[said.length] = [url, text];
   };
-  Object.defineProperty(own, 'readyState', {...state, get() { state.get.call(this); return closed.has(this) ? 3 : waiting.has(this) ? 0 : 1; }});
-  own.close = function close() { address.call(this); closed.add(this); };
-  own.send = function send(data) {
-    const url = address.call(this);
-    if (data instanceof Blob) data.text().then((text) => keep(url, text), () => { lost = true; });
-    else keep(url, data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? new TextDecoder().decode(data) : String(data));
+  const posed = {
+    readyState() { state.call(this); return closed.has(this) ? 3 : waiting.has(this) ? 0 : 1; },
+    close() { address.call(this); closed.add(this); },
+    send(data) {
+      const url = address.call(this);
+      if (typeof data === 'string') keep(url, data);
+      else new Read(data).text().then((text) => keep(url, text), () => { lost = true; });
+    },
   };
-  own.constructor = window.WebSocket = new Proxy(Native, {construct(target, given, asked) {
-    const socket = Reflect.construct(target, given, asked);
+  const Socket = new Proxy(theirs(Native), {construct(target, given, asked) {
+    const socket = make(target, given, asked);
     keep(address.call(socket), '');
     waiting.add(socket);
     for (const end of ['error', 'close']) socket.addEventListener(end, (e) => e.stopImmediatePropagation());
-    soon(() => { waiting.delete(socket); if (!closed.has(socket)) socket.dispatchEvent(new Event('open')); }, 60);
+    soon(() => { waiting.delete(socket); if (!closed.has(socket)) socket.dispatchEvent(new Said('open')); }, 60);
     return socket;
   }});
-  return () => { const told = read([said, lost]); said = []; lost = false; size = 0; return told; };
+  define(theirs(own), 'readyState', {get: posed.readyState, configurable: true, enumerable: true});
+  for (const name of ['close', 'send']) define(theirs(own), name, {value: posed[name], configurable: true, enumerable: true, writable: true});
+  define(theirs(own), 'constructor', {value: Socket, configurable: true, writable: true});
+  define(theirs(window), 'WebSocket', {value: Socket, configurable: true, writable: true});
+  const there = () => theirs(window).WebSocket === Socket && described(theirs(own), 'send').value === posed.send;
+  return () => { const told = write([said, lost || !there()]); said = []; lost = false; size = 0; return told; };
 }"""
-# Firefox nous évalue à part de la page : ce qu'on y change n'est vu d'elle que posé chez elle.
-_LISTEN_JS = "(source) => (window.wrappedJSObject || window).eval('(' + source + ')')()"
 
 
 class Sent(NamedTuple):
@@ -174,6 +183,8 @@ class _Trial:
         self._pages = [page, *popups]
         self._opened: dict[Any, Optional[_Try]] = {}     # fenêtres ouvertes pendant l'essai, et par lequel
         self._ears: dict[Any, Any] = {}             # par document : de quoi relever ses WebSocket
+        self._sockets: set[str] = set()             # ceux que le navigateur annonce, d'où qu'ils viennent
+        self._heard: set[str] = set()               # et ceux que la page a ouverts sous nos yeux
         self._tries: list[_Try] = []
         self._seen: list[_Field] = []
         self._sent: dict[Sent, None] = {}
@@ -232,23 +243,41 @@ class _Trial:
             return
         self._opened[opened] = self._tries[-1] if self._tries else None
         self._pages.append(opened)
+        opened.on("websocket", self._on_socket)
 
-    async def _listen(self, frame: Any) -> None:
-        """Relève ce que ce document envoie par WebSocket, dès la première fois et jusqu'à ce qu'il parte."""
-        ear = self._ears.get(frame)
-        if ear is not None:
-            with contextlib.suppress(Exception):
+    def _on_socket(self, socket: Any) -> None:
+        if self._tries and len(self._sockets) < _MAX_SENT:
+            self._sockets.add(str(socket.url))
+
+    async def _listen(self, frame: Any) -> bool:
+        """Relève ce que ce document envoie par WebSocket, dès la première fois et jusqu'à ce qu'il parte.
+        Faux : on ne l'entend pas."""
+        ear = self._ears.pop(frame, None)
+        with contextlib.suppress(Exception):        # il a changé, ou ne répond plus
+            if ear is not None:
                 said, lost = json.loads(await asyncio.wait_for(ear.evaluate("(take) => take()"), _ACT_S))
-                self._unread += bool(lost)
                 for url, text in said:
+                    self._heard.add(str(url))
                     if sender := _whose(f"{url}\n{text}", self._tries):
                         self._note(sender, str(url), "SEND" if text else "GET")
-                return
-        with contextlib.suppress(Exception):        # pas encore de document, ou il a changé
-            self._ears[frame] = await asyncio.wait_for(frame.evaluate_handle(_LISTEN_JS, _SOCKETS_JS), _ACT_S)
+                self._ears[frame] = ear
+                self._unread += bool(lost)
+                return True
+        self._unread += ear is not None and bool(self._tries)      # ce qu'il a dit est perdu
+        with contextlib.suppress(Exception):
+            self._ears[frame] = await asyncio.wait_for(frame.evaluate_handle(_SOCKETS_JS), _ACT_S)
+            return True
+        return frame.is_detached()
 
-    async def _listen_all(self) -> None:
-        await asyncio.gather(*(self._listen(frame) for _, frame in self._frames()))
+    async def _listen_all(self) -> bool:
+        return all(await asyncio.gather(*(self._listen(frame) for _, frame in self._frames())))
+
+    async def _listen_last(self) -> None:
+        """Le navigateur, lui, annonce tout WebSocket : un seul qu'on n'a pas entendu, et la page a pu
+        l'ouvrir depuis une iframe neuve ou garder pour elle les fonctions d'origine."""
+        announced = set(self._sockets)
+        self._unread += not await self._listen_all()
+        self._unread += bool(announced - self._heard)
 
     async def _answered(self) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
@@ -347,6 +376,8 @@ class _Trial:
         for context in contexts:
             context.on("request", self._on_request)
             context.on("page", self._on_page)
+        for page in self._pages:
+            page.on("websocket", self._on_socket)
         quiet = True
         # Relus après chaque essai : un second champ n'apparaît parfois qu'après le premier.
         while fields := await self._untried():
@@ -362,7 +393,8 @@ class _Trial:
             quiet = quiet and (self._elsewhere or self._departed)
         if not quiet:
             await asyncio.sleep(_LATE_S)
-            await self._listen_all()
+        if self._tries:
+            await self._listen_last()
         if self._reading:
             await asyncio.wait(set(self._reading), timeout=_ACT_S)
         self._finished = True
