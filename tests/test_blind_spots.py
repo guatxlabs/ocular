@@ -861,6 +861,7 @@ async def test_a_session_wires_its_page_and_closes_its_relays(session_state, mon
     import sys
     import types
     page = _Page()
+    page.context = _Page()
 
     class Camoufox:
         def __init__(self, **_):
