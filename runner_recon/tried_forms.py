@@ -18,6 +18,7 @@ import contextlib
 import json
 import secrets
 import string
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Optional
@@ -35,6 +36,7 @@ _ANSWER_S = 1.0             # ce que la page met à envoyer
 _REST_S = 0.4               # un second envoi suit souvent le premier : le voleur, puis le vrai site
 _MAX_SENT = 100
 _MAX_SEEN = 20
+_SETTLE_S = 0.1             # ce que le navigateur met à annoncer un WebSocket
 _LATE_S = 2.0               # de plus, si la page est restée là
 _SENT_TO = ("http://", "https://", "ws://", "wss://")
 _FIRST = ("camille", "julie", "thomas", "nicolas", "sarah", "laura", "david", "emma", "lucas", "marie")
@@ -75,9 +77,9 @@ _SOCKETS_JS = """() => {
   const address = described(own, 'url').get, state = described(own, 'readyState').get;
   const waiting = new WeakSet(), closed = new WeakSet();
   let said = [], size = 0, lost = false;
-  const keep = (url, text) => {
+  const keep = (url, text, opened) => {
     size += url.length + text.length;
-    if (size > 2000000) lost = true; else said[said.length] = [url, text];
+    if (size > 2000000) lost = true; else said[said.length] = [url, text, !!opened];
   };
   const posed = {
     readyState() { state.call(this); return closed.has(this) ? 3 : waiting.has(this) ? 0 : 1; },
@@ -90,7 +92,7 @@ _SOCKETS_JS = """() => {
   };
   const Socket = new Proxy(theirs(Native), {construct(target, given, asked) {
     const socket = make(target, given, asked);
-    keep(address.call(socket), '');
+    keep(address.call(socket), '', true);
     waiting.add(socket);
     for (const end of ['error', 'close']) socket.addEventListener(end, (e) => e.stopImmediatePropagation());
     soon(() => { waiting.delete(socket); if (!closed.has(socket)) socket.dispatchEvent(new Said('open')); }, 60);
@@ -183,8 +185,9 @@ class _Trial:
         self._pages = [page, *popups]
         self._opened: dict[Any, Optional[_Try]] = {}     # fenêtres ouvertes pendant l'essai, et par lequel
         self._ears: dict[Any, Any] = {}             # par document : de quoi relever ses WebSocket
-        self._sockets: set[str] = set()             # ceux que le navigateur annonce, d'où qu'ils viennent
-        self._heard: set[str] = set()               # et ceux que la page a ouverts sous nos yeux
+        self._sockets: Counter[str] = Counter()     # ceux que le navigateur annonce, d'où qu'ils viennent
+        self._deaf = False                          # un document au moins ne se laisse pas écouter
+        self._heard: Counter[str] = Counter()       # et ceux que la page a ouverts sous nos yeux
         self._tries: list[_Try] = []
         self._seen: list[_Field] = []
         self._sent: dict[Sent, None] = {}
@@ -246,8 +249,10 @@ class _Trial:
         opened.on("websocket", self._on_socket)
 
     def _on_socket(self, socket: Any) -> None:
-        if self._tries and len(self._sockets) < _MAX_SENT:
-            self._sockets.add(str(socket.url))
+        if self._sockets.total() < _MAX_SENT:
+            self._sockets[str(socket.url)] += 1
+        else:
+            self._unread += bool(self._tries)
 
     async def _listen(self, frame: Any) -> bool:
         """Relève ce que ce document envoie par WebSocket, dès la première fois et jusqu'à ce qu'il parte.
@@ -256,8 +261,8 @@ class _Trial:
         with contextlib.suppress(Exception):        # il a changé, ou ne répond plus
             if ear is not None:
                 said, lost = json.loads(await asyncio.wait_for(ear.evaluate("(take) => take()"), _ACT_S))
-                for url, text in said:
-                    self._heard.add(str(url))
+                for url, text, opened in said:
+                    self._heard[str(url)] += opened
                     if sender := _whose(f"{url}\n{text}", self._tries):
                         self._note(sender, str(url), "SEND" if text else "GET")
                 self._ears[frame] = ear
@@ -272,12 +277,12 @@ class _Trial:
     async def _listen_all(self) -> bool:
         return all(await asyncio.gather(*(self._listen(frame) for _, frame in self._frames())))
 
-    async def _listen_last(self) -> None:
-        """Le navigateur, lui, annonce tout WebSocket : un seul qu'on n'a pas entendu, et la page a pu
-        l'ouvrir depuis une iframe neuve ou garder pour elle les fonctions d'origine."""
-        announced = set(self._sockets)
-        self._unread += not await self._listen_all()
-        self._unread += bool(announced - self._heard)
+    async def _unheard(self) -> Counter[str]:
+        """Le navigateur, lui, annonce tout WebSocket. Un de plus qu'on n'a pas entendu, et la page a pu
+        l'ouvrir depuis une iframe neuve ou garder pour elle le constructeur d'origine."""
+        announced = Counter(self._sockets)          # avant le relevé : tout ce qui y est peut avoir été dit
+        self._deaf = not await self._listen_all()
+        return announced - self._heard
 
     async def _answered(self) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
@@ -378,11 +383,13 @@ class _Trial:
             context.on("page", self._on_page)
         for page in self._pages:
             page.on("websocket", self._on_socket)
-        quiet = True
+        quiet, before = True, Counter[str]()
         # Relus après chaque essai : un second champ n'apparaît parfois qu'après le premier.
         while fields := await self._untried():
             if not self._tries:
                 await asyncio.gather(*(context.route("**/*", _stay) for context in contexts), self._listen_all())
+                await asyncio.sleep(_SETTLE_S)
+                before = await self._unheard()      # ouverts sans nous, à l'instant de la coupure
             if len(self._tries) == _MAX_TRIES:
                 break
             field = fields[0]
@@ -394,7 +401,7 @@ class _Trial:
         if not quiet:
             await asyncio.sleep(_LATE_S)
         if self._tries:
-            await self._listen_last()
+            self._unread += bool(await self._unheard() - before) + self._deaf
         if self._reading:
             await asyncio.wait(set(self._reading), timeout=_ACT_S)
         self._finished = True

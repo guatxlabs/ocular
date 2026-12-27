@@ -96,8 +96,8 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   champ mot de passe. Une page peut lui échapper en demandant d'abord quelque chose à son serveur, en
   attendant plusieurs secondes, en chiffrant le mot de passe avant une requête de script, en
   l'envoyant par le WebSocket d'un worker ou d'un serveur qui doit parler le premier, en ne le
-  détournant qu'au quatrième bouton, puisqu'on en essaie trois, ou en truquant les fonctions du
-  navigateur dont l'essai se sert. Elle n'y gagne rien de plus
+  détournant qu'au quatrième bouton, puisqu'on en essaie trois, ou en truquant ou en gardant
+  de côté, dès son arrivée, les fonctions du navigateur dont l'essai se sert. Elle n'y gagne rien de plus
   qu'en le recevant sur son propre site, ce qu'aucun essai ne distingue. Une page restée muette peut donc
   être « benign », contrairement à celle dont un champ visible n'a pas pu être essayé. Ni les sessions ni
   les captures scriptées ne sont essayées : quelqu'un y agit.
