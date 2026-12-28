@@ -68,8 +68,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   contenu ; dans un HTML soumis, donc sans réseau, un envoi vide ne s'en distingue pas et est signalé aussi. Un site au certificat invalide s'ouvre et le dit, sauf dans une iframe ou sous
   HSTS. Un site qui n'accepte qu'un vieux chiffrement ne s'ouvre pas, comme pour un visiteur : sa page n'est lue qu'en `http`.
 - **Noyau partagé avec l'hôte** — `OCULAR_RUNNER_RUNTIME` accepte un moteur qui interpose son propre
-  noyau. gVisor a été essayé : mêmes relevés, environ trois fois moins de captures par minute. Restent
-  son mode KVM, les sites en HTTPS et Kata.
+  noyau. gVisor a été essayé : mêmes relevés, environ trois fois moins de captures complètes par
+  minute, et un peu plus de moitié du débit en mode léger. Restent son mode KVM et Kata, qui demandent une
+  machine avec `/dev/kvm`, et les sites publics en HTTPS.
 - **Reprise après un arrêt du broker** — les captures en cours sont marquées interrompues, pas relancées.
 - **Navigateurs à maintenir** — Camoufox et Chromium sont épinglés par empreinte ; leur montée est un
   geste manuel, à faire à chaque publication de sécurité.

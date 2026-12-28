@@ -487,8 +487,11 @@ Les cinq ont `read_only`, `cap_drop: ALL` et `no-new-privileges`.
 | captures par minute, page lourde | 20,5 | 6,7 |
 | captures par minute, page simple | 24,7 | 9,6 |
 | 4 sessions ouvertes ensemble, prêtes en | 7,1 s | 17,7 s |
+| pages par minute, mode léger | 35,5 et 36,9 | 20,0 et 21,4 |
 
-Sur une machine de cette taille, fixer `OCULAR_MAX_PARALLEL_JOBS=4` et `OCULAR_SESSION_READY_TIMEOUT=120`, et ne pas dépasser 4 sessions à la fois. **Non essayés :** gVisor avec KVM, les sites en HTTPS, Kata. À valider sur votre hôte avant de compter dessus.
+La dernière ligne date du 2026-12-28 (`runsc` 20261228.0, 16 pages d'essai, quatre par navigateur, quatre jobs à la fois) : mêmes verdicts, près de trois fois plus de calcul. Les captures complètes d'un site d'essai local en HTTPS, au certificat refusé, y donnent aussi les résultats attendus ; le mode léger n'y a pas été essayé en HTTPS.
+
+Sur une machine de cette taille, fixer `OCULAR_MAX_PARALLEL_JOBS=4` et `OCULAR_SESSION_READY_TIMEOUT=120`, et ne pas dépasser 4 sessions à la fois. **Non essayés :** gVisor avec KVM, les sites publics en HTTPS, Kata. À valider sur votre hôte avant de compter dessus.
 
 **GID du socket Docker — action opérateur REQUISE.** `sandbox` étant non-root, il obtient l'accès au socket (`srw-rw---- root:docker`) via `group_add`. Ce GID est **spécifique à l'hôte** ; il est donc paramétré, avec `999` (Debian/Ubuntu standard) pour défaut :
 
