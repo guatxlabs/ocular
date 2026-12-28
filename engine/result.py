@@ -85,6 +85,15 @@ class NetworkEntry(TruncatableEntry):
         return self
 
 
+class ReceivedMessage(TruncatableEntry):
+    """Message reçu par WebSocket (cf. `engine.received`). `size` : du message entier, en octets."""
+    url: str
+    text: str = ""
+    size: int = 0
+    binary: bool = False
+    initiator: Optional[str] = None      # le worker qui l'a reçu, si le navigateur le dit
+
+
 class ConsoleEntry(TruncatableEntry):
     level: str
     text: str
@@ -288,6 +297,7 @@ class Truncation(BaseModel):
         garde n'a pas pu tenir sa promesse : ce qui reste vit dans des champs
         que le délestage ne touche pas (`residual_paths()`)."""
     network_dropped: int = 0
+    received_dropped: int = 0
     console_dropped: int = 0
     post_data_truncated: int = 0
     findings_dropped: int = 0
@@ -321,6 +331,7 @@ class OcularResult(BaseModel):
     first_look: Optional[FirstLook] = None
     screenshots: list[Screenshot] = Field(default_factory=list)
     network: list[NetworkEntry] = Field(default_factory=list)
+    received: list[ReceivedMessage] = Field(default_factory=list)
     console: list[ConsoleEntry] = Field(default_factory=list)
     dom: DomInfo = Field(default_factory=DomInfo)
     static_findings: list[StaticFinding] = Field(default_factory=list)
@@ -440,6 +451,7 @@ FIELD_VOLUME: dict[str, Decl] = {
     "OcularResult.timestamp":               Decl(_F),
     "OcularResult.screenshots":             Decl(_K),   # preuve image, jamais délestée
     "OcularResult.network":                 Decl(_S, "network_dropped"),
+    "OcularResult.received":                Decl(_S, "received_dropped"),   # ≤ 200 (engine.received)
     "OcularResult.console":                 Decl(_S, "console_dropped"),
     "OcularResult.static_findings":         Decl(_S, "findings_dropped"),
     "OcularResult.dynamic_steps":           Decl(_K),   # journal d'actions de l'analyste
@@ -457,6 +469,9 @@ FIELD_VOLUME: dict[str, Decl] = {
     "NetworkEntry.post_data":               Decl(_C, "post_data_truncated", "post_data"),
     "NetworkEntry.resource_type":           Decl(_R),
     "NetworkEntry.initiator":               Decl(_R),
+    "ReceivedMessage.url":                  Decl(_C, budget="url"),
+    "ReceivedMessage.text":                 Decl(_C),
+    "ReceivedMessage.initiator":            Decl(_R),   # réduit par engine.received
     "ConsoleEntry.level":                   Decl(_R),
     "ConsoleEntry.text":                    Decl(_C, budget="console_text"),
     "ConsoleEntry.location":                Decl(_R),

@@ -240,6 +240,19 @@ async def test_a_websocket_and_its_messages_are_listed(opened):
         ("wss://b.test/ws", "SEND", "websocket", "bin")]
 
 
+async def test_what_a_shared_worker_receives_is_kept(opened):
+    session, _, contacts = opened
+    session.opens()
+    await asyncio.sleep(0.01)
+    session.says("Network.webSocketCreated", requestId="w", url="wss://b.test/ws")
+    for opcode, data in ((1, "ordre"), (2, base64.b64encode(b"\x00bin").decode()), (9, "")):
+        session.says("Network.webSocketFrameReceived", requestId="w", response={"opcode": opcode, "payloadData": data})
+    capture = NetworkCapture()
+    await list_unreported(capture, contacts)
+    assert [(m["url"], m["text"], m["binary"]) for m in capture.received.kept()] == [
+        ("wss://b.test/ws", "ordre", False), ("wss://b.test/ws", "\x00bin", True)]
+
+
 async def test_what_is_not_a_request_is_left_out(opened):
     session, _, contacts = opened
     session.opens(url="blob:https://a.test/1")

@@ -183,6 +183,7 @@ def build_capture_result(
     unseen_hosts: Optional[list[str]] = None,
     browser_error: bool = False,
     incomplete: Optional[Incomplete] = None,
+    received: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance Camoufox) : compose l'`OcularResult`
     à partir de données déjà capturées par le pilotage du navigateur. Miroir
@@ -226,6 +227,7 @@ def build_capture_result(
         stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved, challenge=challenge),
         static_findings=scan,
         network=network,
+        received=received,
         console=console,
         # Ce que les plafonds anti-OOM de `NetworkCapture` ont déjà rejeté :
         # reporté dans le résultat, jamais tu (cf. `engine.result.Truncation`).
@@ -609,6 +611,7 @@ def _last_analysis() -> dict[str, Any]:
 
 
 _LIVE_WINDOW = 500
+_LIVE_RECEIVED = 50
 _ANSWER_TIMEOUT_S = 1.0
 # Lire la page, l'analyser, l'interroger : ensemble, sous les 5 s du client.
 _CONTENT_TIMEOUT_S = 2.0
@@ -850,7 +853,7 @@ async def live() -> dict[str, Any]:
     empty_truncation = Truncation().model_dump(mode="json")
     if page is None:
         return {
-            "network": [], "console": [], "findings": [],
+            "network": [], "console": [], "received": [], "findings": [],
             "counts": {"network": 0, "findings": 0, "console": 0},
             "truncation": empty_truncation,
             "analysis_stale": False,
@@ -896,6 +899,7 @@ async def live() -> dict[str, Any]:
     payload = {
         "network": network[-_LIVE_WINDOW:],
         "console": console[-_LIVE_WINDOW:],
+        "received": cap.received.kept()[-_LIVE_RECEIVED:] if isinstance(cap, NetworkCapture) else [],
         "findings": findings,
         "forms": forms,
         "mailtos": mailtos,
@@ -979,6 +983,7 @@ async def capture(body: dict[str, Any]) -> dict[str, Any]:
         title=title,
         final=final,
         network=cap.network if cap else [],
+        received=cap.received.kept() if cap else [],
         html_input=_state.get("html_input", ""),
         console=cap.console if cap else [],
         turnstile_solved=turnstile_solved,

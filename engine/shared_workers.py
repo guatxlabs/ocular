@@ -16,6 +16,7 @@ import itertools
 import json
 from typing import Any, Optional
 
+from engine.received import Received
 from engine.request_journal import Sent, Waiting
 from engine.wrapper import _max_url_bytes, request_key
 from ocular_logging import get_logger
@@ -30,7 +31,7 @@ _NO_CLOSE_JS = """Object.defineProperty(self, "close",
   {...Object.getOwnPropertyDescriptor(self, "close"), value: {close() {}}.close}); 0"""
 _MAX_FOLLOWED = 200
 _MAX_SOCKETS = 200
-_TEXT = 1               # `opcode` d'un message WebSocket en texte ; les autres sont en base64
+_TEXT, _DATA = 1, 2      # `opcode` d'un message WebSocket ; hors texte, il est en base64
 
 
 class _Worker:
@@ -133,6 +134,12 @@ class SharedWorkers:
                 # Vide : c'est ainsi que Chromium dit un `Blob`.
                 self._add(worker, worker.sockets[params["requestId"]], "SEND", "websocket", text,
                           unread=not text and sent["opcode"] != _TEXT)
+            elif said["method"] == "Network.webSocketFrameReceived" and params["requestId"] in worker.sockets:
+                got = params["response"]
+                if got["opcode"] in (_TEXT, _DATA):
+                    text = got["payloadData"]
+                    worker.page.received.add(worker.sockets[params["requestId"]], base64.b64decode(text) if got["opcode"] == _DATA else text,
+                                             worker.url)
         except Exception as exc:  # noqa: BLE001 - un écouteur ne doit jamais lever
             self.missed += 1
             log.warning("shared worker message lost err=%s", type(exc).__name__)
@@ -190,6 +197,9 @@ class PageSharedWorkers:
         sent, lost = self._waiting.take(0)
         self._overflowed |= lost > 0
         return sent, lost
+
+    def pour_received(self, into: Received) -> None:
+        self._waiting.received.pour_into(into)
 
     def readable(self, _went_out: bool) -> bool:
         return not self._workers.missed and not self._overflowed

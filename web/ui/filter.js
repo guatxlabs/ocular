@@ -312,6 +312,33 @@ export function inlineScriptRow(el, s) {
   ]);
 }
 
+// Ce que la page et ses serveurs se sont dit par WebSocket : les envois sont dans la liste réseau,
+// les réceptions à part (engine/received.py). L'ordre entre les deux n'est pas connu.
+export function socketMessages(received, network) {
+  const sent = (Array.isArray(network) ? network : []).filter((n) => n && n.method === 'SEND');
+  return [
+    ...sent.map((n) => ({ sent: true, url: n.url, text: n.post_data || '', initiator: n.initiator, truncated_fields: truncatedFields(n) })),
+    ...(Array.isArray(received) ? received : []),
+  ];
+}
+
+// Message WebSocket : replié, son contenu en texte. Il vient de la page ou de son serveur : textNode.
+export function socketRow(el, m) {
+  const marks = truncationMarks(m);
+  const text = String(m.text || '');
+  return el('details.inline-script', {}, [
+    el('summary', { title: (m.url || '') + (m.initiator ? ' ← ' + m.initiator : '') }, [
+      el('span.exfil-method', {}, m.sent ? 'envoyé' : 'reçu'),
+      m.sent ? null : el('span', {}, sizeLabel(m.size)),
+      el('span.exfil-dest', {}, text.slice(0, 160).replace(/\s+/g, ' ')),
+      m.binary ? el('span.exfil-tag', {}, 'binaire') : null,
+      m.sent ? marks.badge(el, 'post_data') : marks.badge(el, 'text'), marks.rest(el),
+    ]),
+    el('div.exfil-dest', {}, m.url || ''),
+    el('pre', {}, text),
+  ]);
+}
+
 // Rangée exfil d'une cible mailto (toujours à risque).
 export function exfilMailtoRow(el, mailto) {
   const m = String(mailto || '');
@@ -343,6 +370,7 @@ export function exfilMailtoRow(el, mailto) {
 // `forms_dropped` et `mailtos_dropped` aujourd'hui, d'autres demain.
 const TRUNCATION_LABELS = new Map([
   ['network_dropped', 'appels réseau non conservés'],
+  ['received_dropped', 'messages WebSocket reçus non conservés'],
   ['console_dropped', 'messages console non conservés'],
   ['findings_dropped', 'détections non conservées'],
   ['forms_dropped', 'formulaires non conservés'],

@@ -44,6 +44,7 @@ const LIVE_OK = {
   downloads: [{ url: 'blob:x', filename: 'facture.exe', kind: 'pe', size: 5, sha256: 'sha256:ab',
     executable: true, smuggled: true, trigger: 'session', truncated_fields: [] }],
   unseen_hosts: ['cache.test'],
+  received: [{ url: 'wss://vol.test/s', text: 'affiche <img src=v>', size: 19, binary: false, initiator: null, truncated_fields: [] }],
   counts: { network: 1, findings: 0, console: 1, forms: 0, mailtos: 0 },
   // `forms_dropped` n'est dans AUCUN modèle : compteur produit par le
   // délestage dérivé de `/live`. Il doit être annoncé quand même.
@@ -111,6 +112,7 @@ assert.match(shown, /✂ coupé : headers/,
   + 'résiduel, la coupe n\'atteint jamais l\'analyste');
 assert.match(shown, /3 formulaires non conservés/,
   'un compteur de troncature absent des modèles doit être annoncé quand même');
+assert.match(shown, /Messages WebSocket 1.*reçu.*19 o.*affiche <img src=v>/s, 'ce que le serveur dit à la page se voit en direct');
 assert.match(shown, /facture\.exe/, 'un fichier remis en session doit se voir en direct');
 assert.match(screen(), /malveillant.*Lanceur_vu_en_session/s);
 assert.match(shown, /pendant la session/);

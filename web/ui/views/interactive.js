@@ -23,7 +23,7 @@ import {
   buildFilterBar, filterEntries, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
   networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice, yaraMatches,
-  downloadRow, unseenHosts,
+  downloadRow, unseenHosts, socketMessages, socketRow,
 } from '../filter.js';
 import { createPoller } from '../poll.js';
 
@@ -111,6 +111,8 @@ function buildLivePanel(getLastNetwork, onRetry) {
   // Fichiers remis et hôtes sans requête visible : absents la plupart du temps, donc
   // sans section vide.
   const didWrap = el('div');
+  const socketWrap = el('div');
+  let socketsShown = '';
 
   // ---- tableau réseau + barre de filtre : construits UNE FOIS ----
   const table = el('table.qtable');
@@ -199,6 +201,16 @@ function buildLivePanel(getLastNetwork, onRetry) {
         el('div.card', {}, [unseen])])] : []));
   }
 
+  // Redessinée seulement si elle change : un message déplié ne se referme pas sous les yeux.
+  function renderSockets(items) {
+    const now = JSON.stringify(items);
+    if (now === socketsShown) return;
+    socketsShown = now;
+    socketWrap.replaceChildren(...(items.length ? [el('div.detsec', {}, [
+      el('h3', {}, ['Messages WebSocket ', el('span.cnt', {}, String(items.length))]),
+      el('div.card', {}, [el('div.exfil-list', {}, items.map((m) => socketRow(el, m)))])])] : []));
+  }
+
   // Appelé à chaque poll. `getLastNetwork()` a déjà été mis à jour par
   // l'appelant (pollLive) : ici on rafraîchit les compteurs/findings/console/
   // verdict (pas d'état utilisateur) et on relance le filtre réseau (chips
@@ -230,6 +242,7 @@ function buildLivePanel(getLastNetwork, onRetry) {
     refreshNetwork();
     renderFindings(findings);
     refreshConsole(console_);
+    renderSockets(socketMessages(data && data.received, network));
     renderExfil(data && data.forms, data && data.mailtos);
     renderDid(data && data.downloads, data && data.unseen_hosts, data && data.yara);
   }
@@ -244,6 +257,7 @@ function buildLivePanel(getLastNetwork, onRetry) {
     // Formulaires & mailto AVANT le réseau (signal d'exfiltration prioritaire).
     el('div.detsec', {}, [el('h3', {}, 'Formulaires & mailto'), el('div.card', {}, [exfilWrap])]),
     netSection,
+    socketWrap,
     el('div.detsec', {}, [el('h3', {}, 'Détections statiques'), findWrap]),
     el('div.detsec', {}, [
       el('h3', {}, 'Console'),

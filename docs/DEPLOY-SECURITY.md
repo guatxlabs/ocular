@@ -532,6 +532,7 @@ Trois familles, parce que **borner la cardinalité ne borne rien** : une page n'
 | Variable | Défaut | Ce qui se passe au dépassement |
 |---|---|---|
 | `OCULAR_MAX_NETWORK_ENTRIES` | `5000` | Entrées réseau **suivantes rejetées** (tier batch : on garde les premières, la chaîne de chargement initiale documente la page). Tier **interactif** : fenêtre **glissante**, on garde les plus RÉCENTES — la capture y est armée une fois pour toute la session et l'analyste pilote la page pour déclencher l'exfiltration, qui arrive donc en fin de session. Compté dans `truncation.network_dropped`. |
+| messages WebSocket reçus (non réglable) | 200, de 8 Kio | Le **milieu** est écarté : on garde les cent premiers et les cent derniers, hors du tampon réseau, qu'un serveur bavard ne peut donc pas remplir. Compté dans `truncation.received_dropped`. |
 | `OCULAR_MAX_CONSOLE_ENTRIES` | `5000` | Idem -> `truncation.console_dropped`. |
 | `OCULAR_MAX_FINDINGS` | `5000` | Détections statiques **suivantes rejetées** -> `truncation.findings_dropped`. Appliqué **là où chaque liste est produite** (`scan_html`, qui garde au moins une détection par règle présente) **et mise en mémo** (`_analyze_dom`), pas seulement à la réponse : appliqué à la réponse seule, il bornait ce que l'analyste voit sans borner ce que le conteneur RETIENT (mesuré, DOM hostile de 512 Kio : 32 768 détections produites, 5 000 rendues, **32 768 retenues** dans le mémo de session, qui survit tant que le DOM ne change pas). |
 

@@ -47,7 +47,7 @@ from runner_recon.report import (
     with_passing,
     with_tried,
 )
-from runner_recon.tried_forms import TRIAL_S, try_forms
+from runner_recon.tried_forms import TRIAL_S, before, try_forms
 
 # CRITIQUE : stdout du runner = wrapper JSON pur consommé par broker/launcher.py.
 # Tous les logs partent donc sur stderr, jamais sur stdout — garanti par
@@ -150,7 +150,8 @@ async def _open(file: str, html: str, capture: NetworkCapture, yara: YaraScan, s
         if page.is_closed():
             seen.incomplete = "browser_failed"
         capture.over = seen.watch.over = True
-        seen.observed = with_tried(seen.observed, await try_forms(page, observer.popups, lambda: None, min(TRIAL_S, left())))
+        seen.observed = with_tried(seen.observed, await try_forms(page, observer.popups, lambda: None, min(TRIAL_S, left()),
+                                                                   before(capture), sends.journal))
         with contextlib.suppress(Exception):
             await asyncio.wait_for(browser.close(), _ANSWER_TIMEOUT_S)
 
@@ -196,6 +197,7 @@ def render_html(html: str, job_id: str, render_timeout_ms: int = 15000) -> tuple
         stealth=StealthInfo(engine="chromium"),
         static_findings=scan,
         network=capture.network,
+        received=capture.received.kept(),
         console=capture.console,
         truncation=with_dropped(capture.truncation(), observed.dropped),
         downloads=observed.downloads,

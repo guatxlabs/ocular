@@ -21,6 +21,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
+from engine.received import MOST_BYTES, Received
 from engine.wrapper import NetworkCapture, Recent, _max_post_data_bytes, _max_url_bytes, request_key
 from ocular_logging import get_logger
 
@@ -66,6 +67,7 @@ class Waiting:
         self.chars = 0
         self.lost = 0
         self.seen = False
+        self.received = Received()
         self._known = Recent(_MAX_KNOWN)
         self._workers: dict[int, str] = {}          # adresses de code de worker
 
@@ -122,7 +124,8 @@ class RequestJournal:
         """Environnement du navigateur à lancer."""
         # Un octet de plus que gardé : la coupe se voit.
         return {**os.environ, "OCULAR_REQUEST_JOURNAL": f"/proc/{os.getpid()}/fd/{self._writing}",
-                "OCULAR_REQUEST_JOURNAL_BODY": str(_max_post_data_bytes() + 1)}
+                "OCULAR_REQUEST_JOURNAL_BODY": str(_max_post_data_bytes() + 1),
+                "OCULAR_REQUEST_JOURNAL_RECEIVED": str(MOST_BYTES)}
 
     def close(self) -> None:
         """Une fois le navigateur arrêté : le fil s'achève quand plus personne n'écrit."""
@@ -180,6 +183,9 @@ class RequestJournal:
             if said["port"] in self._waiting:
                 self._ports.setdefault(said["page"], said["port"])
             waiting = self._waiting[self._ports[said["page"]]]
+            if "received" in said:
+                waiting.received.add(url, said["body"].encode("latin-1"), said["origin"] or None, int(said["received"]), bool(said["binary"]))
+                return
             kind, initiator = waiting.origin(said["dest"], url, said["origin"], said["worker"])
             waiting.add(Sent(time.monotonic(), url[:_max_url_bytes() + 1], method, "websocket" if said["socket"] else kind,
                              initiator, request_key(method, url, body, unread), body, unread))
@@ -209,6 +215,10 @@ class RequestJournal:
         with self._lock:
             return self._waiting[port].take(before)
 
+    def pour_received(self, port: int, into: Received) -> None:
+        with self._lock:
+            self._waiting[port].received.pour_into(into)
+
     def saw(self, port: int) -> bool:
         return self._waiting[port].seen
 
@@ -227,6 +237,9 @@ class PageJournal:
         sent, lost = self._journal.take(self._port, time.monotonic() - min_age)
         self._overflowed |= lost > 0
         return sent, lost
+
+    def pour_received(self, into: Received) -> None:
+        self._journal.pour_received(self._port, into)
 
     def readable(self, went_out: bool) -> bool:
         """Faux si le journal est resté muet, a débordé, ou ignore une page pourtant sortie."""
@@ -248,6 +261,7 @@ async def list_unreported(capture: NetworkCapture, contacts: ContactedHosts, wai
     if contacts.journal is None:
         return not capture.unread_sends
     sent, lost = await contacts.journal.take(0 if wait else _SETTLED_S)
+    contacts.journal.pour_received(capture.received)
     fresh = [s.at for s in sent if not capture.reported(s.key)]
     if fresh and (left := max(fresh) + _SETTLED_S - time.monotonic()) > 0:
         await asyncio.sleep(left)

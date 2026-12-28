@@ -36,8 +36,9 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   IdP sans proxy. Les groupes de l'IdP peuvent accorder l'admin, sans escalade possible.
 - **Capture dans la durée** — la page est observée au moins 8 s : redirections tardives, appels
   différés, téléchargements (empreinte seule, fichier jamais conservé), popups, iframes, shadow DOM
-  ouverts et fermés, scripts externes, Web Workers et WebSocket. Un hôte demandé sans requête visible
-  est nommé, 500 au plus, le surplus compté. La session interactive relève la même chose, sauf la
+  ouverts et fermés, scripts externes, Web Workers et WebSocket, messages reçus compris (le
+  début des cent premiers et des cent derniers, montré, jamais compté dans le verdict). Un hôte
+  demandé sans requête visible est nommé, 500 au plus, le surplus compté. La session interactive relève la même chose, sauf la
   chaîne de redirection et les écrans des popups. Navigateur épinglé par version et sha256, sans
   bloqueur de publicité.
 - **Captures parallèles** — nombre déduit de l'hôte, admission selon sa mémoire libre, limites de
@@ -63,8 +64,7 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 ## Ce qui reste ouvert
 
-- **Angles morts de la capture** — en-têtes de réponse, adresses IP des serveurs et messages WebSocket
-  reçus ne sont pas relevés. Un envoi en flux (`ReadableStream`), que seul Chromium sait faire, est signalé sans son
+- **Angles morts de la capture** — en-têtes de réponse et adresses IP des serveurs ne sont pas relevés. Un envoi en flux (`ReadableStream`), que seul Chromium sait faire, est signalé sans son
   contenu ; dans un HTML soumis, donc sans réseau, un envoi vide ne s'en distingue pas et est signalé aussi. Un site au certificat invalide s'ouvre et le dit, sauf dans une iframe ou sous
   HSTS. Un site qui n'accepte qu'un vieux chiffrement ne s'ouvre pas, comme pour un visiteur : sa page n'est lue qu'en `http`.
 - **Noyau partagé avec l'hôte** — `OCULAR_RUNNER_RUNTIME` accepte un moteur qui interpose son propre
@@ -96,11 +96,14 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 - **Un formulaire essayé ne dit pas tout.** L'essai a lieu sans réseau, sur les pages qui montrent un
   champ mot de passe. Une page peut lui échapper en demandant d'abord quelque chose à son serveur, en
   attendant plusieurs secondes, en chiffrant le mot de passe avant une requête de script, en
-  l'envoyant par le WebSocket d'un worker ou d'un serveur qui doit parler le premier, en ne le
+  l'envoyant par un WebSocket qu'un SharedWorker tenait déjà ouvert, en attendant la réponse d'un
+  serveur à ce qu'elle lui dit d'abord, en ne le
   détournant qu'au quatrième bouton, puisqu'on en essaie trois, ou en truquant ou en gardant
   de côté, dès son arrivée, les fonctions du navigateur dont l'essai se sert. Elle n'y gagne rien de plus
   qu'en le recevant sur son propre site, ce qu'aucun essai ne distingue. Une page restée muette peut donc
-  être « benign », contrairement à celle dont un champ visible n'a pas pu être essayé. Ni les sessions ni
+  être « benign », contrairement à celle dont un champ visible n'a pas pu être essayé, ou de
+  celle qui ouvre alors, vers un autre site, un WebSocket qu'on n'entend pas ou où elle attend qu'on lui
+  parle. À un serveur déjà joint pendant la visite, l'essai redit ses premiers messages. Ni les sessions ni
   les captures scriptées ne sont essayées : quelqu'un y agit.
 - **Un worker parti trop vite n'est pas toujours lu.** Son code se lit alors depuis la page qui l'a fabriqué,
   si elle ne l'a pas encore effacé et s'il n'en charge visiblement pas un autre. Sinon la page est

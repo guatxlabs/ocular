@@ -141,7 +141,7 @@
       "type": "object"
     },
     "DomainInfo": {
-      "description": "Fiche RDAP d'un domaine enregistrable de la chaîne de redirection\n(cf. engine.domain_intel). Champs `None` = inconnu ou masqué par le\nregistre (RGPD) — jamais une preuve d'absence.",
+      "description": "Fiche RDAP d'un domaine enregistrable de la cha\u00eene de redirection\n(cf. engine.domain_intel). Champs `None` = inconnu ou masqu\u00e9 par le\nregistre (RGPD) \u2014 jamais une preuve d'absence.",
       "properties": {
         "domain": {
           "title": "Domain",
@@ -215,7 +215,7 @@
       "type": "object"
     },
     "Download": {
-      "description": "Fichier que la page a remis au navigateur. JAMAIS conservé ni ouvert : le\nrunner en lit l'empreinte, la taille et la signature, puis le supprime. Pour\nl'exploiter, chercher `sha256` dans une base de renseignement.",
+      "description": "Fichier que la page a remis au navigateur. JAMAIS conserv\u00e9 ni ouvert : le\nrunner en lit l'empreinte, la taille et la signature, puis le supprime. Pour\nl'exploiter, chercher `sha256` dans une base de renseignement.",
       "properties": {
         "truncated_fields": {
           "items": {
@@ -364,7 +364,7 @@
       "type": "object"
     },
     "FirstLook": {
-      "description": "Ce que le navigateur léger avait vu, avant l'éventuelle capture complète.",
+      "description": "Ce que le navigateur l\u00e9ger avait vu, avant l'\u00e9ventuelle capture compl\u00e8te.",
       "properties": {
         "verdict": {
           "enum": [
@@ -410,7 +410,7 @@
       "type": "object"
     },
     "InlineScript": {
-      "description": "Script écrit dans la page. `code` : son début ; `size` et `sha256` : du script entier.",
+      "description": "Script \u00e9crit dans la page. `code` : son d\u00e9but ; `size` et `sha256` : du script entier.",
       "properties": {
         "truncated_fields": {
           "items": {
@@ -453,7 +453,7 @@
       "type": "object"
     },
     "LinkInfo": {
-      "description": "Lien de la page : ce qu'il affiche, et où il mène vraiment. `away` : vers un autre site\nque celui de la page (toute adresse complète, si la page n'en a pas).",
+      "description": "Lien de la page : ce qu'il affiche, et o\u00f9 il m\u00e8ne vraiment. `away` : vers un autre site\nque celui de la page (toute adresse compl\u00e8te, si la page n'en a pas).",
       "properties": {
         "truncated_fields": {
           "items": {
@@ -581,6 +581,54 @@
       "title": "NetworkEntry",
       "type": "object"
     },
+    "ReceivedMessage": {
+      "description": "Message re\u00e7u par WebSocket (cf. `engine.received`). `size` : du message entier, en octets.",
+      "properties": {
+        "truncated_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Truncated Fields",
+          "type": "array"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "size": {
+          "default": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "binary": {
+          "default": false,
+          "title": "Binary",
+          "type": "boolean"
+        },
+        "initiator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Initiator"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "ReceivedMessage",
+      "type": "object"
+    },
     "Screenshot": {
       "properties": {
         "step": {
@@ -610,7 +658,7 @@
       "type": "object"
     },
     "ScriptInfo": {
-      "description": "Script externe chargé par la page, ou code d'un de ses Web Workers (`worker` : c'est\nalors le worker qui le déclare, et il peut mentir). `rules` : motifs d'obfuscation présents\ndans son code — un FAIT, pas une accusation. Mesuré sur des bibliothèques\ncourantes : jQuery, Angular, pdf.js et le pixel Meta en portent deux ou plus.\nIls n'entrent donc ni dans le verdict ni dans le triage.",
+      "description": "Script externe charg\u00e9 par la page, ou code d'un de ses Web Workers (`worker` : c'est\nalors le worker qui le d\u00e9clare, et il peut mentir). `rules` : motifs d'obfuscation pr\u00e9sents\ndans son code \u2014 un FAIT, pas une accusation. Mesur\u00e9 sur des biblioth\u00e8ques\ncourantes : jQuery, Angular, pdf.js et le pixel Meta en portent deux ou plus.\nIls n'entrent donc ni dans le verdict ni dans le triage.",
       "properties": {
         "truncated_fields": {
           "items": {
@@ -776,7 +824,7 @@
       "type": "object"
     },
     "Triage": {
-      "description": "2e avis natif, parallèle au verdict règles (jamais un écrasement).\n`score` 0-100 = priorité « à regarder » ; sa décomposition intégrale est\ndans `signals` (Σ des weight affichés == score). `weights_version` trace le\njeu de poids (BUILTIN ou calibré) ayant produit ce score.",
+      "description": "2e avis natif, parall\u00e8le au verdict r\u00e8gles (jamais un \u00e9crasement).\n`score` 0-100 = priorit\u00e9 \u00ab \u00e0 regarder \u00bb ; sa d\u00e9composition int\u00e9grale est\ndans `signals` (\u03a3 des weight affich\u00e9s == score). `weights_version` trace le\njeu de poids (BUILTIN ou calibr\u00e9) ayant produit ce score.",
       "properties": {
         "score": {
           "title": "Score",
@@ -863,11 +911,16 @@
       "type": "object"
     },
     "Truncation": {
-      "description": "Marqueur EXPLICITE de ce que le résultat NE contient pas, parce que les\nplafonds anti-OOM ont mordu (cf. `engine.wrapper`). Un résultat amputé sans\nle dire est un angle mort : l'analyste croirait voir tout le trafic d'une\npage qui en a émis cent fois plus. Tous les compteurs à 0 = résultat\ncomplet.\n\nDeux familles distinctes, à ne pas confondre en lisant un résultat :\n  - `*_dropped` = des ÉLÉMENTS ENTIERS manquent (requêtes, messages,\n    détections) — c'est de la preuve absente ;\n  - `text_truncated` = des éléments sont PRÉSENTS mais un de leurs champs\n    texte a été coupé (URL, en-têtes, texte console, titre de page). Le\n    compteur porte sur le nombre de CHAMPS coupés, pas d'entrées ;\n  - `html_chars_dropped` = le document n'a pas été balayé EN ENTIER par\n    l'analyse statique (`engine.static.analysis_window`). Ce n'est ni de la\n    preuve absente ni un champ coupé : c'est une zone du document où AUCUNE\n    détection n'a été cherchée, donc la page n'est jamais « benign » ;\n  - `over_cap_bytes` = le résultat DÉPASSE ENCORE son plafond après\n    délestage complet. Ce n'est pas une amputation, c'est l'aveu que la\n    garde n'a pas pu tenir sa promesse : ce qui reste vit dans des champs\n    que le délestage ne touche pas (`residual_paths()`).",
+      "description": "Marqueur EXPLICITE de ce que le r\u00e9sultat NE contient pas, parce que les\nplafonds anti-OOM ont mordu (cf. `engine.wrapper`). Un r\u00e9sultat amput\u00e9 sans\nle dire est un angle mort : l'analyste croirait voir tout le trafic d'une\npage qui en a \u00e9mis cent fois plus. Tous les compteurs \u00e0 0 = r\u00e9sultat\ncomplet.\n\nDeux familles distinctes, \u00e0 ne pas confondre en lisant un r\u00e9sultat :\n  - `*_dropped` = des \u00c9L\u00c9MENTS ENTIERS manquent (requ\u00eates, messages,\n    d\u00e9tections) \u2014 c'est de la preuve absente ;\n  - `text_truncated` = des \u00e9l\u00e9ments sont PR\u00c9SENTS mais un de leurs champs\n    texte a \u00e9t\u00e9 coup\u00e9 (URL, en-t\u00eates, texte console, titre de page). Le\n    compteur porte sur le nombre de CHAMPS coup\u00e9s, pas d'entr\u00e9es ;\n  - `html_chars_dropped` = le document n'a pas \u00e9t\u00e9 balay\u00e9 EN ENTIER par\n    l'analyse statique (`engine.static.analysis_window`). Ce n'est ni de la\n    preuve absente ni un champ coup\u00e9 : c'est une zone du document o\u00f9 AUCUNE\n    d\u00e9tection n'a \u00e9t\u00e9 cherch\u00e9e, donc la page n'est jamais \u00ab benign \u00bb ;\n  - `over_cap_bytes` = le r\u00e9sultat D\u00c9PASSE ENCORE son plafond apr\u00e8s\n    d\u00e9lestage complet. Ce n'est pas une amputation, c'est l'aveu que la\n    garde n'a pas pu tenir sa promesse : ce qui reste vit dans des champs\n    que le d\u00e9lestage ne touche pas (`residual_paths()`).",
       "properties": {
         "network_dropped": {
           "default": 0,
           "title": "Network Dropped",
+          "type": "integer"
+        },
+        "received_dropped": {
+          "default": 0,
+          "title": "Received Dropped",
           "type": "integer"
         },
         "console_dropped": {
@@ -910,7 +963,7 @@
       "type": "object"
     },
     "YaraMatch": {
-      "description": "Règle YARA reconnue dans un contenu (cf. `engine.yara_scan`).",
+      "description": "R\u00e8gle YARA reconnue dans un contenu (cf. `engine.yara_scan`).",
       "properties": {
         "truncated_fields": {
           "items": {
@@ -982,7 +1035,7 @@
       "type": "object"
     },
     "YaraReport": {
-      "description": "`rules` = 0 : rien n'a été cherché. `unscanned` : contenus non examinés en entier.\n`ignored` : règles que le moteur a refusées. `exhausted` : les règles d'Ocular\nn'ont pas pu lire un contenu en entier : trop long à examiner, trop gros, ou jamais arrivé\n(iframe muette, fichier retenu…). Il a pu être fait pour cela : la page n'est jamais\n« benign ».",
+      "description": "`rules` = 0 : rien n'a \u00e9t\u00e9 cherch\u00e9. `unscanned` : contenus non examin\u00e9s en entier.\n`ignored` : r\u00e8gles que le moteur a refus\u00e9es. `exhausted` : les r\u00e8gles d'Ocular\nn'ont pas pu lire un contenu en entier : trop long \u00e0 examiner, trop gros, ou jamais arriv\u00e9\n(iframe muette, fichier retenu\u2026). Il a pu \u00eatre fait pour cela : la page n'est jamais\n\u00ab benign \u00bb.",
       "properties": {
         "rules": {
           "default": 0,
@@ -1113,6 +1166,13 @@
         "$ref": "#/$defs/NetworkEntry"
       },
       "title": "Network",
+      "type": "array"
+    },
+    "received": {
+      "items": {
+        "$ref": "#/$defs/ReceivedMessage"
+      },
+      "title": "Received",
       "type": "array"
     },
     "console": {

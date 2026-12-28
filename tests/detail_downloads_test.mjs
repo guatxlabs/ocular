@@ -15,7 +15,10 @@ const UI = pathToFileURL(
 const RESULT = {
   schema_version: '1.0', job_id: 'j1', profile: 'capture', target: 'https://cible.test/',
   timestamp: '2026-12-22T10:00:00Z', verdict: 'suspicious',
-  screenshots: [], network: [], console: [], dynamic_steps: [], artifacts: {}, truncation: {},
+  screenshots: [], network: [{ url: 'wss://vol.test/s', method: 'SEND', resource_type: 'websocket', post_data: 'mdp=<img src=w>', truncated_fields: [] }],
+  received: [{ url: 'wss://vol.test/s', text: 'demande le code <img src=v>', size: 9000, binary: true, initiator: null, truncated_fields: ['text'] },
+    ...Array.from({ length: 24 }, (_, i) => ({ url: 'wss://vol.test/s', text: `m${i}`, size: 2, binary: false, initiator: null, truncated_fields: [] }))],
+  console: [], dynamic_steps: [], artifacts: {}, truncation: {},
   static_findings: [{
     rule: 'Password input field', severity: 'medium', match: '<input>', line: 3, context: '',
     source: 'https://cadre.test/',
@@ -91,6 +94,8 @@ assert.match(shown, /Voir les autres liens 5/);
 assert.match(shown, /Voir les autres scripts 4.*m52\.js/s, 'la suite est repliée, pas perdue');
 assert.match(shown, /Scripts de la page 1.*2\.9 Kio.*location\.replace.*coupé/s);
 assert.equal(appNode.querySelectorAll('a').filter((a) => /vol\.test/.test(a.getAttribute?.('href') || a.href || '')).length, 0, 'jamais de lien cliquable vers la page');
+assert.match(shown, /Messages WebSocket 26.*envoyé.*mdp=<img src=w>.*reçu.*8\.8 Kio.*demande le code <img src=v>.*binaire.*coupé/s);
+assert.match(shown, /Voir les autres messages 6.*m23/s);
 assert.match(shown, /↪ L3/, 'une détection hors du document principal doit le dire');
 
 console.log('detail_downloads_test OK');

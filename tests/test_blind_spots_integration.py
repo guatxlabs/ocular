@@ -85,6 +85,7 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Connection", "Upgrade")
             self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
             self.end_headers()
+            self.wfile.write(b"\x81\x05ordre\x82\x02\x00\xff")
             self.connection.settimeout(20)
             try:
                 while self.connection.recv(1000): pass
@@ -276,6 +277,15 @@ def test_websocket_messages_are_kept(results, tier):
     assert {(n["url"], n["resource_type"]) for n in sent} == {("ws://localhost:9000/ws", "websocket")}
     assert not [n for n in results[tier]["network"] if n["url"].startswith("http") and n["url"].endswith("/ws")
                 and n["resource_type"] != "websocket"]
+
+
+@pytest.mark.parametrize("tier", ["batch", "session"])
+def test_what_the_server_says_on_a_websocket_is_kept(results, tier):
+    """Page, worker et SharedWorker, même fermés aussitôt après."""
+    got = results[tier]["received"]
+    assert {(m["url"], m["text"], m["size"], m["binary"]) for m in got} == {
+        ("ws://localhost:9000/ws", "ordre", 5, False), ("ws://localhost:9000/ws", "\x00\ufffd", 2, True)}
+    assert {(m["initiator"] or "").rsplit("/", 1)[-1] for m in got} == {"", "parle-partage.js"}
 
 
 @pytest.mark.parametrize("tier", ["batch", "session"])

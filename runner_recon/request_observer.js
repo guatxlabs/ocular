@@ -8,6 +8,7 @@ try {
   const path = Services.env.get("OCULAR_REQUEST_JOURNAL");
   if (path) {
     const most = Number(Services.env.get("OCULAR_REQUEST_JOURNAL_BODY")) || 0;
+    const mostReceived = Number(Services.env.get("OCULAR_REQUEST_JOURNAL_RECEIVED")) || 0;
     const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
     file.initWithPath(path);
     const out = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
@@ -21,18 +22,27 @@ try {
     };
     // Un worker sans page (SharedWorker, Service Worker) échappe à Playwright, messages compris. Les siens
     // portent l'identifiant de leur connexion ; `null` : elle est au navigateur lui-même.
-    const sockets = new Map();
-    const onFrame = (channelId, frame) => {
+    const sockets = new Map(), got = new Map();
+    const onFrame = (channelId, frame, received) => {
       if (frame.opCode > 2) return;                              // ni texte ni données
       const socket = sockets.get(channelId);
-      if (socket) say({ ...socket, method: "SEND", dest: "", body: frame.payload.slice(0, most) });
+      if (socket && received) {
+        // Un serveur bavard ne doit pas retarder la lecture de ce que la page envoie : passé mille, sans le texte.
+        const count = (got.get(socket.page) || 0) + 1;
+        got.set(socket.page, count);
+        say({ ...socket, received: frame.payload.length, binary: frame.opCode === 2, body: count > 1000 ? "" : frame.payload.slice(0, mostReceived) });
+      }
+      else if (socket) say({ ...socket, method: "SEND", dest: "", body: frame.payload.slice(0, most) });
       else if (socket === undefined) throw new Error("unknown socket");
     };
     Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService).addListener(0, {
       QueryInterface: ChromeUtils.generateQI(["nsIWebSocketEventListener"]),
-      webSocketCreated() {}, webSocketOpened() {}, webSocketMessageAvailable() {}, webSocketClosed() {}, frameReceived() {},
+      webSocketCreated() {}, webSocketOpened() {}, webSocketMessageAvailable() {}, webSocketClosed() {},
+      frameReceived(serial, channelId, frame) {
+        try { onFrame(channelId, frame, true); } catch (e) { say({ error: String(e?.name || "error") }); }
+      },
       frameSent(serial, channelId, frame) {
-        try { onFrame(channelId, frame); } catch (e) { say({ error: String(e?.name || "error") }); }
+        try { onFrame(channelId, frame, false); } catch (e) { say({ error: String(e?.name || "error") }); }
       },
     });
     const addBody = (channel, request) => {

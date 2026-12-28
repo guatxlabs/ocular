@@ -66,6 +66,7 @@ const I18N_EN = {
   'vus du proxy de sortie seulement : connexion ouverte d’avance, worker partagé, ou requête sortie de la liste. Le filtre a pu les refuser.':
     'seen by the egress proxy only: a connection opened ahead of time, a shared worker, or a request that left the list. The filter may have refused them.', 'autre document': 'other document', 'effacé ensuite': 'later removed', 'essayé sans réseau': 'tried offline',
   'Scripts de la page': 'Scripts in the page', 'Liens': 'Links', 'Voir les autres liens': 'Show the other links', 'Voir les autres scripts': 'Show the other scripts',
+  'Messages WebSocket': 'WebSocket messages', 'Voir les autres messages': 'Show the other messages', 'envoyé': 'sent', 'reçu': 'received', 'binaire': 'binary',
   'autre site': 'other site', '(sans texte)': '(no text)',
   'détections': 'findings', 'requêtes': 'requests',
   'Job introuvable ou expiré.': 'Job not found or expired.',

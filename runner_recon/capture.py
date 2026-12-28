@@ -72,7 +72,7 @@ from runner_recon.report import (  # noqa: E402
     with_missing,
 )
 from runner_recon.steps_exec import run_steps  # noqa: E402
-from runner_recon.tried_forms import TRIAL_S, try_forms  # noqa: E402
+from runner_recon.tried_forms import TRIAL_S, before, try_forms  # noqa: E402
 
 Engine = Literal["camoufox", "chromium"]
 
@@ -185,6 +185,7 @@ def build_result(
     unseen_hosts: Optional[list[str]] = None,
     incomplete: Optional[Incomplete] = None,
     engine: Engine = "camoufox",
+    received: Optional[list[dict]] = None,
 ) -> tuple[OcularResult, dict[str, bytes]]:
     """Logique pure (aucune dépendance navigateur) : compose l'`OcularResult`
     profil `capture` à partir de données déjà capturées. Testable directement
@@ -211,6 +212,7 @@ def build_result(
         stealth=StealthInfo(engine=engine, turnstile_solved=turnstile_solved),
         static_findings=scan,
         network=network,
+        received=received,
         console=console,
         truncation=with_dropped(truncation, observed.dropped),
         downloads=observed.downloads,
@@ -821,7 +823,8 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         unseen = contacts.absent_from(capture.network)
         capture.over = True
         if not unread:
-            observed = with_tried(observed, await try_forms(page, observer.popups, contacts.cut, min(TRIAL_S, left())))
+            observed = with_tried(observed, await try_forms(page, observer.popups, contacts.cut, min(TRIAL_S, left()),
+                                                             before(capture), contacts.journal))
     finally:
         openings.close()
         await forms.stop()
@@ -836,7 +839,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         build_result, url, screenshots, capture.network, capture.console, dom_html, title,
         final_url, turnstile_solved, truncation=with_dropped(capture.truncation(), contacts.dropped),
         redirect_chain=capture.redirect_chain(), observed=observed, browser_error=browser_error,
-        unseen_hosts=unseen, incomplete=incomplete, engine=engine,
+        unseen_hosts=unseen, incomplete=incomplete, engine=engine, received=capture.received.kept(),
     )
 
 
@@ -1047,6 +1050,7 @@ async def capture_scripted(
             stealth=StealthInfo(engine="camoufox", turnstile_solved=turnstile_solved),
             static_findings=scan,
             network=capture.network,
+            received=capture.received.kept(),
             console=capture.console,
             dynamic_steps=journal_to_dynamic_steps(journal, capture_refs),
             truncation=with_dropped(capture.truncation(), observed.dropped + contacts.dropped),

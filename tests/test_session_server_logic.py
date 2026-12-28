@@ -111,6 +111,7 @@ def test_live_no_active_session_returns_empty_structure(live_client):
     assert r.json() == {
         "network": [],
         "console": [],
+        "received": [],
         "findings": [],
         "counts": {"network": 0, "findings": 0, "console": 0},
         # `truncation` est présent même ici : un panneau qui n'affiche le

@@ -36,6 +36,7 @@ from engine.result import (
     Incomplete,
     NetworkEntry,
     OcularResult,
+    ReceivedMessage,
     Screenshot,
     ScriptInfo,
     StealthInfo,
@@ -48,6 +49,7 @@ from engine.result import (
     shed_targets,
 )
 from engine.limits import artifact_cap, env_cap as _env_cap_impl, max_findings, source_budget
+from engine.received import Received
 from engine.static import HtmlScan
 from engine.triage import compute_triage
 from ocular_logging import get_logger
@@ -528,6 +530,7 @@ class NetworkCapture:
     def __init__(self, keep: str = "first") -> None:
         self.network: list[dict[str, Any]] = []
         self.console: list[dict[str, Any]] = []
+        self.received = Received()
         self._req_index: dict[Any, dict[str, Any]] = {}
         self._req_order: list[Any] = []
         self._announced_sockets: set[str] = set()
@@ -583,7 +586,8 @@ class NetworkCapture:
         """État de troncature de CETTE capture, à passer à `ResultBuilder.build`."""
         return _sum_counters(
             Truncation(network_dropped=self.dropped_network,
-                       console_dropped=self.dropped_console),
+                       console_dropped=self.dropped_console, received_dropped=self.received.dropped,
+                       text_truncated=sum(len(message["truncated_fields"]) for message in self.received.kept())),
             self._cut,
         )
 
@@ -731,6 +735,7 @@ class NetworkCapture:
                 if len(self._announced_sockets) < _MAX_ANNOUNCED_SOCKETS and len(url) <= _max_url_bytes():
                     self._announced_sockets.add(_bare(url))
             ws.on("framesent", lambda payload: self._on_frame_sent(url, payload))
+            ws.on("framereceived", lambda payload: None if self.over else self.received.add(url, payload))
 
         def _on_navigated(frame: Any) -> None:
             if main and frame == getattr(page, "main_frame", None):
@@ -1097,6 +1102,7 @@ class ResultBuilder:
         static_findings: "Optional[list | HtmlScan]" = None,
         network: Optional[list[dict[str, Any]]] = None,
         console: Optional[list[dict[str, Any]]] = None,
+        received: Optional[list[dict[str, Any]]] = None,
         dynamic_steps: Optional[list] = None,
         truncation: Optional[Truncation] = None,
         downloads: Optional[list[Download]] = None,
@@ -1196,6 +1202,7 @@ class ResultBuilder:
             incomplete=incomplete,
             screenshots=self.screenshots,
             network=[NetworkEntry(**n) for n in _kept_network],
+            received=[ReceivedMessage(**message) for message in received or []],
             console=[ConsoleEntry(**c) for c in _kept_console],
             dom=_dom,
             static_findings=_findings,

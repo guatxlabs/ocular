@@ -16,7 +16,7 @@ import {
   buildFilterBar, dedupEntries, networkKey, consoleKey,
   CONSOLE_FIELD_DEFS, SEV_CLASS, VERDICT_CLASS,
   networkRow, consoleLine, exfilFormRow, exfilMailtoRow, truncationNotice, incompleteNotice, firstLookNotice,
-  truncationMarks, downloadRow, scriptRow, linkRow, inlineScriptRow, unseenHosts, yaraMatches, yaraGaps,
+  truncationMarks, downloadRow, scriptRow, linkRow, inlineScriptRow, socketMessages, socketRow, unseenHosts, yaraMatches, yaraGaps,
 } from '../filter.js';
 import { triageBadgeText, triageDiverges, triageSignalRows, TRIAGE_BAND_LABEL } from '../triage.js';
 
@@ -33,6 +33,7 @@ function dedupCountLabel(unique, total) {
 }
 
 const LINKS_SHOWN = 20;
+const MESSAGES_SHOWN = 20;
 const SCRIPTS_SHOWN = 50;
 const SEV_ORDER = ['critical', 'high', 'medium', 'low'];
 
@@ -213,6 +214,9 @@ function mount(app, id, src) {
 
     // ---- réseau (URLs) ----
     frag.appendChild(buildNetwork(r.network || []));
+
+    const sockets = buildSockets(socketMessages(r.received, r.network));
+    if (sockets) frag.appendChild(sockets);
 
     // ---- scripts externes ----
     const scripts = buildScripts(r.scripts);
@@ -624,6 +628,17 @@ function mount(app, id, src) {
       el('h3', {}, ['Scripts externes ', el('span.cnt', {}, String(items.length))]),
       el('div.card', {}, [table(items.slice(0, SCRIPTS_SHOWN)),
         more.length ? el('details.morelinks', {}, [el('summary', {}, ['Voir les autres scripts ', el('span.cnt', {}, String(more.length))]), table(more)]) : null]),
+    ]);
+  }
+
+  function buildSockets(items) {
+    if (!items.length) return null;
+    const rows = (part) => el('div.exfil-list', {}, part.map((m) => socketRow(el, m)));
+    const more = items.slice(MESSAGES_SHOWN);
+    return el('div.detsec', {}, [
+      el('h3', {}, ['Messages WebSocket ', el('span.cnt', {}, String(items.length))]),
+      el('div.card', {}, [rows(items.slice(0, MESSAGES_SHOWN)),
+        more.length ? el('details.morelinks', {}, [el('summary', {}, ['Voir les autres messages ', el('span.cnt', {}, String(more.length))]), rows(more)]) : null]),
     ]);
   }
 

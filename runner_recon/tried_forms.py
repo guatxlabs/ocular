@@ -19,12 +19,15 @@ import json
 import secrets
 import string
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Optional
+from typing import Any, NamedTuple, Optional, Union
 
 from engine import sent_bodies
+from engine.request_journal import PageJournal
 from engine.same_site import base_of, leaves_site
+from engine.shared_workers import PageSharedWorkers
+from engine.wrapper import NetworkCapture
 from runner_recon.observe import MAX_FRAMES, MAX_POPUPS, SOURCE_CHARS
 
 TRIAL_S = 14.0               # en tout
@@ -37,6 +40,9 @@ _REST_S = 0.4               # un second envoi suit souvent le premier : le voleu
 _MAX_SENT = 100
 _MAX_SEEN = 20
 _SETTLE_S = 0.1             # ce que le navigateur met à annoncer un WebSocket
+_JOURNAL_S = 3.0
+_MAX_REPLIES = 5
+_MAX_WORKERS = 20
 _LATE_S = 2.0               # de plus, si la page est restée là
 _SENT_TO = ("http://", "https://", "ws://", "wss://")
 _FIRST = ("camille", "julie", "thomas", "nicolas", "sarah", "laura", "david", "emma", "lucas", "marie")
@@ -70,9 +76,14 @@ _BUTTONS_JS = """(password) => {
 # qu'il s'ouvre, et `send` nous parle à la place du serveur. Rend de quoi relever ce qui a été dit.
 # Firefox nous évalue à part de la page, avec des fonctions qu'elle n'a pas pu truquer : ce qu'on
 # change n'est vu d'elle que posé chez elle (`wrappedJSObject`).
-_SOCKETS_JS = """() => {
+# `replies` : ce que chaque serveur avait dit en premier pendant la capture. Beaucoup de pages ne parlent
+# qu'après lui ; il le leur redit. S'exécute aussi dans un worker, qui n'a pas de `window`.
+# Le constructeur est un `Proxy` de la page elle-même : sous Firefox, elle peut appeler une fonction à
+# nous, mais ni la construire ni lire un de nos objets.
+_SOCKETS_JS = """(replies) => {
   const theirs = (object) => object.wrappedJSObject || object;
-  const Native = window.WebSocket, own = Native.prototype, write = JSON.stringify, soon = setTimeout, Read = Response, Said = Event;
+  const place = typeof window === 'undefined' ? globalThis : window;
+  const Native = place.WebSocket, own = Native.prototype, write = JSON.stringify, soon = setTimeout, Read = Response, Said = Event, Told = MessageEvent;
   const {getOwnPropertyDescriptor: described, defineProperty: define} = Object, make = Reflect.construct;
   const address = described(own, 'url').get, state = described(own, 'readyState').get;
   const waiting = new WeakSet(), closed = new WeakSet();
@@ -90,19 +101,31 @@ _SOCKETS_JS = """() => {
       else new Read(data).text().then((text) => keep(url, text), () => { lost = true; });
     },
   };
-  const Socket = new Proxy(theirs(Native), {construct(target, given, asked) {
+  const page = theirs(place), trap = new page.Object();
+  trap.construct = (target, given, asked) => {
     const socket = make(target, given, asked);
     keep(address.call(socket), '', true);
     waiting.add(socket);
     for (const end of ['error', 'close']) socket.addEventListener(end, (e) => e.stopImmediatePropagation());
-    soon(() => { waiting.delete(socket); if (!closed.has(socket)) socket.dispatchEvent(new Said('open')); }, 60);
+    const answers = replies[address.call(socket).split('?')[0]] || [];
+    const answer = (next) => {
+      if (closed.has(socket) || next === answers.length) return;
+      socket.dispatchEvent(new Told('message', {data: answers[next]}));
+      soon(() => answer(next + 1), 20);
+    };
+    soon(() => {
+      waiting.delete(socket);
+      if (!closed.has(socket)) socket.dispatchEvent(new Said('open'));
+      soon(() => answer(0), 20);
+    }, 60);
     return socket;
-  }});
+  };
+  const Socket = new page.Proxy(theirs(Native), trap);
   define(theirs(own), 'readyState', {get: posed.readyState, configurable: true, enumerable: true});
   for (const name of ['close', 'send']) define(theirs(own), name, {value: posed[name], configurable: true, enumerable: true, writable: true});
   define(theirs(own), 'constructor', {value: Socket, configurable: true, writable: true});
-  define(theirs(window), 'WebSocket', {value: Socket, configurable: true, writable: true});
-  const there = () => theirs(window).WebSocket === Socket && described(theirs(own), 'send').value === posed.send;
+  define(theirs(place), 'WebSocket', {value: Socket, configurable: true, writable: true});
+  const there = () => theirs(place).WebSocket === Socket && described(theirs(own), 'send').value === posed.send;
   return () => { const told = write([said, lost || !there()]); said = []; lost = false; size = 0; return told; };
 }"""
 
@@ -112,6 +135,26 @@ class Sent(NamedTuple):
     place: str                  # l'adresse de celui-ci
     url: str
     method: str
+
+
+class Before(NamedTuple):
+    """Les WebSocket de la page avant l'essai, par adresse sans ses paramètres."""
+    joined: frozenset[str] = frozenset()
+    replies: Mapping[str, Sequence[str]] = {}
+
+
+def before(capture: NetworkCapture) -> Before:
+    replies: dict[str, list[str]] = {}
+    ended = set()                   # la suite n'aurait plus de sens sans ce qui manque
+    for message in capture.received.kept():
+        url = _bare(message["url"])
+        if message["binary"] or message["truncated_fields"] or len(replies.get(url, ())) == _MAX_REPLIES:
+            ended.add(url)
+        if url not in ended:
+            replies.setdefault(url, []).append(message["text"])
+    # La requête d'un WebSocket se dit `http`, sa connexion `ws`.
+    return Before(frozenset(as_web(_bare(entry["url"])) for entry in capture.network
+                            if entry.get("resource_type") == "websocket"), replies)
 
 
 class Tried(NamedTuple):
@@ -181,8 +224,12 @@ class _Field:
 
 
 class _Trial:
-    def __init__(self, page: Any, popups: Sequence[Any]) -> None:
+    def __init__(self, page: Any, popups: Sequence[Any], before: Before,
+                 journal: Union[PageJournal, PageSharedWorkers, None]) -> None:
         self._pages = [page, *popups]
+        self._before, self._journal = before, journal
+        self._mute: dict[str, _Try] = {}            # WebSocket neufs, vers ailleurs, où la page n'a rien dit
+        self._hearing: set[asyncio.Future] = set()
         self._opened: dict[Any, Optional[_Try]] = {}     # fenêtres ouvertes pendant l'essai, et par lequel
         self._ears: dict[Any, Any] = {}             # par document : de quoi relever ses WebSocket
         self._sockets: Counter[str] = Counter()     # ceux que le navigateur annonce, d'où qu'ils viennent
@@ -247,6 +294,7 @@ class _Trial:
         self._opened[opened] = self._tries[-1] if self._tries else None
         self._pages.append(opened)
         opened.on("websocket", self._on_socket)
+        opened.on("worker", self._on_worker)
 
     def _on_socket(self, socket: Any) -> None:
         if self._sockets.total() < _MAX_SENT:
@@ -254,15 +302,33 @@ class _Trial:
         else:
             self._unread += bool(self._tries)
 
+    def _on_worker(self, worker: Any) -> None:
+        """Né pendant l'essai, il est écouté tout de suite : son premier envoi est souvent le seul."""
+        if self._tries and len(self._workers()) <= _MAX_WORKERS:
+            hearing = asyncio.ensure_future(self._listen(worker))
+            self._hearing.add(hearing)
+            hearing.add_done_callback(self._hearing.discard)
+
+    def _workers(self) -> list[Any]:
+        return [worker for page in self._pages if not page.is_closed() for worker in page.workers]
+
+    def _is_new(self, url: str, place: str) -> bool:
+        """Un serveur d'un autre site que la page n'avait pas joint avant l'essai."""
+        return as_web(_bare(url)) not in self._before.joined and leaves_site(as_web(url), place, (base_of(place),))
+
     async def _listen(self, frame: Any) -> bool:
-        """Relève ce que ce document envoie par WebSocket, dès la première fois et jusqu'à ce qu'il parte.
-        Faux : on ne l'entend pas."""
+        """Relève ce que ce document, ou ce worker, envoie par WebSocket, dès la première fois et jusqu'à ce
+        qu'il parte. Faux : on ne l'entend pas."""
         ear = self._ears.pop(frame, None)
         with contextlib.suppress(Exception):        # il a changé, ou ne répond plus
             if ear is not None:
                 said, lost = json.loads(await asyncio.wait_for(ear.evaluate("(take) => take()"), _ACT_S))
                 for url, text, opened in said:
                     self._heard[str(url)] += opened
+                    if text:
+                        self._mute.pop(str(url), None)
+                    elif opened and self._tries and self._is_new(str(url), self._tries[-1].place):
+                        self._mute[str(url)] = self._tries[-1]
                     if sender := _whose(f"{url}\n{text}", self._tries):
                         self._note(sender, str(url), "SEND" if text else "GET")
                 self._ears[frame] = ear
@@ -270,12 +336,16 @@ class _Trial:
                 return True
         self._unread += ear is not None and bool(self._tries)      # ce qu'il a dit est perdu
         with contextlib.suppress(Exception):
-            self._ears[frame] = await asyncio.wait_for(frame.evaluate_handle(_SOCKETS_JS), _ACT_S)
+            self._ears[frame] = await asyncio.wait_for(frame.evaluate_handle(_SOCKETS_JS, self._before.replies), _ACT_S)
             return True
-        return frame.is_detached()
+        return frame.is_detached() if hasattr(frame, "is_detached") else frame not in self._workers()
 
     async def _listen_all(self) -> bool:
-        return all(await asyncio.gather(*(self._listen(frame) for _, frame in self._frames())))
+        if self._hearing:
+            await asyncio.wait(set(self._hearing), timeout=_ACT_S)
+        workers = self._workers()
+        places = [*(frame for _, frame in self._frames()), *workers[:_MAX_WORKERS]]
+        return all(await asyncio.gather(*map(self._listen, places))) and len(workers) <= _MAX_WORKERS
 
     async def _unheard(self) -> Counter[str]:
         """Le navigateur, lui, annonce tout WebSocket. Un de plus qu'on n'a pas entendu, et la page a pu
@@ -283,6 +353,22 @@ class _Trial:
         announced = Counter(self._sockets)          # avant le relevé : tout ce qui y est peut avoir été dit
         self._deaf = not await self._listen_all()
         return announced - self._heard
+
+    async def _read_journal(self) -> None:
+        """Ce que seul le navigateur dit : les requêtes d'un worker sous Camoufox, d'un SharedWorker partout.
+        Elles n'y figurent qu'une fois ; celles d'avant l'essai n'y sont donc plus."""
+        if self._journal is None:
+            return
+        sent, lost = await asyncio.wait_for(self._journal.take(0), _JOURNAL_S)
+        self._unread += lost
+        place = str(self._tries[0].place)
+        for one in sent:
+            if sender := _whose(f"{one.url}\n{one.body or ''}", self._tries):
+                self._note(sender, one.url, one.method)
+            else:
+                # Ouvert par un worker qu'on ne peut pas écouter : ce qu'il y aurait dit reste inconnu.
+                unheard = one.kind == "websocket" and not self._sockets[one.url] and not self._heard[one.url]
+                self._unread += one.unread or (unheard and self._is_new(one.url, place))
 
     async def _answered(self) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
@@ -383,6 +469,7 @@ class _Trial:
             context.on("page", self._on_page)
         for page in self._pages:
             page.on("websocket", self._on_socket)
+            page.on("worker", self._on_worker)
         quiet, before = True, Counter[str]()
         # Relus après chaque essai : un second champ n'apparaît parfois qu'après le premier.
         while fields := await self._untried():
@@ -401,7 +488,8 @@ class _Trial:
         if not quiet:
             await asyncio.sleep(_LATE_S)
         if self._tries:
-            self._unread += bool(await self._unheard() - before) + self._deaf
+            self._unread += bool(await self._unheard() - before) + self._deaf + len(self._mute)
+            await self._read_journal()
         if self._reading:
             await asyncio.wait(set(self._reading), timeout=_ACT_S)
         self._finished = True
@@ -410,6 +498,10 @@ class _Trial:
 def as_web(url: str) -> str:
     """L'adresse web du serveur que joint un WebSocket."""
     return "http" + url[2:] if url.startswith(("ws://", "wss://")) else url
+
+
+def _bare(url: str) -> str:
+    return url.split("?", 1)[0]
 
 
 def _whose(said: str, tries: Sequence[_Try]) -> Optional[_Try]:
@@ -434,12 +526,13 @@ def _who_leaves(request: Any, tries: Sequence[_Try]) -> Optional[_Try]:
     return next((one for one in reversed(tries) if one.frame == frame), None if frame.parent_frame else tries[-1])
 
 
-async def try_forms(page: Any, popups: Sequence[Any], cut: Optional[Callable[[], None]], timeout: float) -> Tried:
+async def try_forms(page: Any, popups: Sequence[Any], cut: Optional[Callable[[], None]], timeout: float,
+                    before: Before = Before(), journal: Union[PageJournal, PageSharedWorkers, None] = None) -> Tried:
     """Ne lève jamais. Sans `cut`, rien ne garantit que les fausses valeurs restent ici : on n'essaie pas."""
     if cut is None:
         return Tried()
     cut()
-    trial = _Trial(page, popups)
+    trial = _Trial(page, popups, before, journal)
     with contextlib.suppress(Exception):
         await asyncio.wait_for(trial.run(), timeout)
     return trial.result()
