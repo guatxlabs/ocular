@@ -14,7 +14,7 @@ from bus.events import EventLog
 from bus.intake import Intake
 from bus.queue import Job, RedisJobQueue
 from engine.result import (
-    DomInfo, Download, FirstLook, NetworkEntry, OcularResult, StaticFinding, StealthInfo, Triage,
+    DomInfo, Download, FirstLook, NetworkEntry, OcularResult, StaticFinding, StealthInfo, Triage, Truncation, YaraReport,
 )
 from runner_recon.light import has_text
 from sandbox.client import SandboxUnavailable
@@ -63,11 +63,43 @@ def test_a_malicious_page_is_settled_at_once():
     assert (result["verdict"], result["incomplete"]) == ("malicious", None)
 
 
+_SUSPECT = {"static_findings": [_finding("Password input field")]}
+
+
+def test_a_suspicious_page_read_whole_is_settled_at_once():
+    """La capture complète ne pourrait plus l'innocenter : elle ne ferait que coûter."""
+    final, look = judge(_seen("suspicious", **_SUSPECT))
+    result = json.loads(final)
+    assert (result["verdict"], result["incomplete"]) == ("suspicious", None)
+    assert result["first_look"]["doubts"] == look.doubts == ["suspicious", "password_field"]
+
+
+@pytest.mark.parametrize("seen", [
+    {"network": [_document(URL, 403)]},                                 # il a pu écarter ce navigateur
+    {"network": [_document(URL, None)]}, {"network": []},               # arrivée sans réponse
+    {"dom": DomInfo(final_url="https://www.wikipedia.org/"), "network": [_document("https://www.wikipedia.org/")]},
+    {"incomplete": "page_unreadable"},
+    {"yara": YaraReport(rules=1, exhausted=True)},                      # une iframe muette, un fichier retenu
+    {"truncation": Truncation(html_chars_dropped=1)},
+    {"downloads": [Download(url=URL, filename="a.zip")]},
+    {"first_look": FirstLook(verdict="suspicious", doubts=["no_text"])},
+], ids=["refus", "sans-statut", "sans-document", "autre-site", "figee", "non-lu", "coupee", "fichier", "sans-texte"])
+def test_a_suspicious_page_that_may_hide_worse_is_captured_again(seen):
+    final, look = judge(_seen("suspicious", **{**_SUSPECT, **seen}))
+    assert final is None and look.verdict == "suspicious"
+
+
+def test_a_suspicious_first_look_only_answers_light_requests(queue):
+    _ask(queue, _job())
+    finish(queue, _job(), judge(_seen("suspicious"))[0])
+    assert _find(queue, light=True) == "j1" and _find(queue, light=False) is None
+
+
 _TRIAGE = Triage(score=50, band="medium", second_opinion="suspicious", agrees_with_rules=False, weights_version="x")
 
 
 @pytest.mark.parametrize("doubt,seen", [
-    ("suspicious", _seen("suspicious")),
+    ("suspicious", _seen("suspicious", network=[])),
     ("unreadable", _seen("unknown")),
     ("unreadable", _seen(incomplete="page_unreadable")),
     ("http_error", _seen(network=[_document(URL, 403)])),
@@ -139,12 +171,12 @@ def _light_batch(monkeypatch, results):
 
 
 def test_a_doubtful_page_is_captured_again_in_full(queue, monkeypatch):
-    _light_batch(monkeypatch, {"clair": _seen(), "douteux": _seen("suspicious")})
+    _light_batch(monkeypatch, {"clair": _seen(), "douteux": _seen(network=[_document(URL, 403)])})
     main.process_light(queue, [_job("clair"), _job("douteux"), _job("perdu")])
     assert json.loads(queue.get_result("clair"))["incomplete"] == "unconfirmed"
     again = [queue.dequeue(timeout=1) for _ in range(queue.depth())]
     assert [(j.job_id, j.light, j.alone, j.first_look.doubts) for j in again] == [
-        ("douteux", False, False, ["suspicious"]), ("perdu", False, False, ["no_result"])]
+        ("douteux", False, False, ["http_error"]), ("perdu", False, False, ["no_result"])]
     assert queue.get_result("douteux") is None      # rien de conclu entre-temps
 
 
@@ -214,7 +246,7 @@ def test_a_full_capture_answers_everyone(queue):
 
 def test_a_job_that_becomes_full_can_be_joined_by_full_requests(queue, monkeypatch):
     _ask(queue, _job())
-    _light_batch(monkeypatch, {"j1": _seen("suspicious")})
+    _light_batch(monkeypatch, {"j1": _seen(network=[_document(URL, 403)])})
     main.process_light(queue, [_job()])
     assert _find(queue, light=False) == "j1"
 

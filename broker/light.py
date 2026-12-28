@@ -3,9 +3,9 @@
 """Que faire d'un premier regard sous Chromium.
 
 Chromium coûte trois fois moins cher que Camoufox, et se reconnaît : un site piégé peut lui
-montrer une page innocente. Son regard peut donc accuser, jamais blanchir. Au moindre doute la
-page est revue par Camoufox ; sans aucun doute, le résultat dit que rien n'a été trouvé, et que
-rien n'est confirmé."""
+montrer une page innocente. Son regard peut donc accuser, jamais blanchir. Une page lue en entier
+et accusée est rendue telle quelle ; au moindre autre doute elle est revue par Camoufox ; sans
+aucun doute, le résultat dit que rien n'a été trouvé, et que rien n'est confirmé."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -16,6 +16,10 @@ from broker.launcher import edit_result, retriage
 from engine.domain_intel import registrable_domain
 from engine.result import Doubt, FirstLook, OcularResult
 from engine.verdict import HTTP_ERROR, PASSWORD_RULES
+
+# Ce qui accuse la page elle-même. Les autres doutes disent qu'il en manque, ou que le site a pu
+# écarter ce navigateur : là, Camoufox peut trouver pire.
+_ACCUSING: frozenset[Doubt] = frozenset({"suspicious", "password_field", "high_score"})
 
 
 def _site(url: str) -> str:
@@ -44,6 +48,16 @@ def _doubts(result: OcularResult) -> list[Doubt]:
     return [*already, *(doubt for doubt, present in signs.items() if present)]
 
 
+def _read_whole(result: OcularResult) -> bool:
+    """La page d'arrivée a-t-elle répondu, et tout a-t-il été lu ? Un verdict `suspicious` ne le dit
+    pas : il l'emporte sur `unknown`, donc sur ce qui manque."""
+    arrived = urldefrag(result.dom.final_url)[0]
+    return (any(entry.status == 200 and entry.resource_type == "document" and urldefrag(entry.url)[0] == arrived
+                for entry in result.network)
+            and not (result.yara and result.yara.exhausted)
+            and not (result.truncation and result.truncation.html_chars_dropped))
+
+
 def judge(result_json: Optional[str]) -> tuple[Optional[str], FirstLook]:
     """`(résultat à rendre, premier regard)`. Sans résultat à rendre, il faut une capture
     complète."""
@@ -56,7 +70,10 @@ def judge(result_json: Optional[str]) -> tuple[Optional[str], FirstLook]:
         look = FirstLook(verdict=result.verdict, doubts=_doubts(result),
                          rules=sorted({f.rule for f in result.static_findings if f.severity != "low" and f.cleared is None}
                                       | {m.rule for m in (result.yara.matches if result.yara else ()) if m.level != "info"}))
-        if result.verdict == "malicious":
+        # Une capture complète ne peut plus innocenter une page « suspicious » (cf. `with_first_look`) :
+        # la refaire coûterait trois fois ce regard pour le même verdict.
+        if result.verdict == "malicious" or (
+                result.verdict == "suspicious" and _ACCUSING.issuperset(look.doubts) and _read_whole(result)):
             result.first_look = look
             return True
         if look.doubts:

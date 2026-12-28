@@ -173,16 +173,18 @@ Si la file s'allonge, `GET /jobs/queue` le montre avant que les refus commencent
 ### Mode léger
 
 `"mode": "light"` ouvre l'URL dans un Chromium sans interface, avec les mêmes relevés. Un site peut
-**reconnaître** ce navigateur et lui montrer une page innocente. Ocular en tire trois règles :
+**reconnaître** ce navigateur et lui montrer une page innocente. Ocular en tire quatre règles :
 
 - le mode léger ne conclut **jamais `benign`**. S'il ne trouve rien, le verdict est `unknown` et
   `incomplete` vaut `unconfirmed` : à traiter comme « non vérifié », pas comme « sain » ;
 - `malicious` est rendu tout de suite ;
-- au moindre doute, la page est recapturée d'office en mode complet, sous le **même** `job_id`, et
+- `suspicious` aussi, si la page a répondu 200 sur le site demandé, a été lue en entier et n'a rien
+  remis : une capture complète ne pourrait plus l'innocenter. `stealth.engine` vaut alors `chromium` ;
+- à tout autre doute, la page est recapturée d'office en mode complet, sous le **même** `job_id`, et
   c'est ce second résultat qui est rendu.
 
-`first_look` dit ce que le premier regard avait vu (`verdict`, `rules`) et pourquoi il a fallu
-recommencer (`doubts`) :
+`first_look` dit ce que le premier regard avait vu (`verdict`, `rules`) et ce qui l'empêchait de s'en
+tenir là, ou l'a fait accuser (`doubts`) :
 
 | `doubts` | |
 |---|---|
@@ -195,7 +197,9 @@ recommencer (`doubts`) :
 | `unreadable`, `no_result` | page illisible, challenge, ou capture perdue |
 
 Un premier regard `suspicious` n'est jamais effacé par une capture complète plus rassurante : certains
-sites ne se montrent qu'une fois. Un résultat `unconfirmed` n'est redonné qu'aux demandes `light`.
+sites ne se montrent qu'une fois. Un résultat `unconfirmed` ou `suspicious` du premier regard n'est
+redonné qu'aux demandes `light`. Un site qui montrerait à Chromium une page seulement suspecte, et pire
+à un visiteur, sort donc `suspicious` et non `malicious` : demander `full` pour trancher.
 
 **Limite.** Un site qui reconnaît Chromium et lui sert une page ordinaire, avec du texte et sans
 formulaire, ne lève aucun doute : le résultat reste `unconfirmed`. Pour une URL signalée par une
@@ -220,8 +224,16 @@ mémoire libre, captures complètes toujours seules dans leur conteneur :
 
 Les pages sans doute sortent donc deux fois plus vite, mais ce sont les reprises qui fixent le total :
 un tiers des pages y prend plus de la moitié du calcul. Sans aucune reprise, des lots de huit ont tenu
-64 à 70 pages par minute. À l'inverse, une file faite surtout d'hameçonnage revient au débit du mode
-complet, plus le premier regard. Lire [`DEPLOY-SECURITY.md`](DEPLOY-SECURITY.md) §1 avant de regrouper.
+64 à 70 pages par minute. Lire [`DEPLOY-SECURITY.md`](DEPLOY-SECURITY.md) §1 avant de regrouper.
+
+Ces mesures datent d'avant qu'une page `suspicious` lue en entier soit rendue sans reprise. Effet de
+cette règle, sur 40 pages d'essai locales, 4 cœurs, 16 Gio, huit pages légères par navigateur (une page
+d'essai est plus légère qu'un vrai site : comparer les colonnes, pas aux chiffres ci-dessus) :
+
+| | avant | après |
+|---|---|---|
+| file ordinaire (2 pages suspectes) | 51 par minute, 12 reprises | 55 par minute, 10 reprises |
+| file d'hameçonnage (12 pages suspectes) | 37 par minute, 20 reprises | 69 par minute, 8 reprises |
 
 Le mode léger exige le filtre `egress` de la pile fournie. Sans lui, chaque demande `light` finit en
 capture complète.
