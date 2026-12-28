@@ -81,7 +81,7 @@ pas pu être lu interdit le verdict « benign ».
 | liens | texte affiché et adresse réelle de chacun, document principal, iframes, popups et shadow DOM ; ceux qui quittent le site d'abord (300 au plus) |
 | scripts écrits dans la page | leur code (les 2000 premiers caractères, 40 scripts au plus), empreinte et taille |
 | départ automatique | la page part vers un autre site sans qu'on clique : signalé, mais n'accuse pas seul. Ni en session ni en capture scriptée, où quelqu'un agit |
-| marque imitée | la page se présente comme une marque connue (`engine/brands.py`), et part seule là où mène aussi le lien à son nom, ou demande un mot de passe hors de ses domaines : « suspicious ». Un nom de marque seul n'accuse pas |
+| marque imitée | la page se présente comme une marque connue (`engine/brands.py`), et part seule là où mène aussi le lien à son nom, ou demande un mot de passe hors de ses domaines, sous son nom ou sous son seul logo : « suspicious ». Un nom de marque seul n'accuse pas |
 | scripts externes | URL, empreinte, taille (1000 au plus), motifs d'obfuscation (indicatifs : jQuery en contient, ils n'entrent pas dans le verdict) |
 | règles YARA | documents, scripts et fichiers sont comparés à des règles qui reconnaissent des contenus malveillants connus (voir plus bas) |
 | Web Workers | code (empreinte, taille, motifs) et requêtes : adresse complète, méthode et contenu envoyé, messages WebSocket compris, même d'un worker qui se ferme aussitôt, d'un Service Worker ou d'un SharedWorker. Le navigateur le dit lui-même, sans que la page y ait prise |

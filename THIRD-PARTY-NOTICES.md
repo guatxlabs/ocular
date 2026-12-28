@@ -107,3 +107,12 @@ Toute mise à jour de ces composants doit **reprendre le fichier de licence en
 même temps que le code ou la police**, et mettre à jour les versions indiquées
 ci-dessus. Le job `licence` de la CI vérifie la présence et le caractère non-vide
 des quatre textes : l'oubli échoue le build au lieu de passer inaperçu.
+
+## Formes de logos
+
+- **Emplacement** : `engine/logo_shapes.json`
+- **Licence** : CC0 1.0 pour les deux collections
+- **Amont** : <https://github.com/simple-icons/simple-icons> (9.0.0) et <https://github.com/gilbarbara/logos> (`@iconify-json/logos` 1.2.21)
+
+Seules des empreintes de 16 sur 16 cases en sont tirées, pour reconnaître une page qui imite une marque.
+Les marques restent à leurs propriétaires, qui n'ont ni approuvé ni parrainé Ocular.

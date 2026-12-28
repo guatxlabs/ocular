@@ -280,7 +280,8 @@ def _imposture(page: str, others: list[tuple[str, str, str]], observed: Observed
     for source, place, framed, shown in states:
         gone = [] if framed else [to for start, to in observed.left if _same_site(start, place)]
         gone += observed.popups if source is None else []
-        found += imposture.judge(shown, place, gone, source, () if framed else asked_in)
+        logo = observed.logo if source is None and not framed and _same_site(place, address) else None
+        found += imposture.judge(shown, place, gone, source, () if framed else asked_in, logo)
     unread = any(page_content.read(html, place).links_unread for _, place, _, shown in states for html in shown)
     return list({(f.rule, f.match, f.source): f for f in reversed(found)}.values())[::-1], unread
 

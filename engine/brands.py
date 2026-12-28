@@ -40,7 +40,8 @@ BRANDS: tuple[Brand, ...] = (
            " vinted.at vinted.se vinted.dk vinted.fi vinted.ro vinted.hu vinted.sk vinted.gr vinted.hr vinted.ie vinted.co.uk"),
     _brand("leboncoin", "leboncoin.fr leboncoin.com"),
     _brand("Airbnb", "airbnb.com airbnb.fr airbnb.de airbnb.es airbnb.it airbnb.be airbnb.ch airbnb.ca airbnb.nl airbnb.pt airbnb.co.uk"
-           " airbnb.com.au airbnb.com.br airbnb.ie abnb.me"),
+           " airbnb.com.au airbnb.com.br airbnb.ie airbnb.at airbnb.dk airbnb.se airbnb.no airbnb.fi airbnb.pl airbnb.cz airbnb.gr airbnb.hu"
+           " airbnb.mx airbnb.jp airbnb.co.kr airbnb.co.in airbnb.co.nz airbnb.com.sg airbnb.com.hk airbnb.com.tr airbnb.com.ar airbnb.cl abnb.me"),
     _brand("Booking.com", "booking.com"),
     _brand("Netflix", "netflix.com netflix.net nflx.com"),
     _brand("Spotify", "spotify.com spotify.link byspotify.com"),
@@ -49,7 +50,8 @@ BRANDS: tuple[Brand, ...] = (
     _brand("Cdiscount", "cdiscount.com"),
     # Comptes et outils en ligne
     _brand("Microsoft", "microsoft.com microsoftonline.com live.com office.com office365.com outlook.com msn.com microsoft365.com"
-           " onedrive.com azure.com windows.com xbox.com bing.com aka.ms skype.com cloud.microsoft",
+           " onedrive.com azure.com windows.com xbox.com bing.com aka.ms skype.com cloud.microsoft"
+           " microsoftonline.us microsoftonline.cn login.windows.net office365.us",
            "Microsoft 365", "Office 365", "OneDrive"),
     _brand("Google", "google.com google.fr google.de google.es google.it google.be google.ch google.ca google.nl google.pt google.pl google.co.uk"
            " google.co.in google.co.jp google.com.br google.com.au google.com.mx google.ie google.lu google.at google.se gmail.com youtube.com"
@@ -100,7 +102,7 @@ BRANDS: tuple[Brand, ...] = (
            " orange-business.com sosh.fr"),
     _brand("SFR", "sfr.fr sfr.com sfr.re"),
     _brand("Bouygues Telecom", "bouyguestelecom.fr bouyguestelecom-pro.fr bouyguestelecom-entreprises.fr bouyguestelecom.com"),
-    _brand("OVHcloud", "ovh.com ovhcloud.com ovh.ca", "OVH"),
+    _brand("OVHcloud", "ovh.com ovhcloud.com ovh.ca ovh.co.uk ovh.de ovh.es ovh.ie ovh.it ovh.nl ovh.pl ovh.pt ovh.us mail.ovh.net", "OVH"),
     _brand("EDF", "edf.fr edf.com"),
     _brand("Ameli", "ameli.fr", "Assurance Maladie"),
     _brand("FranceConnect", "franceconnect.gouv.fr gouv.fr"),

@@ -72,6 +72,7 @@ from runner_recon.report import (  # noqa: E402
     with_missing,
 )
 from runner_recon.steps_exec import run_steps  # noqa: E402
+from runner_recon.shown_logo import LOOK_S, shown_logo  # noqa: E402
 from runner_recon.tried_forms import TRIAL_S, before, try_forms  # noqa: E402
 
 Engine = Literal["camoufox", "chromium"]
@@ -809,6 +810,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(final_screenshots(page, observer, screenshots),
                                    min(2 * _SCREENSHOT_TIMEOUT_S, left(_FINISH_TIMEOUT_S)))
+        logo = await shown_logo(page, min(LOOK_S, left(_FINISH_TIMEOUT_S)))
         observed = with_earlier(await observer.finish(min(_FINISH_TIMEOUT_S, left())), opened, shown, last_id)
         observed = with_passing(observed, forms, shown, last_id, observer.closed_roots)
         if not opening_seen:
@@ -819,7 +821,7 @@ async def _capture_in(browser: Any, url: str, started: float, timeout_ms: int = 
         if shared and (lost or unread):
             raise NeedsOwnBrowser(url)
         incomplete = _what_is_missing(capture, contacts, lost, unread)
-        observed = with_departures(observed, capture)._replace(refused=(*certificates.findings, *error))
+        observed = with_departures(observed, capture)._replace(refused=(*certificates.findings, *error), logo=logo)
         unseen = contacts.absent_from(capture.network)
         capture.over = True
         if not unread:

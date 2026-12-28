@@ -63,9 +63,9 @@ def host_speaks(brands: Collection[Brand], address: str) -> Optional[str]:
 
 
 def judge(states: Sequence[str], address: str, gone_to: Collection[str], source: Optional[str],
-          asked_in: Collection[str] = ()) -> list[StaticFinding]:
+          asked_in: Collection[str] = (), logo: Optional[str] = None) -> list[StaticFinding]:
     """Un document, dans tous les états où on l'a lu. `gone_to` : où il est parti seul. `asked_in` : ses
-    cadres d'autres sites qui demandent un mot de passe. Sans adresse (un fichier reçu), on compte aussi ce
+    cadres d'autres sites qui demandent un mot de passe. `logo` : la marque dont il montre le logo. Sans adresse (un fichier reçu), on compte aussi ce
     qu'il a écrit de faire plus tard : il peut attendre plus que nous."""
     address = address if is_web(address) else ""
     contents = [read(html, address) for html in states]
@@ -83,6 +83,10 @@ def judge(states: Sequence[str], address: str, gone_to: Collection[str], source:
             found.append(_finding(IMITATION, "high", address, f"se présente comme {posing.name} et demande un mot de passe sur {host_of(address)}", source))
         elif not address and (goal := next((to for to in goals if _elsewhere(posing, to, address)), None)):
             found.append(_finding(IMITATION, "high", goal, f"se présente comme {posing.name} et envoie seule vers {host_of(goal)}", source))
+    drawn = next((brand for brand in BRANDS if brand.name == logo), None)
+    if drawn and address and not owns(drawn, address) and any(content.asks_password for content in contents) \
+            and not any(f.rule == IMITATION for f in found):
+        found.append(_finding(IMITATION, "high", address, f"montre le logo de {drawn.name} et demande un mot de passe sur {host_of(address)}", source))
     if goals and not any(f.rule == IMITATION for f in found):
         by_owner: dict[str, dict[str, str]] = {}            # propriétaire -> hôte -> adresse
         for to in goals:

@@ -122,6 +122,8 @@ class Observed(NamedTuple):
     left: tuple[tuple[str, str], ...] = ()
     # Ce que l'ouverture dit du site : certificat refusé, `https` en échec (cf. `certificates`), page d'erreur.
     refused: tuple[StaticFinding, ...] = ()
+    # La marque dont la page montre le logo au-dessus d'un mot de passe (cf. `shown_logo`).
+    logo: Optional[str] = None
 
 
 def same_origin(one: str, other: str) -> bool:

@@ -108,8 +108,11 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 - **Un worker parti trop vite n'est pas toujours lu.** Son code se lit alors depuis la page qui l'a fabriqué,
   si elle ne l'a pas encore effacé et s'il n'en charge visiblement pas un autre. Sinon la page est
   « unknown ». Un code composé à l'exécution lui échappe, comme dans tout script. Le HTML soumis et le premier regard léger ne le font pas : la page pourrait y mentir.
-- **Une marque n'est reconnue que par son nom écrit.** Ocular ne lit pas les images : un logo sans texte
-  ni description lui échappe, comme une marque absente de `engine/brands.py`. Une imitation qui attend un
+- **Une marque n'est reconnue qu'à son nom écrit, ou à son logo s'il est seul au-dessus du mot de passe.**
+  Trente-six marques ont leur logo dans `engine/logo_shapes.json`, aucune banque française : il manque des
+  dessins libres. Le logo est cherché dans la page elle-même, à l'écran, ni dans ses cadres, ni en session, ni
+  dans un fichier reçu. Un logo retouché, sur un fond dégradé, ou à côté d'une autre image lui échappe ; une
+  image qui contient toute la page aussi. Une marque absente de `engine/brands.py` n'est jamais reconnue. Une imitation qui attend un
   clic, sans mot de passe à saisir ni départ automatique, garde son constat sans être accusée.
   La liste des domaines où une marque héberge ses clients est tenue à la main : elle n'est pas complète.
   Il en va de même des renvois ouverts et des partages qu'elle offre sous un chemin de son propre site.
