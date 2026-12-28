@@ -185,7 +185,8 @@ def test_a_password_sent_elsewhere_accuses(seen, engine, page):
 @pytest.mark.parametrize("page", _NOT_READ)
 def test_a_websocket_the_trial_could_not_hear_is_never_benign(seen, engine, page):
     result, _ = seen[engine, page]
-    assert _sent(result) == [] and result["verdict"] == "unknown"
+    # Il arrive que le worker soit écouté à temps : l'envoi est alors vu, et accuse.
+    assert result["verdict"] == ("suspicious" if _sent(result) else "unknown")
 
 
 @pytest.mark.parametrize("engine", _IMAGES)
