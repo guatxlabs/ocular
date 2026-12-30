@@ -73,13 +73,13 @@ def _install_fake_upstream(monkeypatch):
     calls: list[tuple] = []
     conns: list[_FakeUpstreamConn] = []
 
-    def _connect(url, subprotocols=None):
+    def _connect(url, subprotocols=None, proxy=None):
         conn = _FakeUpstreamConn()
         conns.append(conn)
         calls.append((url, subprotocols))
         return _FakeConnectCM(conn)
 
-    monkeypatch.setattr(app_mod.websockets, "connect", _connect)
+    monkeypatch.setattr(app_mod, "_SessionScreen", _connect)
     return calls, conns
 
 

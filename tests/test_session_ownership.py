@@ -128,7 +128,7 @@ class _FakeConnectCM:
 
 def _fake_upstream(monkeypatch):
     monkeypatch.setattr(
-        app_mod.websockets, "connect", lambda url, subprotocols=None: _FakeConnectCM()
+        app_mod, "_SessionScreen", lambda url, subprotocols=None, proxy=None: _FakeConnectCM()
     )
 
 

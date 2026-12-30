@@ -31,6 +31,7 @@ from bus.queue import Job, RedisJobQueue
 from bus.sessions import SessionCmdQueue, SessionRegistry
 from engine.artifacts import ref_to_filename, store_blobs
 from engine.dns_health import start_watch
+from engine.limits import source_budget
 from engine.ssrf import validate_capture_url
 from engine.steps import StepValidationError, validate_steps
 from engine.summary import summarize
@@ -852,6 +853,10 @@ def delete_session(
     return {"deleted": session_id}
 
 
+# Une session rend un écran et un document ; le conteneur, lui, a pu être compromis.
+_MAX_CAPTURE_BLOBS = 20
+
+
 @app.post("/sessions/{session_id}/capture")
 def capture_session(
     session_id: str,
@@ -885,16 +890,27 @@ def capture_session(
         log.warning("session capture failed session_id=%s", session_id)
         raise HTTPException(status_code=502, detail="capture échouée")
 
-    store_blobs(wrapper.get("blobs", {}), artifacts_dir())
+    result, blobs = wrapper.get("result"), wrapper.get("blobs", {})
+    if not isinstance(result, dict) or not isinstance(blobs, dict) or len(blobs) > _MAX_CAPTURE_BLOBS:
+        log.warning("session capture malformed session_id=%s", session_id)
+        raise HTTPException(status_code=502, detail="capture échouée")
+    try:
+        store_blobs(blobs, artifacts_dir())
+    except (ValueError, TypeError):              # base64 illisible
+        log.warning("session capture malformed session_id=%s", session_id)
+        raise HTTPException(status_code=502, detail="capture échouée") from None
 
-    result = wrapper.get("result", {})
     result_id = "sesscap-" + session_id + "-" + uuid.uuid4().hex[:8]
     result["job_id"] = result_id                  # aligné sur GET /jobs/{job_id}
     # Capture interactive ÉPHÉMÈRE : TTL (défense en profondeur — la sauvegarde
     # effective copie le résultat en SQLite via POST /saved ; une capture non
     # nommée n'est jamais persistée et expire, en plus de la purge au nettoyage
     # de session côté broker `purge_session_results`).
-    queue.set_result(result_id, json.dumps(result), ttl=result_ttl())
+    result_json = json.dumps(result)
+    if len(result_json) > 2 * source_budget("capture"):      # même borne que `broker.result_reader`
+        log.warning("session capture over cap session_id=%s", session_id)
+        raise HTTPException(status_code=502, detail="capture échouée")
+    queue.set_result(result_id, result_json, ttl=result_ttl())
     registry.touch(session_id, datetime.now(timezone.utc).isoformat())
     log.info("session capture session_id=%s result_id=%s", session_id, result_id)
     return result
@@ -951,6 +967,14 @@ def session_live(
 
 _WS_SUBPROTOCOL_PREFIX = "ocular.session."
 _WS_TOUCH_INTERVAL = 5.0
+
+
+class _SessionScreen(websockets.connect):
+    """Écran d'une session. `websockets` suit sinon les redirections : un conteneur
+    compromis enverrait le web se connecter à un autre service interne."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
 
 
 def _extract_ws_token(websocket: WebSocket) -> str | None:
@@ -1062,7 +1086,7 @@ async def session_ws_proxy(
 
     upstream_url = f"ws://{sess['container']}:6080/websockify"
     try:
-        async with websockets.connect(upstream_url, subprotocols=["binary"]) as upstream:
+        async with _SessionScreen(upstream_url, subprotocols=["binary"], proxy=None) as upstream:
             await _ws_pump(websocket, upstream, registry, sid)
     except asyncio.CancelledError:
         # annulation de cette tâche pendant le nettoyage (arrêt serveur ou

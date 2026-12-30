@@ -2,13 +2,21 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Le web face à un conteneur de session compromis, et à un client qui choisit ses en-têtes."""
 import asyncio
+import http.server
+import json
 import re
+import threading
 from pathlib import Path
 
+import fakeredis
 import pytest
+import websockets
 from fastapi.testclient import TestClient
 
 import web.app as app_mod
+from bus.queue import RedisJobQueue
+from bus.sessions import SessionRegistry
+from web import internal_http
 from web.middleware import FrontendOnlyMiddleware
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,6 +135,108 @@ def test_a_silent_dns_keeps_the_known_address_and_opens_nothing(monkeypatch):
     now[0], answers["gateway"] = 100.0, OSError("muet")
     _call(guard, "172.18.0.5")
     assert len(passed) == 2
+
+
+# --- ce que répond le conteneur de session -----------------------------------
+
+@pytest.fixture
+def redirecting():
+    """Un conteneur qui renvoie ailleurs, et ce que « ailleurs » a reçu."""
+    hits = []
+
+    class Internal(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        location = None
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+        def log_message(self, *_):
+            pass
+
+    class Hostile(Internal):
+        def do_GET(self):
+            self.send_response(302)
+            scheme = "ws" if "Upgrade" in self.headers else "http"
+            self.send_header("Location", f"{scheme}://127.0.0.1:{internal.server_port}/interne")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_POST = do_GET
+    internal, hostile = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), h) for h in (Internal, Hostile))
+    for server in (internal, hostile):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"127.0.0.1:{hostile.server_port}", hits
+    for server in (internal, hostile):
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_session_does_not_send_the_web_elsewhere(redirecting):
+    host, hits = redirecting
+    for call in (lambda: internal_http.internal_get_json(f"http://{host}/live", "s"),
+                 lambda: internal_http.internal_capture(f"http://{host}/capture", "s")):
+        with pytest.raises(internal_http.CaptureError):
+            call()
+    assert internal_http.internal_health(f"http://{host}/health") == (False, None)
+    assert internal_http.internal_post_json(f"http://{host}/goto", {}, "s") is False
+    assert hits == []
+
+
+async def test_nor_does_its_screen(redirecting):
+    host, hits = redirecting
+    with pytest.raises(websockets.InvalidStatus):
+        async with app_mod._SessionScreen(f"ws://{host}/websockify", subprotocols=["binary"], proxy=None):
+            pass
+    assert hits == []
+
+
+@pytest.fixture
+def session(monkeypatch, tmp_path):
+    monkeypatch.setenv("OCULAR_TOKEN", "t")
+    monkeypatch.setenv("OCULAR_ARTIFACTS_DIR", str(tmp_path))
+    client = fakeredis.FakeStrictRedis()
+    registry = SessionRegistry(client)
+    registry.create(_SID, container="c", kind="recon-vnc", target="t", token="w", secret="s", owner="token",
+                    now_iso="2026-01-01T00:00:00+00:00")
+    monkeypatch.setitem(app_mod.app.dependency_overrides, app_mod.get_session_registry, lambda: registry)
+    monkeypatch.setitem(app_mod.app.dependency_overrides, app_mod.get_queue, lambda: RedisJobQueue(client))
+
+    def capture(answer):
+        monkeypatch.setattr(app_mod, "_internal_capture", lambda *a, **k: answer)
+        reply = TestClient(app_mod.app, raise_server_exceptions=False).post(
+            f"/sessions/{_SID}/capture", headers={"Authorization": "Bearer t"})
+        return reply.status_code, list(client.scan_iter(match="ocular:result:*"))
+    return capture
+
+
+@pytest.mark.parametrize("answer", [
+    {"result": [], "blobs": {}}, {"blobs": {}}, {"result": {}, "blobs": []},
+    {"result": {}, "blobs": {"sha256:" + "a" * 64: "pas du base64 !"}},
+    {"result": {}, "blobs": {"sha256:" + "a" * 64: 3}},
+    {"result": {}, "blobs": {str(i): "" for i in range(21)}},
+])
+def test_a_malformed_capture_is_refused_and_not_kept(session, answer):
+    assert session(answer) == (502, [])
+
+
+def test_an_oversized_result_is_refused(session, monkeypatch):
+    monkeypatch.setattr(app_mod, "source_budget", lambda _: 100)
+    assert session({"result": {"x": "a" * 300}}) == (502, [])
+    status, kept = session({"result": {"x": "a"}})
+    assert status == 200 and len(kept) == 1
+
+
+def test_answers_that_are_not_objects_are_refused(monkeypatch):
+    for body in (b"[]", b"3", json.dumps("x").encode()):
+        with pytest.raises(ValueError):
+            internal_http._object(body)
 
 
 # --- la pile livrée ----------------------------------------------------------

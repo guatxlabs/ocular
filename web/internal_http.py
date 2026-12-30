@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from typing import Optional
 
+from engine import bounded_json
 from engine.limits import PAIRS, env_cap, resolve
 
 # Plafonds de LECTURE des réponses internes. Le corps traverse le web (mem_limit
@@ -35,6 +36,18 @@ _HARD_MAX_INTERNAL_BYTES = PAIRS["live"].read_hard_max
 _PAIR_OF = {spec.read_var: name for name, spec in PAIRS.items()}
 
 _log = logging.getLogger("ocular.internal_http")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Un conteneur de session compromis redirigerait sinon le web vers un service interne
+    hors de sa portée, avec le secret de session en en-tête."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+# Sans proxy d'environnement : l'appel ne quitte pas le réseau de la session.
+_OPENER = urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
 
 
 def _max_bytes(name: str, default: int) -> int:
@@ -71,7 +84,7 @@ def internal_health(url: str, timeout: float = 2.0) -> tuple[bool, Optional[str]
     """`(prête, panne)` d'une session. Pas de réponse, ou une réponse illisible : ni l'un ni
     l'autre, elle démarre encore."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
+        with _OPENER.open(url, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
             return 200 <= resp.status < 300, None
     except urllib.error.HTTPError as exc:
         try:
@@ -96,7 +109,7 @@ def internal_post_json(url: str, payload: dict, secret: str, timeout: float = 5.
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
+        with _OPENER.open(req, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
             return 200 <= resp.status < 300
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -118,6 +131,13 @@ def _read_capped(resp, cap: int, what: str) -> bytes:
     return raw
 
 
+def _object(body: bytes) -> dict:
+    value = bounded_json.loads(body)
+    if not isinstance(value, dict):
+        raise ValueError("objet JSON attendu")
+    return value
+
+
 def internal_capture(url: str, secret: str, timeout: float = 30.0, payload: dict | None = None) -> dict:
     """POST interne vers `/capture` du `session_server`. Signe l'appel avec
     `X-Session-Secret` (jamais loggé). `payload` (JSON, défaut `{}`) transporte
@@ -133,12 +153,12 @@ def internal_capture(url: str, secret: str, timeout: float = 30.0, payload: dict
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
+        with _OPENER.open(req, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
             body = _read_capped(resp, cap, "capture")
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise CaptureError(str(exc)) from exc
     try:
-        return json.loads(body)
+        return _object(body)
     except (ValueError, TypeError) as exc:
         raise CaptureError("réponse capture invalide") from exc
 
@@ -155,11 +175,11 @@ def internal_get_json(url: str, secret: str, timeout: float = 5.0) -> dict:
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
+        with _OPENER.open(req, timeout=timeout) as resp:  # noqa: S310 - réseau interne uniquement
             body = _read_capped(resp, cap, "live")
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise CaptureError(str(exc)) from exc
     try:
-        return json.loads(body)
+        return _object(body)
     except (ValueError, TypeError) as exc:
         raise CaptureError("réponse live invalide") from exc

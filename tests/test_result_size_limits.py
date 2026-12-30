@@ -19,13 +19,13 @@ liste ou un corps tronqué est SIGNALÉ dans le résultat (`OcularResult.truncat
 `NetworkEntry.post_data_truncated`) — jamais une amputation muette.
 """
 import io
-import urllib.request
 
 import pytest
 from pydantic import ValidationError
 
 from engine.result import POST_DATA_MAX_CHARS, NetworkEntry, OcularResult
 from engine.wrapper import NetworkCapture, ResultBuilder
+from web import internal_http
 from web.internal_http import CaptureError, internal_capture, internal_get_json
 
 
@@ -176,7 +176,7 @@ class _FakeHTTPResponse(io.BytesIO):
 
 
 def _serve(monkeypatch, body: bytes):
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _FakeHTTPResponse(body))
+    monkeypatch.setattr(internal_http._OPENER, "open", lambda *a, **k: _FakeHTTPResponse(body))
 
 
 def _capture_read_floor() -> int:
