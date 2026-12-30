@@ -729,3 +729,67 @@ def test_e2e_admin_via_claim_de_groupes(monkeypatch, tmp_path):
     assert c.get("/auth/whoami", headers=simple).json()["is_admin"] is False
     assert c.delete("/saved", headers=simple).status_code == 403
     assert c.delete("/saved", headers=admin).status_code == 200
+
+
+# --- l'écran d'une session, sans en-tête Authorization possible ---------------
+
+@pytest.fixture
+def web_oidc(monkeypatch, tmp_path):
+    return _app_client(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def screen(web_oidc, monkeypatch):
+    """`ouvre(*sous-protocoles)` : l'écran de la session d'alice s'ouvre-t-il ?"""
+    import fakeredis
+
+    import web.app as app_mod
+    from bus.sessions import SessionRegistry
+    from starlette.websockets import WebSocketDisconnect
+
+    registry = SessionRegistry(fakeredis.FakeStrictRedis())
+    sid = "sess-0123456789ab"
+    registry.create(sid, container="c", kind="recon-vnc", target="t", token="w", secret="s",
+                    owner="alice", now_iso="2026-01-01T00:00:00+00:00")
+    monkeypatch.setitem(app_mod.app.dependency_overrides, app_mod.get_session_registry, lambda: registry)
+
+    async def relay(*_):
+        pass
+    monkeypatch.setattr(app_mod, "_ws_pump", relay)
+
+    class Upstream:
+        def __init__(self, *_, **__):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+    monkeypatch.setattr(app_mod, "_SessionScreen", Upstream)
+
+    def opens(*protocols):
+        try:
+            with web_oidc.websocket_connect(f"/sessions/{sid}/ws", subprotocols=["binary", *protocols]) as ws:
+                return ws.accepted_subprotocol == "binary"
+        except WebSocketDisconnect:
+            return False
+    return opens
+
+
+def test_the_owner_opens_the_screen_with_the_idp_token(screen):
+    assert screen("ocular.session.w", "ocular.oidc." + _jwt(_live_claims()))
+
+
+def test_nobody_else_does(screen):
+    assert not screen("ocular.session.w")
+    assert not screen("ocular.oidc." + _jwt(_live_claims()))
+    assert not screen("ocular.session.w", "ocular.oidc." + _jwt(_live_claims(preferred_username="bob")))
+    assert not screen("ocular.session.w", "ocular.oidc." + _jwt(_live_claims(), corrupt=True))
+
+
+def test_an_idp_account_cannot_take_the_shared_identity(web_oidc, monkeypatch):
+    jwt = _bearer(_live_claims(preferred_username="token"))
+    assert web_oidc.get("/auth/whoami", headers={"Authorization": jwt}).status_code == 401
+    monkeypatch.setenv("OCULAR_TRUST_FORWARD_AUTH", "1")
+    assert web_oidc.get("/auth/whoami", headers={"X-Forwarded-User": "token"}).status_code == 401

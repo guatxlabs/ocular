@@ -532,6 +532,8 @@ def _session_identity(conn) -> str | None:
       clientes : c'est le contrat d'opt-in de `web/identity.py`) ;
     - forward-auth actif mais AUCUNE identité -> None => refus (fail-closed :
       en mode IdP, une connexion sans identité n'est pas identifiable) ;
+    - OIDC : l'UI joint le jeton de l'IdP au handshake, en sous-protocole
+      (`web.identity.WS_OIDC_PREFIX`) ; il est vérifié comme sur une requête ;
     - forward-auth INACTIF (mode bearer, défaut) -> "token", l'identité unique
       et partagée de tous les porteurs du jeton. C'est exactement ce que
       `resolve_identity` renvoie à un bearer valide, et c'est le propriétaire

@@ -466,6 +466,10 @@ lui-même la signature contre le JWKS du fournisseur (Keycloak, Authentik…), p
 et `exp`. Contrairement au forward-auth, aucun tiers n'est cru sur parole : un client peut
 forger l'en-tête qu'il veut, pas la signature.
 
+- **L'écran d'une session** s'ouvre par un WebSocket, où un navigateur ne peut pas poser
+  d'en-tête : l'UI y joint le jeton en sous-protocole. N'écrivez pas `Sec-WebSocket-Protocol`
+  dans les journaux de vos proxys.
+- Un compte nommé `token` est refusé : c'est l'identité des porteurs du jeton statique.
 - **Désactivé par défaut.** Sans `OCULAR_OIDC_ENABLED=1`, aucun bearer n'est interprété comme
   un JWT et aucun appel JWKS n'est émis — comportement strictement inchangé.
 - **Trois variables sont OBLIGATOIRES** ; s'il en manque une, **tout** jeton est refusé :

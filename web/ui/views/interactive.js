@@ -12,7 +12,7 @@
 //     JAMAIS apparaître dans wsUrl (anti-fuite logs/referrer/historique).
 //   • Anti-XSS : tout le contenu variable passe par des textNodes (el()/textContent),
 //     jamais innerHTML (seules les icônes statiques via iconNode le sont, dans core.js).
-import { el, iconNode, esc } from '../core.js';
+import { el, iconNode, esc, signedInByOidc } from '../core.js';
 import { t } from '../i18n.js';
 import {
   createSession, pollSessionReady, deleteSession, captureSession, liveSession,
@@ -694,8 +694,11 @@ export function renderInteractive(app) {
     if (closed) return;
 
     // ⚠️ Le token NE VA PAS dans wsUrl : il passe par le sous-protocole ci-dessous.
+    // En OIDC, le serveur doit aussi savoir QUI ouvre l'écran, et un WebSocket n'a pas
+    // d'en-tête Authorization.
+    const who = signedInByOidc() ? ['ocular.oidc.' + getToken()] : [];
     rfb = new RFB(target, wsUrlFor(sessionId), {
-      wsProtocols: ['binary', 'ocular.session.' + token],
+      wsProtocols: ['binary', 'ocular.session.' + token, ...who],
     });
     applyZoom();                // resize distant responsive + échelle initiale
     rfb.addEventListener('connect', () => {

@@ -43,6 +43,24 @@ from web.oidc import groups_from_claims, identity_from_claims, validate_bearer
 # avec la requête, il ne peut pas fuir d'une requête à l'autre.
 _CLAIMS_KEY = "ocular.oidc_claims"
 
+# Identité de tous les porteurs du jeton statique. Aucun compte d'IdP ne peut la prendre :
+# un utilisateur nommé « token » hériterait des sessions et des verdicts de ces porteurs.
+SHARED_IDENTITY = "token"
+
+# Un navigateur ne peut pas poser `Authorization` sur un WebSocket : l'UI y met le jeton de
+# l'IdP en sous-protocole, comme celui de la session. Un JWT n'a que des caractères permis là.
+WS_OIDC_PREFIX = "ocular.oidc."
+
+
+def _authorization(conn) -> str:
+    value = conn.headers.get("authorization", "")
+    if value or getattr(conn, "scope", {}).get("type") != "websocket":
+        return value
+    for part in conn.headers.get("sec-websocket-protocol", "").split(","):
+        if part.strip().startswith(WS_OIDC_PREFIX):
+            return "Bearer " + part.strip()[len(WS_OIDC_PREFIX):]
+    return ""
+
 
 def _oidc_claims(conn) -> dict | None:
     """Claims du bearer JWT, validés AU PLUS UNE FOIS par requête. `None` si
@@ -56,7 +74,7 @@ def _oidc_claims(conn) -> dict | None:
     scope = getattr(conn, "scope", None)
     if isinstance(scope, dict) and _CLAIMS_KEY in scope:
         return scope[_CLAIMS_KEY]
-    claims = validate_bearer(conn.headers.get("authorization", ""))
+    claims = validate_bearer(_authorization(conn))
     if isinstance(scope, dict):
         scope[_CLAIMS_KEY] = claims
     return claims
@@ -82,11 +100,11 @@ def resolve_identity(request: Request, *, bearer_ok: bool) -> tuple[bool, str | 
     if trust_forward_auth():
         header_name = forward_auth_user_header()
         value = request.headers.get(header_name, "")
-        if value:
+        if value and value != SHARED_IDENTITY:
             forward_identity = value
 
     if bearer_ok:
-        return True, forward_identity or "token", "bearer"
+        return True, forward_identity or SHARED_IDENTITY, "bearer"
 
     if forward_identity is not None:
         return True, forward_identity, "forward-auth"
@@ -97,7 +115,7 @@ def resolve_identity(request: Request, *, bearer_ok: bool) -> tuple[bool, str | 
         # Jeton valide mais sans identité exploitable : REFUS. Autoriser une
         # requête dont on ne sait pas nommer l'auteur casserait tout le reste —
         # `saved_by`, le verdict analyste, l'appartenance des sessions.
-        if identity:
+        if identity and identity != SHARED_IDENTITY:
             return True, identity, "oidc"
 
     return False, None, "none"

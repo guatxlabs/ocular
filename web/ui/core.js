@@ -152,6 +152,7 @@ export function shortHash(h) {
 let whoamiEl = null;
 let identityConfirmed = false;
 let authMethod = null;
+export const signedInByOidc = () => authMethod === 'oidc';
 let whoamiLoaded = false;
 let whoamiPromise = null;
 // is_admin/groups (Phase 3h) : reflet UNIQUEMENT ergonomique de whoami() — le
