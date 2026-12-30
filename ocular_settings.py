@@ -496,6 +496,19 @@ def egress_deny() -> tuple[Network, ...]:
         raise ValueError(f"OCULAR_EGRESS_DENY invalide: {exc}") from None
 
 
+def frontends() -> tuple[tuple[Network, ...], list[str]]:
+    """`OCULAR_FRONTENDS` : qui a le droit d'appeler le web, adresses ou réseaux d'un côté,
+    noms à résoudre de l'autre. Vide : tout le monde."""
+    networks: list[Network] = []
+    names: list[str] = []
+    for part in filter(None, map(str.strip, os.environ.get("OCULAR_FRONTENDS", "").split(","))):
+        try:
+            networks += _networks(part)
+        except ValueError:
+            names.append(part)
+    return tuple(networks), names
+
+
 def egress_volume() -> str:
     """Volume Docker qui porte le socket du filtre de sortie, monté dans les runners."""
     return _docker_name("OCULAR_EGRESS_VOLUME")

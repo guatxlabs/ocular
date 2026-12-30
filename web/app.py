@@ -54,7 +54,7 @@ from ocular_settings import (
 )
 from web.identity import client_ip, has_admin_group, resolve_groups, resolve_identity
 from web.llm import llm_explain, llm_summary_payload
-from web.middleware import MaxBodySizeMiddleware
+from web.middleware import FrontendOnlyMiddleware, MaxBodySizeMiddleware
 from web.models import (
     AnalystVerdictRequest,
     BatchRequest,
@@ -237,6 +237,8 @@ _BODY_TOO_LARGE_PAYLOAD = json.dumps(
 app.add_middleware(
     MaxBodySizeMiddleware, max_bytes=_MAX_BODY_BYTES, payload=_BODY_TOO_LARGE_PAYLOAD,
 )
+# Encore plus à l'extérieur : rien n'est lu d'un appelant qui n'est pas un frontal.
+app.add_middleware(FrontendOnlyMiddleware)
 
 
 @lru_cache(maxsize=1)

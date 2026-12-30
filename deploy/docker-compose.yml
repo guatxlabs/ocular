@@ -50,6 +50,10 @@ services:
       REDIS_URL: "redis://:${OCULAR_REDIS_PASSWORD:-}@redis:6379"
       OCULAR_TOKEN: "${OCULAR_TOKEN:?OCULAR_TOKEN requis}"
       OCULAR_ADMIN_TOKEN: "${OCULAR_ADMIN_TOKEN:-}"
+      # Seuls appelants écoutés. Ce conteneur est aussi sur le réseau de chaque session :
+      # sans cela, une session compromise lui parlerait en direct. Un proxy branché
+      # directement sur `web:8000` s'ajoute ici, par son nom ou son adresse.
+      OCULAR_FRONTENDS: "${OCULAR_FRONTENDS:-gateway}"
       OCULAR_ARTIFACTS_DIR: "/artifacts"
       OCULAR_SAVED_DB: "/saved/saved.db"
       # Identité IdP (phase 3e) — forward-auth OPT-IN. Par défaut désactivé

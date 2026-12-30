@@ -436,9 +436,10 @@ Le serveur reçoit `--requirepass "$OCULAR_REDIS_PASSWORD"` et `web`/`broker` li
 ### 2.5 Co-tenance plan de contrôle (MEDIUM)
 Depuis l'isolation réseau par session (2026-07-18), le résiduel se réduit au **seul `web`** :
 - le **`broker`** n'est attaché à **aucun** réseau de session — il demande à `sandbox`, qui n'a aucun réseau, de créer la session. Un conteneur de session compromis **ne peut donc plus le joindre du tout** : il sort du périmètre de risque de cette section.
-- le **`web`** reste attaché à chaque réseau de session — c'est **nécessaire** au proxy interactif (relais RFB/noVNC vers `:6080`, pilotage `:8090`). Il est donc joignable depuis une session, protégé par l'auth Bearer ; toute future faille pré-auth deviendrait un pivot.
+- le **`web`** reste attaché à chaque réseau de session — c'est **nécessaire** au proxy interactif (relais RFB/noVNC vers `:6080`, pilotage `:8090`). Il est donc joignable depuis une session, mais n'y répond pas : il refuse, avant de lire quoi que ce soit, tout appelant absent d'`OCULAR_FRONTENDS` (défaut `gateway`), dont l'adresse, elle, ne s'écrit pas dans un en-tête. Sans cela, une session compromise écrirait elle-même les en-têtes du forward-auth.
+- le `web` lit aussi ce que rend ce conteneur : il n'en suit pas les redirections, et en borne la taille et le nombre d'éléments.
 
-**À faire :** pare-feu session→`web:8000` ; ne pas exposer d'API du plan de contrôle au réseau de session au-delà du strict proxy.
+**À faire :** laisser `OCULAR_FRONTENDS` rempli ; un pare-feu session→`web:8000` reste un second rideau ; ne pas exposer d'API du plan de contrôle au réseau de session au-delà du strict proxy.
 
 ### 2.6 Chaîne d'approvisionnement (MEDIUM)
 Dépendances pip majoritairement non épinglées (bornes `>=`, plancher seulement). (Aucun téléchargement au **runtime** — vérifié.)
@@ -670,7 +671,8 @@ Une configuration qui brise l'invariant est maintenant **corrigée explicitement
 - [ ] **`OCULAR_BIND`** laissé sur la loopback, sauf reverse-proxy authentifiant en amont — §2.9.
 - ~~**Plafonds de taille du résultat**~~ — ✅ fermé dans le code (défauts sûrs, §2.10). À ne réviser que si un tier manque de mémoire ; ne **jamais** tenter de les dé-plafonner.
 - ~~**Durcissement des conteneurs du plan de contrôle** (`read_only`/`cap_drop`/`no-new-privileges`/non-root)~~ — ✅ fermé dans le code, §2.8. Le socket Docker n'est plus que dans `sandbox`, sans réseau ni contenu hostile (§2.8).
-- [ ] `web` **jamais exposé en direct** : derrière un reverse-proxy authentifié qui strippe les en-têtes d'identité clients ; garder `OCULAR_TOKEN` comme filet ; pare-feu session→web — §2.5.
+- [ ] `web` **jamais exposé en direct** : derrière un reverse-proxy authentifié qui strippe les en-têtes d'identité clients ; garder `OCULAR_TOKEN` comme filet ; `OCULAR_FRONTENDS` nomme ce proxy s'il ne passe pas par `gateway` — §2.5.
+- [ ] `OCULAR_EGRESS_DENY` : l'adresse publique de l'hôte et vos plages publiques — §2.1.
 - [ ] Dépendances **épinglées** + checksum Camoufox — §2.6.
 - [ ] Ne **jamais** poser `OCULAR_EGRESS_GUARD=0` en prod (réservé à l'analyse d'une cible interne de confiance en environnement isolé).
 - [ ] Superviser les logs : tout `egress guard DÉSACTIVÉ` ou `egress blocked host=…` doit alerter.

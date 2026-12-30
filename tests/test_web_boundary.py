@@ -1,12 +1,15 @@
 # SPDX-FileCopyrightText: 2026 GuatX
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Le web face à un conteneur de session compromis, et à un client qui choisit ses en-têtes."""
+import asyncio
+import re
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 import web.app as app_mod
+from web.middleware import FrontendOnlyMiddleware
 
 ROOT = Path(__file__).resolve().parents[1]
 _SID = "sess-0123456789ab"
@@ -30,6 +33,111 @@ def test_a_deployment_prefix_does_not_open_the_api(monkeypatch):
     client = TestClient(app_mod.app, root_path="/ocular")
     assert client.get("/ocular/auth/whoami").status_code == 401
     assert client.get("/ocular/auth/whoami", headers={"Host": "x/?"}).status_code == 401
+
+
+# --- seuls les frontaux sont écoutés -----------------------------------------
+
+def _call(guard, peer, kind="http"):
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": f"{kind}.request"}
+    asyncio.run(guard({"type": kind, "client": (peer, 1), "headers": []}, receive, send))
+    return sent
+
+
+def _guard(answers, clock=lambda: 0.0):
+    """Le garde, ce qu'il a laissé passer, et combien de fois il a lu le DNS."""
+    passed, reads = [], []
+
+    async def app(scope, receive, send):
+        passed.append(scope["type"])
+
+    def resolve(name):
+        reads.append(name)
+        answer = answers[name]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    return FrontendOnlyMiddleware(app, resolve=resolve, clock=clock), passed, reads
+
+
+def test_without_the_setting_everyone_is_heard(monkeypatch):
+    monkeypatch.delenv("OCULAR_FRONTENDS", raising=False)
+    guard, passed, reads = _guard({})
+    _call(guard, "172.30.0.2")
+    assert passed == ["http"] and not reads
+
+
+def test_a_session_container_is_refused_whatever_it_sends(monkeypatch):
+    monkeypatch.setenv("OCULAR_FRONTENDS", "gateway")
+    guard, passed, _ = _guard({"gateway": {"172.18.0.5"}})
+    assert _call(guard, "172.30.0.2")[0]["status"] == 403
+    assert _call(guard, "172.30.0.2", "websocket") == [{"type": "websocket.close", "code": 1008}]
+    assert passed == []
+    _call(guard, "172.18.0.5")
+    _call(guard, "::ffff:172.18.0.5", "websocket")
+    assert passed == ["http", "websocket"]
+
+
+def test_forged_identity_headers_do_not_pass(monkeypatch):
+    monkeypatch.setenv("OCULAR_TRUST_FORWARD_AUTH", "1")
+    monkeypatch.setenv("OCULAR_ADMIN_GROUP", "admins")
+    forged = {"X-Forwarded-User": "x", "X-Forwarded-Groups": "admins"}
+    monkeypatch.setenv("OCULAR_FRONTENDS", "172.18.0.5")
+    session = TestClient(app_mod.app, client=("172.30.0.2", 1))
+    assert session.get("/auth/whoami", headers=forged).status_code == 403
+    proxy = TestClient(app_mod.app, client=("172.18.0.5", 1))
+    assert proxy.get("/auth/whoami", headers=forged).json()["is_admin"] is True
+
+
+def test_addresses_and_networks_need_no_dns(monkeypatch):
+    monkeypatch.setenv("OCULAR_FRONTENDS", "10.1.2.3, 172.18.0.0/16")
+    guard, passed, reads = _guard({})
+    for peer in ("10.1.2.3", "172.18.9.9", "10.1.2.4", "pas-une-adresse"):
+        _call(guard, peer)
+    assert len(passed) == 2 and not reads
+
+
+def test_a_frontend_that_moved_is_found_again_and_strangers_do_not_flood_the_dns(monkeypatch):
+    monkeypatch.setenv("OCULAR_FRONTENDS", "gateway")
+    now, answers = [0.0], {"gateway": {"172.18.0.5"}}
+    guard, passed, reads = _guard(answers, lambda: now[0])
+    _call(guard, "172.18.0.5")
+    answers["gateway"] = {"172.18.0.9"}
+    now[0] = 2.0
+    _call(guard, "172.18.0.9")
+    assert len(passed) == 2 and len(reads) == 2
+    for _ in range(20):
+        _call(guard, "172.30.0.2")
+    assert len(reads) == 2
+
+
+def test_a_silent_dns_keeps_the_known_address_and_opens_nothing(monkeypatch):
+    monkeypatch.setenv("OCULAR_FRONTENDS", "gateway")
+    now, answers = [0.0], {"gateway": OSError("muet")}
+    guard, passed, _ = _guard(answers, lambda: now[0])
+    _call(guard, "172.18.0.5")
+    assert passed == []
+    now[0], answers["gateway"] = 2.0, {"172.18.0.5"}
+    _call(guard, "172.18.0.5")
+    now[0], answers["gateway"] = 100.0, OSError("muet")
+    _call(guard, "172.18.0.5")
+    assert len(passed) == 2
+
+
+# --- la pile livrée ----------------------------------------------------------
+
+def test_the_stack_only_lets_its_gateway_in_and_forwards_the_refusal_list():
+    stack = (ROOT / "deploy/docker-compose.yml").read_text()
+    services = dict(re.findall(r"^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|^[a-z]|\Z)", stack, re.S | re.M))
+    assert "gateway" in services
+    assert 'OCULAR_FRONTENDS: "${OCULAR_FRONTENDS:-gateway}"' in services["web"]
+    for name in ("web", "broker", "egress"):
+        assert 'OCULAR_EGRESS_DENY: "${OCULAR_EGRESS_DENY:-}"' in services[name], name
 
 
 def test_the_versions_that_rebuild_the_path_from_the_host_header_are_excluded():

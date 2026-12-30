@@ -6,7 +6,16 @@
 sensible ; seule cette classe ASGI autonome (~80 lignes) est déplacée."""
 from __future__ import annotations
 
+import asyncio
+import ipaddress
+import socket
+import time
+
+from fastapi.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+
 from ocular_logging import get_logger
+from ocular_settings import frontends
 
 log = get_logger("web.middleware")
 
@@ -74,3 +83,74 @@ class MaxBodySizeMiddleware:
             return message
 
         await self.app(scope, _guarded_receive, _guarded_send)
+
+
+def _addresses(name: str) -> set[str]:
+    return {str(info[4][0]) for info in socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)}
+
+
+class FrontendOnlyMiddleware:
+    """N'écoute que les frontaux désignés (`OCULAR_FRONTENDS`).
+
+    Le web est attaché au réseau de chaque session interactive, pour en relayer l'écran. Un
+    conteneur de session compromis l'atteint donc sans passer par le proxy qui authentifie :
+    en forward-auth, il lui suffirait d'écrire lui-même les en-têtes d'identité pour devenir
+    administrateur. L'adresse de l'appelant, elle, ne s'écrit pas.
+
+    Vide : tout le monde, pour un web lancé hors de la pile du dépôt."""
+
+    _REFRESH_S = 60.0
+    _RETRY_S = 1.0           # un frontal redémarré a pu changer d'adresse
+    _WARN_S = 60.0
+
+    def __init__(self, app, resolve=_addresses, clock=time.monotonic) -> None:
+        self.app = app
+        self._resolve, self._clock = resolve, clock
+        self._known: dict[str, set[str]] = {}
+        self._read_at = float("-inf")
+        self._warned_at = float("-inf")
+        self._reading = asyncio.Lock()
+
+    async def _read_names(self, names: list[str], max_age: float) -> None:
+        async with self._reading:
+            if self._clock() - self._read_at < max_age:
+                return
+            for name in names:
+                try:
+                    self._known[name] = await run_in_threadpool(self._resolve, name)
+                except OSError:      # DNS muet : l'adresse connue reste la meilleure
+                    log.warning("frontend unresolved name=%s", name)
+            self._read_at = self._clock()
+
+    async def _allowed(self, peer: str) -> bool:
+        networks, names = frontends()
+        if not networks and not names:
+            return True
+        try:
+            address = ipaddress.ip_address(peer)
+        except ValueError:
+            return False
+        address = getattr(address, "ipv4_mapped", None) or address
+        if any(address in network for network in networks):
+            return True
+        for max_age in (self._REFRESH_S, self._RETRY_S) if names else ():
+            await self._read_names(names, max_age)
+            if any(str(address) in self._known.get(name, ()) for name in names):
+                return True
+        return False
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        peer = (scope.get("client") or ("",))[0]
+        if await self._allowed(peer):
+            await self.app(scope, receive, send)
+            return
+        if self._clock() - self._warned_at > self._WARN_S:
+            self._warned_at = self._clock()
+            log.warning("caller refused peer=%s : ni un frontal, ni dans OCULAR_FRONTENDS", peer)
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await JSONResponse({"detail": "appelant refusé"}, status_code=403)(scope, receive, send)

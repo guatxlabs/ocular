@@ -452,8 +452,11 @@ LDAP fronté par un proxy…), sans verrouillage.
 > laisse un client empoisonner l'IP de la piste d'audit). Sinon, un client peut usurper `X-Forwarded-User: x`
 > ou, si `OCULAR_ADMIN_GROUP` est activé, `X-Forwarded-Groups: <groupe-admin>` et **escalader en
 > admin**. Recommandations : (1) gardez `OCULAR_TOKEN`/`OCULAR_ADMIN_TOKEN` définis même en mode
-> forward-auth (filet) ; (2) le conteneur `web` n'est **jamais** joignable en direct, seul le
-> proxy l'atteint ; (3) le proxy doit **écraser** ces en-têtes, pas seulement les ajouter.
+> forward-auth (filet) ; (2) seul le proxy atteint `web` : il refuse
+> tout appelant absent d'`OCULAR_FRONTENDS` (défaut `gateway`, le frontal de la pile). Un proxy qui
+> parle à `web` sans passer par `gateway` doit y être ajouté, par son nom, son adresse ou son réseau
+> (`gateway,traefik`), sinon il reçoit 403. Ne videz pas ce réglage : les sessions interactives
+> atteignent `web`, et l'une d'elles, compromise, pourrait écrire ces en-têtes ; (3) le proxy doit **écraser** ces en-têtes, pas seulement les ajouter.
 
 #### OIDC JWT in-app (sans reverse-proxy) — optionnel
 
