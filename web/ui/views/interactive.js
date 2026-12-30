@@ -763,6 +763,8 @@ export function renderInteractive(app) {
           saveBtn.disabled = false;
           saveErr.textContent = ex && ex.duplicateLabel
             ? 'Nom déjà utilisé — choisis-en un autre.'
+            : ex && ex.notYours
+            ? 'Un autre analyste a déjà sauvegardé cette page — la remplacer effacerait son verdict.'
             : ex && ex.expired
             ? 'Artefacts expirés — relance la capture avant d\'enregistrer.'
             : String((ex && ex.message) || ex);

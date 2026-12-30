@@ -1159,7 +1159,10 @@ def create_saved(body: dict, request: Request, queue: RedisJobQueue = Depends(ge
         try:
             sid = saved_store.save(conn, result, blobs, body.get("label"),
                                    datetime.now(timezone.utc).isoformat(),
-                                   saved_by=getattr(request.state, "identity", None))
+                                   saved_by=getattr(request.state, "identity", None),
+                                   may_replace=lambda meta: _may_edit_saved(request, meta))
+        except saved_store.NotYoursError:
+            raise HTTPException(status_code=409, detail="déjà sauvegardée par un autre analyste")
         except saved_store.DuplicateLabelError:
             raise HTTPException(status_code=409, detail="nom déjà utilisé")
     log.info("saved job_id=%s id=%s verdict=%s", job_id, sid, result.get("verdict"))
@@ -1167,7 +1170,8 @@ def create_saved(body: dict, request: Request, queue: RedisJobQueue = Depends(ge
 
 
 def _may_edit_saved(request: Request, meta: dict) -> bool:
-    """True si l'appelant peut MUTER cette sauvegarde (verdict analyste).
+    """True si l'appelant peut MUTER cette sauvegarde : verdict analyste, ou remplacement
+    par une nouvelle capture de la même page, qui efface ce verdict.
 
     Miroir PARTIEL du modèle de session (`_owns_session`) : l'admin passe outre
     (même mécanisme que `DELETE /saved` : `X-Admin-Token` ou groupe admin IdP) ;

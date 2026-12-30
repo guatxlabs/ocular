@@ -131,6 +131,24 @@ def test_save_same_label_resave_same_hash_ok(tmp_path, monkeypatch):
     assert c.post("/saved", json={"job_id": "jx", "label": "note"}).status_code == 200
 
 
+def test_nobody_replaces_the_work_of_another(tmp_path, monkeypatch):
+    """Sauvegarder la même page effaçait la sauvegarde d'un autre, verdict et note compris,
+    alors que la supprimer est réservé à l'admin."""
+    c, q, tp = _client(tmp_path, monkeypatch)
+    monkeypatch.setenv("OCULAR_TRUST_FORWARD_AUTH", "1")
+    monkeypatch.setenv("OCULAR_ADMIN_GROUP", "admins")
+    alice, bob = {"X-Forwarded-User": "alice"}, {"X-Forwarded-User": "bob"}
+    _seed_job(q, tp, job_id="jx")
+    sid = c.post("/saved", json={"job_id": "jx", "label": "preuve"}, headers=alice).json()["id"]
+    c.post(f"/saved/{sid}/verdict", json={"analyst_verdict": "malicious", "note": "n"}, headers=alice)
+    before = c.get("/saved", headers=alice).json()
+    refused = c.post("/saved", json={"job_id": "jx"}, headers=bob)
+    assert refused.status_code == 409 and "autre analyste" in refused.json()["detail"]
+    assert c.get("/saved", headers=alice).json() == before
+    assert c.post("/saved", json={"job_id": "jx"}, headers=alice).status_code == 200
+    assert c.post("/saved", json={"job_id": "jx"}, headers={**bob, "X-Forwarded-Groups": "admins"}).status_code == 200
+
+
 def test_save_free_label_ok(tmp_path, monkeypatch):
     c, q, tp = _client(tmp_path, monkeypatch)
     _seed_job(q, tp, job_id="jx")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from typing import Optional
 
 _SCHEMA = """
@@ -100,6 +101,11 @@ class DuplicateLabelError(ValueError):
     n'est jamais bloqué, même avec un label identique."""
 
 
+class NotYoursError(ValueError):
+    """La même page est déjà sauvegardée par un autre : la remplacer effacerait son
+    travail, verdict et note compris."""
+
+
 def refs_of(result: dict) -> list[str]:
     refs: list[str] = []
     for s in result.get("screenshots", []) or []:
@@ -122,7 +128,10 @@ def save(
     label: Optional[str],
     now_iso: str,
     saved_by: Optional[str] = None,
+    may_replace: Callable[[dict], bool] = lambda meta: True,
 ) -> int:
+    """Une seule sauvegarde par page : la nouvelle remplace l'ancienne, si `may_replace`
+    l'accepte."""
     input_hash = result["input_hash"]
     kind = "url" if result.get("profile") == "capture" else "html"
     stealth = result.get("stealth")
@@ -136,6 +145,10 @@ def save(
     triage_score = triage.get("score")
     triage_band = triage.get("band")
     with conn:  # transaction atomique
+        conn.execute("BEGIN IMMEDIATE")      # dès la lecture : personne n'écrit entre les deux
+        existing = get_by_hash(conn, input_hash)
+        if existing and not may_replace(existing):
+            raise NotYoursError(input_hash)
         if label:
             # unicité du nom : un label non vide ne peut pas être réutilisé par un
             # input_hash différent. Vérifié DANS la transaction (pas de round-trip

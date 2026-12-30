@@ -215,10 +215,11 @@ export async function liveSession(id) {
 
 // ---- analyses sauvegardées (feature « saved ») ----------------------------
 
-// POST /saved {job_id, label?} -> {id, input_hash}. 409 recouvre DEUX causes
+// POST /saved {job_id, label?} -> {id, input_hash}. 409 recouvre TROIS causes
 // distinctes côté serveur : artefacts expirés (job GC-é) OU nom (label) déjà
-// pris par un input_hash différent (unicité du nom, Task D 3d-1). On lit le
-// corps pour distinguer les deux et poser un marqueur exploitable par l'UI —
+// pris par un input_hash différent (unicité du nom, Task D 3d-1), OU même page
+// déjà sauvegardée par un autre analyste. On lit le corps pour les distinguer
+// et poser un marqueur exploitable par l'UI —
 // le detail JSON vient toujours du serveur (jamais concaténé/affiché brut ici).
 export async function saveAnalysis(jobId, label) {
   const body = { job_id: jobId };
@@ -231,8 +232,9 @@ export async function saveAnalysis(jobId, label) {
   if (res.status === 409) {
     const data = await res.json().catch(() => ({}));
     const duplicateLabel = data.detail === 'nom déjà utilisé';
-    const e = new Error(duplicateLabel ? 'duplicate-label' : 'expired');
-    if (duplicateLabel) e.duplicateLabel = true; else e.expired = true;
+    const notYours = data.detail === 'déjà sauvegardée par un autre analyste';
+    const e = new Error(duplicateLabel ? 'duplicate-label' : notYours ? 'not-yours' : 'expired');
+    if (duplicateLabel) e.duplicateLabel = true; else if (notYours) e.notYours = true; else e.expired = true;
     throw e;
   }
   if (!res.ok) throw await httpError(res);

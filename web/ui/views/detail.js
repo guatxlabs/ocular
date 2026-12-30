@@ -299,6 +299,8 @@ function mount(app, id, src) {
         // provenir d'un ex.message serveur non fiable dans le cas générique).
         err.textContent = ex && ex.duplicateLabel
           ? 'Nom déjà utilisé — choisis une autre étiquette.'
+          : ex && ex.notYours
+          ? 'Un autre analyste a déjà sauvegardé cette page — la remplacer effacerait son verdict.'
           : ex && ex.expired
           ? 'Artefacts expirés — relance l\'analyse avant de sauvegarder.'
           : String(ex.message || ex);
