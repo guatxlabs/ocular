@@ -132,6 +132,28 @@ def test_is_ip_allowed_rejects_internal(ip):
     assert is_ip_allowed(ip) is False
 
 
+@pytest.mark.parametrize("ip", ["fec0::1", "::10.0.0.1", "::127.0.0.1", "::ffff:0:10.0.0.1", "4000::1", "200::1"])
+def test_ipv6_outside_the_public_range_is_rejected(ip):
+    """Python les dit « globales », faute de registre qui les réserve."""
+    assert is_ip_allowed(ip) is False
+
+
+def test_the_operator_can_refuse_public_addresses(monkeypatch):
+    """L'adresse publique de l'hôte mène à ses propres services, derrière son pare-feu."""
+    monkeypatch.setenv("OCULAR_EGRESS_DENY", " 8.8.8.8, 1.1.0.0/16 ,2606:4700::/32")
+    for ip in ("8.8.8.8", "1.1.1.1", "::ffff:8.8.8.8", "64:ff9b::808:808", "2606:4700::1"):
+        assert is_ip_allowed(ip) is False, ip
+    assert is_ip_allowed("9.9.9.9") is True
+    with pytest.raises(ValueError):
+        validate_capture_url("http://8.8.8.8/")
+
+
+def test_an_unreadable_refusal_list_opens_nothing(monkeypatch):
+    monkeypatch.setenv("OCULAR_EGRESS_DENY", "8.8.8.8, mon-serveur")
+    with pytest.raises(ValueError, match="OCULAR_EGRESS_DENY"):
+        is_ip_allowed("9.9.9.9")
+
+
 def test_nat64_wrapping_public_ipv4_still_allowed():
     # Un NAT64 well-known vers une IPv4 PUBLIQUE reste légitime (8.8.8.8).
     assert is_ip_allowed("64:ff9b::808:808") is True

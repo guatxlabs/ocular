@@ -79,7 +79,7 @@ def _proxy_env() -> list[str]:
 
 
 def egress_policy_env() -> list[str]:
-    return forward_env("OCULAR_EGRESS_GUARD", "OCULAR_REQUIRE_EGRESS_GUARD")
+    return forward_env("OCULAR_EGRESS_GUARD", "OCULAR_REQUIRE_EGRESS_GUARD", "OCULAR_EGRESS_DENY")
 
 
 def _observe_env() -> list[str]:

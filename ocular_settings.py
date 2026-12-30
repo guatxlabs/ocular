@@ -18,8 +18,10 @@ le seul service `sandbox`, et contrôlés à son démarrage.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
+from functools import lru_cache
 
 
 def _env_num(name: str, default, minimum, maximum, cast):
@@ -473,6 +475,25 @@ def _docker_name(variable: str) -> str:
     if value and not _DOCKER_NAME_RE.fullmatch(value):
         raise ValueError(f"{variable} invalide: {value!r}")
     return value
+
+
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+@lru_cache(maxsize=8)
+def _networks(value: str) -> tuple[Network, ...]:
+    return tuple(ipaddress.ip_network(part.strip(), strict=False) for part in value.split(",") if part.strip())
+
+
+def egress_deny() -> tuple[Network, ...]:
+    """`OCULAR_EGRESS_DENY` : adresses PUBLIQUES à refuser quand même aux pages, séparées par
+    des virgules (`203.0.113.7, 198.51.100.0/24`). Une valeur illisible LÈVE : l'ignorer
+    ouvrirait en silence ce que l'exploitant croit fermé."""
+    value = os.environ.get("OCULAR_EGRESS_DENY", "")
+    try:
+        return _networks(value)
+    except ValueError as exc:
+        raise ValueError(f"OCULAR_EGRESS_DENY invalide: {exc}") from None
 
 
 def egress_volume() -> str:

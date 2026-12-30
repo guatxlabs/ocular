@@ -6,6 +6,8 @@ import ipaddress
 import socket
 from urllib.parse import urlsplit
 
+from ocular_settings import egress_deny
+
 _ALLOWED_SCHEMES = {"http", "https"}
 
 
@@ -31,6 +33,10 @@ class DnsResolutionError(ValueError):
 # offset dépendant de la longueur de préfixe (non décodé de façon fiable ici).
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+# Seule plage IPv6 dont l'IANA distribue des adresses publiques. Python dit « globales »
+# toutes celles qu'aucun registre ne réserve : les anciennes adresses de site
+# (`fec0::/10`) et `::10.0.0.1` en étaient.
+_IPV6_PUBLIC = ipaddress.ip_network("2000::/3")
 
 
 def _embedded_ipv4(
@@ -80,6 +86,8 @@ def is_ip_allowed(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
     # rejette explicitement : le multicast n'est pas couvert par `is_global`
     # seul — cohérent avec le docstring ci-dessus, qui annonçait déjà ce rejet.
 
+    if any(addr in network for network in egress_deny()):
+        return False
     # Anti-bypass NAT64/IPv4-embedding : une IPv6 « globale » peut traduire vers
     # une IPv4 interne. On décide alors sur l'IPv4 réellement jointe (récursif).
     embedded = _embedded_ipv4(addr)
@@ -89,6 +97,8 @@ def is_ip_allowed(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
     # (RFC 6052), non décodé ici -> rejet prudent (préfixe de traduction, jamais
     # une cible de fetch directe légitime).
     if isinstance(addr, ipaddress.IPv6Address) and addr in _NAT64_LOCAL_USE:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr not in _IPV6_PUBLIC:
         return False
     return addr.is_global and not addr.is_multicast
 

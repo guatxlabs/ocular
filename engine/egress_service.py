@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from engine.dns_health import EVERY_S, EXIT_DNS_UNREACHABLE, RETRY_S
 from engine.egress_guard import EgressGuard
 from ocular_logging import get_logger
-from ocular_settings import dns_watch_enabled, egress_socket
+from ocular_settings import dns_watch_enabled, egress_deny, egress_socket
 
 log = get_logger("egress-service")
 
@@ -51,6 +51,7 @@ def main() -> None:
     path = egress_socket()
     if not path:
         sys.exit("OCULAR_EGRESS_SOCKET requis")
+    egress_deny()       # réglage illisible : refuser de démarrer
     asyncio.run(serve(path))
 
 

@@ -87,6 +87,9 @@ services:
       # sortie résout de nouveau. "0" pour l'éviter, cf. docs/DEPLOY-SECURITY.md §2.8.
       OCULAR_DNS_WATCH: "${OCULAR_DNS_WATCH:-1}"
       OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"
+      # Adresses publiques à refuser quand même aux pages : celle de cet hôte, par exemple
+      # (docs/DEPLOY-SECURITY.md §2.1).
+      OCULAR_EGRESS_DENY: "${OCULAR_EGRESS_DENY:-}"
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
@@ -199,6 +202,9 @@ services:
       # Voir le service `web`. Les captures en cours vont au bout avant le redémarrage.
       OCULAR_DNS_WATCH: "${OCULAR_DNS_WATCH:-1}"
       OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"
+      # Adresses publiques à refuser quand même aux pages : celle de cet hôte, par exemple
+      # (docs/DEPLOY-SECURITY.md §2.1).
+      OCULAR_EGRESS_DENY: "${OCULAR_EGRESS_DENY:-}"
     # Ni socket Docker, ni client Docker : c'est ici qu'on lit des résultats hostiles et
     # qu'on sort sur Internet. Les conteneurs se demandent au service `sandbox`.
     read_only: true
@@ -283,6 +289,9 @@ services:
     restart: unless-stopped
     environment:
       OCULAR_EGRESS_SOCKET: "/run/ocular-egress/proxy.sock"
+      # Adresses publiques à refuser quand même aux pages : celle de cet hôte, par exemple
+      # (docs/DEPLOY-SECURITY.md §2.1).
+      OCULAR_EGRESS_DENY: "${OCULAR_EGRESS_DENY:-}"
       # DNS perdu (l'hôte en a changé) : le service redémarre pour prendre le nouveau.
       OCULAR_DNS_WATCH: "${OCULAR_DNS_WATCH:-1}"
     read_only: true
