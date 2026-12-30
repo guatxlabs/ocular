@@ -24,6 +24,8 @@ license-files = ["COPYING"]
 dependencies = [
   "pydantic>=2.13.4",
   "fastapi>=0.141.1",
+  # Avant 1.0.1, `request.url.path` suivait l'en-tête `Host` du client.
+  "starlette>=1.0.1",
   "uvicorn>=0.52.3",
   "redis>=8.0.1",
   # Reste bas : la capture complète tourne sur 1.49.1, que Camoufox impose.

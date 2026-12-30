@@ -81,9 +81,18 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _PROTECTED = ("/jobs", "/saved", "/sessions", "/auth")
 
 
+def _routed_path(request: Request) -> str:
+    """Chemin sur lequel la route est CHOISIE. `request.url.path` se recompose à partir de
+    l'en-tête `Host`, que le client écrit : avec certaines versions de Starlette
+    (`Host: x/?`), il valait « / » pour une requête servie par `/saved`. Le préfixe de
+    déploiement (`--root-path`) s'enlève comme le fait le routeur."""
+    path, prefix = request.scope["path"], request.scope.get("root_path", "").rstrip("/")
+    return path[len(prefix):] if prefix and path.startswith(prefix + "/") else path
+
+
 @app.middleware("http")
 async def _auth(request, call_next):
-    if request.url.path.startswith(_PROTECTED):
+    if _routed_path(request).startswith(_PROTECTED):
         token = os.environ.get("OCULAR_TOKEN")
         expected = f"Bearer {token}" if token else None
         provided = request.headers.get("authorization", "")
@@ -96,16 +105,16 @@ async def _auth(request, call_next):
             # AUCUNE des trois voies d'authentification n'est disponible — sinon
             # un déploiement purement OIDC (l'IdP fait foi, aucun jeton statique
             # à distribuer) serait 503 sur toutes ses routes.
-            log.warning("auth rejected path=%s status=%d", request.url.path, 503)
+            log.warning("auth rejected path=%s status=%d", _routed_path(request), 503)
             return JSONResponse({"detail": "OCULAR_TOKEN non configuré"}, status_code=503)
         authorized, identity, method = resolve_identity(request, bearer_ok=bearer_ok)
         if not authorized:
             # jamais le header/token dans les logs, seulement path + status
-            log.warning("auth rejected path=%s status=%d", request.url.path, 401)
+            log.warning("auth rejected path=%s status=%d", _routed_path(request), 401)
             return JSONResponse({"detail": "unauthorized"}, status_code=401)
         request.state.identity = identity
         request.state.auth_method = method
-        if request.method == "DELETE" and request.url.path.startswith("/saved"):
+        if request.method == "DELETE" and _routed_path(request).startswith("/saved"):
             denied = _check_admin(request)
             if denied is not None:
                 return denied
@@ -145,10 +154,10 @@ def _check_admin(request) -> JSONResponse | None:
         trust_forward_auth() or oidc_enabled()
     )
     if not adm and not group_mechanism_configured:
-        log.warning("admin rejected path=%s status=%d", request.url.path, 503)
+        log.warning("admin rejected path=%s status=%d", _routed_path(request), 503)
         return JSONResponse({"detail": "aucun mécanisme admin configuré"}, status_code=503)
     if not _admin_granted(request):
-        log.warning("admin rejected path=%s status=%d", request.url.path, 403)
+        log.warning("admin rejected path=%s status=%d", _routed_path(request), 403)
         return JSONResponse({"detail": "admin requis"}, status_code=403)
     return None
 
@@ -159,7 +168,7 @@ async def _csp(request, call_next):
     # des réponses API/artefacts (JSON, image/png, text/plain) pour lesquelles cet
     # en-tête n'a pas de sens (skip via le même tuple `_PROTECTED` que l'auth).
     response = await call_next(request)
-    if not request.url.path.startswith(_PROTECTED):
+    if not _routed_path(request).startswith(_PROTECTED):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; "
@@ -209,7 +218,7 @@ async def _body_size_guard(request, call_next):
         if declared is not None and declared > _MAX_BODY_BYTES:
             log.warning(
                 "body rejected path=%s content_length=%d limit=%d",
-                request.url.path, declared, _MAX_BODY_BYTES,
+                _routed_path(request), declared, _MAX_BODY_BYTES,
             )
             return JSONResponse({"detail": "corps de requête trop volumineux"}, status_code=413)
     return await call_next(request)
