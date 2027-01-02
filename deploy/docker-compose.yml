@@ -7,7 +7,9 @@ name: ocular
 
 services:
   redis:
-    image: redis:7-alpine
+    # Valkey : la suite libre (BSD) de Redis, même protocole et mêmes réglages. Le service
+    # garde son nom, que portent les adresses et les réglages.
+    image: valkey/valkey:8-alpine
     restart: unless-stopped
     # AUTH optionnelle, sans branche : `requirepass ""` DÉSACTIVE le mot de passe
     # côté serveur, et l'URL correspondante `redis://:@redis:6379` est parsée par
@@ -15,7 +17,7 @@ services:
     # dégradent donc proprement vers le comportement actuel quand la variable est
     # vide — poser OCULAR_REDIS_PASSWORD dans deploy/.env active l'auth des DEUX
     # côtés d'un coup, sans toucher au compose. Vérifié live dans les deux sens.
-    command: ["redis-server", "--requirepass", "${OCULAR_REDIS_PASSWORD:-}"]
+    command: ["valkey-server", "--requirepass", "${OCULAR_REDIS_PASSWORD:-}"]
     read_only: true
     # mode=1777 OBLIGATOIRE (pas un simple `/data`) : redis tourne en uid 999 et
     # un tmpfs Docker par défaut est root:root 0755. Sans ce mode, le premier
@@ -68,6 +70,27 @@ services:
       # Vide -> admin uniquement via X-Admin-Token.
       OCULAR_ADMIN_GROUP: "${OCULAR_ADMIN_GROUP:-}"
       OCULAR_FORWARD_GROUPS_HEADER: "${OCULAR_FORWARD_GROUPS_HEADER:-X-Forwarded-Groups}"
+      # Une ligne sans valeur transmet la variable si elle est posée (`deploy/.env` ou
+      # l'environnement), et laisse sinon le défaut du code.
+      OCULAR_FORWARD_FOR_HEADER:
+      # Jetons d'un IdP vérifiés par Ocular lui-même (README, « OIDC JWT in-app »).
+      OCULAR_OIDC_ENABLED:
+      OCULAR_OIDC_ISSUER:
+      OCULAR_OIDC_AUDIENCE:
+      OCULAR_OIDC_JWKS_URL:
+      OCULAR_OIDC_ALLOW_INSECURE_JWKS:
+      OCULAR_OIDC_USERNAME_CLAIM:
+      OCULAR_OIDC_GROUPS_CLAIM:
+      OCULAR_OIDC_CLOCK_SKEW:
+      OCULAR_OIDC_JWKS_TTL:
+      OCULAR_OIDC_HTTP_TIMEOUT:
+      # Explication par un LLM (docs/DEPLOY-SECURITY.md §2.7), désactivée par défaut.
+      OCULAR_LLM_ENABLED:
+      OCULAR_LLM_BASE_URL:
+      OCULAR_LLM_MODEL:
+      OCULAR_LLM_ALLOW_INTERNAL:
+      # Durée de garde d'un résultat (docs/SIEM.md) ; même variable côté broker.
+      OCULAR_RESULT_TTL:
       # Plafond de sessions interactives CONCURRENTES (anti-épuisement de
       # ressources : chaque session = un conteneur ~4g). Le web refuse (429)
       # au-delà. 0 = illimité. Lu par create_session.
@@ -141,7 +164,7 @@ services:
   # donc son `docker-proxy` n'est jamais reprogrammé — c'est toute la raison de
   # son existence. Ne lui ajoutez aucun réseau dynamique. Cf. deploy/gateway.conf.
   gateway:
-    image: nginx:alpine
+    image: nginx:alpine-slim   # nginx seul : ses modules en plus ne servent pas ici
     restart: unless-stopped
     # Bind LOOPBACK par défaut (propriété conservée telle quelle en déplaçant le
     # port depuis `web`). `"8000:8000"` écouterait implicitement sur 0.0.0.0 :
@@ -199,6 +222,13 @@ services:
       # Place accordée aux résultats non sauvegardés : mémoire (Redis) et disque.
       OCULAR_MAX_RESULTS_MIB: "${OCULAR_MAX_RESULTS_MIB:-512}"
       OCULAR_MAX_ARTIFACTS_MIB: "${OCULAR_MAX_ARTIFACTS_MIB:-8192}"
+      OCULAR_RESULT_TTL:
+      OCULAR_GC_INTERVAL:
+      # Durée de vie des sessions interactives, et passages qui l'appliquent (README).
+      OCULAR_SESSION_TTL:
+      OCULAR_SESSION_IDLE:
+      OCULAR_REAPER_INTERVAL:
+      OCULAR_SWEEP_INTERVAL:
       # Notification signée de chaque fin de job, cf. docs/SIEM.md. Vide = désactivé.
       OCULAR_WEBHOOK_URL: "${OCULAR_WEBHOOK_URL:-}"
       OCULAR_WEBHOOK_SECRET: "${OCULAR_WEBHOOK_SECRET:-}"

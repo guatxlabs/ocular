@@ -542,3 +542,15 @@ def test_compose_redis_url_degrades_to_no_auth_when_password_empty():
     assert '"--requirepass", "${OCULAR_REDIS_PASSWORD:-}"' in redis_block, (
         "redis doit lire la MÊME variable que l'URL des clients"
     )
+
+
+def test_compose_passes_every_documented_setting():
+    """Un réglage de `deploy/.env.example` que le compose ne transmet à aucun service reste
+    sans effet, sans un mot : l'OIDC ne pouvait pas s'activer ainsi."""
+    example = (_ROOT / "deploy/.env.example").read_text()
+    compose = (_ROOT / "deploy/docker-compose.yml").read_text()
+    documented = set(re.findall(r"^#? ?(OCULAR_[A-Z0-9_]+)=", example, re.M))
+    assert len(documented) > 20
+    passed = set(re.findall(r"^ +(OCULAR_[A-Z0-9_]+):", compose, re.M))
+    passed |= set(re.findall(r"\$\{(OCULAR_[A-Z0-9_]+)", compose))
+    assert not documented - passed
