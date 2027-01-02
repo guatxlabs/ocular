@@ -64,6 +64,10 @@ _SANS_SURFACE_PROPRE = {
         "installe `-e \".[dev]\"`, c'est-à-dire EXACTEMENT le manifeste, déjà collecté "
         "comme surface 1 — l'auditer une seconde fois n'ajouterait rien (2026-08-03)"
     ),
+    "README.md": (
+        "la seule occurrence installe `-e .`, le manifeste lui-même, déjà collecté comme "
+        "surface 1 (2027-01-02)"
+    ),
     "pyproject.toml": (
         "les occurrences y sont en COMMENTAIRE (note d'épinglage par hashes), pas des "
         "installations ; les dépendances du fichier sont lues par la surface 1 (2026-08-03)"
