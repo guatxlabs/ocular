@@ -1,8 +1,9 @@
-.PHONY: build-runner yara-rules up down analyze script test test-int smoke-ui calibrate gc clean hooks
+.PHONY: build-runner yara-rules up update down analyze script test test-int smoke-ui calibrate gc clean hooks
 build-runner:
-	docker build -f runner_analysis/Dockerfile -t ocular-runner-analysis:latest .
-	docker build -f runner_recon/Dockerfile -t ocular-runner-recon:latest .
-	docker build -f runner_recon_vnc/Dockerfile -t ocular-runner-recon-vnc:latest .
+	docker build $(FRESH) -f runner_analysis/Dockerfile -t ocular-runner-analysis:latest .
+	docker build $(FRESH) -f runner_recon/Dockerfile -t ocular-runner-recon:latest .
+	@# Part de l'image ci-dessus, qui n'existe qu'ici : pas de --pull.
+	docker build $(filter-out --pull,$(FRESH)) -f runner_recon_vnc/Dockerfile -t ocular-runner-recon-vnc:latest .
 # Règles YARA de l'exploitant : vérifiées, puis posées dans le volume que lit chaque capture.
 # Remplace les précédentes. usage : make yara-rules DIR=chemin/vers/regles
 YARA_VOLUME ?= ocular-yara
@@ -14,6 +15,14 @@ yara-rules:
 	  --entrypoint python ocular-runner-analysis:latest -m engine.yara_scan /regles /installees
 up: build-runner
 	docker compose -f deploy/docker-compose.yml up -d --build
+# Correctifs de sécurité. `make up` réemploie les images et les couches déjà là : une
+# bibliothèque ou un paquet système corrigé entre-temps n'y entre pas. Ici tout est repris
+# à neuf (compter plus de 1 Go de téléchargement, dont le navigateur), puis relancé.
+update:
+	docker compose -f deploy/docker-compose.yml pull --ignore-buildable
+	$(MAKE) build-runner FRESH="--pull --no-cache"
+	docker compose -f deploy/docker-compose.yml build --pull --no-cache
+	docker compose -f deploy/docker-compose.yml up -d
 down:
 	docker compose -f deploy/docker-compose.yml down
 	@# Les conteneurs de session (ocular-sess-*) sont lancés hors-compose par
