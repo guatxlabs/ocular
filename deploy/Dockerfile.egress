@@ -9,4 +9,7 @@ COPY engine/__init__.py engine/dns_health.py engine/egress_guard.py engine/egres
 # Dossier du socket, monté en lecture seule dans les conteneurs de capture.
 RUN mkdir -p /run/ocular-egress && chown 10004:10004 /run/ocular-egress
 
+# Livrés avec l'image Python, inutiles une fois tout installé.
+RUN python -B -m pip uninstall -y --no-cache-dir setuptools wheel
+
 CMD ["python", "-m", "engine.egress_service"]

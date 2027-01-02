@@ -27,6 +27,9 @@ RUN mkdir -p /saved && chown 10002:10002 /saved
 # sha256(contenu) == ref dans engine.artifacts.store_blobs, pas par les
 # permissions du filesystem.
 RUN mkdir -p /artifacts && chmod 0777 /artifacts
+# Livrés avec l'image Python, inutiles une fois tout installé.
+RUN python -B -m pip uninstall -y --no-cache-dir setuptools wheel
+
 USER 10002:10002
 
 EXPOSE 8000

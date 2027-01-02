@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget ca-certificates xvfb xdotool scrot \
+    ca-certificates xvfb xdotool \
     libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 \
     libcairo2 libasound2 libgtk-3-0 libdbus-glib-1-2 libxt6 fonts-liberation \
@@ -76,6 +76,8 @@ COPY runner_recon/vision.py ./vision.py
 COPY runner_recon/turnstile_checkbox.png ./turnstile_checkbox.png
 COPY runner_recon/entrypoint_recon.sh /entrypoint_recon.sh
 RUN chmod +x /entrypoint_recon.sh && chown -R 10001:10001 /app
+# Livrés avec l'image Python, inutiles une fois tout installé.
+RUN python -B -m pip uninstall -y --no-cache-dir setuptools wheel
 
 # --- CORRECTIF CRITIQUE (celui qui débloque le smoke durci) ---
 # `HOME=/opt/camoufox` (comme réglé pendant le build ci-dessus) casse tout au

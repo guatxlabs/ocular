@@ -30,7 +30,6 @@ dependencies = [
   "redis>=8.0.1",
   # Reste bas : la capture complète tourne sur 1.49.1, que Camoufox impose.
   "playwright>=1.41",
-  "jsonschema>=4.26.0",
   "websockets>=16.1.1",
   "yara-x==1.25.0",
 ]
@@ -40,7 +39,7 @@ dependencies = [
 # bibliothèque : `>=` ferait changer le verdict de la CI sans qu'aucun commit du dépôt ne
 # bouge. Même raison que les actions tierces épinglées à un SHA dans `ci.yml` : un
 # identifiant mutable n'est pas une garde. Ses règles sont nommées dans `[tool.ruff.lint]`.
-dev = ["pytest>=9.2.0", "pytest-asyncio>=1.4.1", "fakeredis>=2.41.0", "httpx>=0.28.1", "ruff==0.17.8", "mypy>=2.4.1", "numpy>=2.4.6"]
+dev = ["pytest>=9.2.0", "pytest-asyncio>=1.4.1", "fakeredis>=2.41.0", "jsonschema>=4.26.0", "httpx>=0.28.1", "ruff==0.17.8", "mypy>=2.4.1", "numpy>=2.4.6"]
 
 # Paquets DÉCLARÉS explicitement. Sans cette liste, setuptools tente une
 # découverte automatique, voit plusieurs répertoires racine (`deploy`, `docs`,

@@ -28,7 +28,7 @@ updates:
       # Une PR groupée pour l'outillage de dev : ces montées sont sans risque
       # pour le produit livré et n'ont pas à consommer une PR chacune.
       dev-tooling:
-        patterns: ["pytest*", "ruff", "mypy", "fakeredis", "httpx", "numpy"]
+        patterns: ["pytest*", "ruff", "mypy", "fakeredis", "jsonschema", "httpx", "numpy"]
 
   # --- Actions GitHub ---
   # INDISPENSABLE ici : le dépôt exige des actions épinglées à un SHA complet.

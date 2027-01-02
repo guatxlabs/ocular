@@ -17,4 +17,7 @@ RUN pip install --no-cache-dir redis pydantic
 # le conteneur qui peuple le volume neuf en premier.
 RUN mkdir -p /artifacts && chmod 0777 /artifacts
 
+# Livrés avec l'image Python, inutiles une fois tout installé.
+RUN python -B -m pip uninstall -y --no-cache-dir setuptools wheel
+
 CMD ["python", "-m", "broker.main"]
