@@ -14,7 +14,7 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
 
 | mode | usage |
 |---|---|
-| **analyse** | un HTML ou un `.eml` déposé — 47 détecteurs statiques, aucun réseau |
+| **analyse** | un HTML ou un `.eml` déposé — une cinquantaine de détecteurs statiques, aucun réseau |
 | **capture** | une URL ouverte pour de vrai (Camoufox), copies d'écran, DOM, trafic réseau |
 | **interactif** | l'analyste pilote la page en **pixels seuls**, via noVNC — aucun DOM ne rejoint son poste |
 | **scripté** | un DSL déclaratif borné (`goto/fill/click/wait/press/capture/scroll`), sans `eval` |
@@ -73,7 +73,12 @@ Quatre modes, un même schéma de résultat (`OcularResult`) et un même verdict
   machine avec `/dev/kvm`, et les sites publics en HTTPS.
 - **Reprise après un arrêt du broker** — les captures en cours sont marquées interrompues, pas relancées.
 - **Navigateurs à maintenir** — Camoufox et Chromium sont épinglés par empreinte ; leur montée est un
-  geste manuel, à faire à chaque publication de sécurité.
+  geste manuel, à faire à chaque publication de sécurité. Camoufox suit Firefox avec retard : voir
+  [`DEPENDANCES.md`](DEPENDANCES.md).
+- **Bibliothèques Python sans empreinte** — les images prennent la dernière version publiée au moment de
+  leur construction. Un fichier de verrouillage avec empreintes rendrait deux constructions identiques, au prix
+  d'une mise à jour à valider pour chaque correctif.
+- **Paquets système non examinés en CI** — le contrôle bloquant ne lit que les bibliothèques Python.
 - **Rôles plus fins qu'admin / non-admin** — viewer, analyste. Aucun besoin ne s'est manifesté.
 - **Authentik** — la validation OIDC est éprouvée contre un Keycloak réel, pas contre Authentik.
 - **Récupération JWKS synchrone** — sur un chemin `async`, bornée (une par TTL, échéance courte).

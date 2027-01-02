@@ -79,8 +79,8 @@ signale une capture menée par un script, qui a pu quitter `target` : lire `fina
 Rappeler avec `after=<next>`. `wait` (30 s au plus) garde la requête ouverte jusqu'au premier
 événement. Chacun voit les jobs qu'il a demandés ou rejoints, l'admin (`X-Admin-Token` ou groupe) les
 voit tous, avec `requested_by`. Le journal garde environ 10 000 événements ; `gap: true` signale que
-des événements ont pu être perdus avant d'être lus. Il vit dans Redis, donc en mémoire : un
-redémarrage de Redis l'efface, comme la file.
+des événements ont pu être perdus avant d'être lus. Il vit dans le service `redis`, donc en mémoire : un
+redémarrage de ce service l'efface, comme la file.
 
 ### En recevant un webhook
 

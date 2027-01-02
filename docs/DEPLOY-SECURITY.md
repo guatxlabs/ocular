@@ -28,7 +28,7 @@ Ce document distingue **ce qu'Ocular garantit dans son code** de **ce qui reste 
 - runners **éphémères**, `--cap-drop ALL`, `no-new-privileges`, **non-root**, **rootfs read-only**, tmpfs, `--pids-limit`, `--memory`.
 - **seccomp = allowlist deny-défaut** (jamais `unconfined`) : `ptrace`/`bpf`/`unshare`/`setns`/`mount`/`keyctl`/`pivot_root`/`process_vm_*`/`userfaultfd`/`init_module` **bloqués** ; `clone` refuse tout nouvel espace de noms, et `socket` n'accepte que les familles d'un navigateur (Unix, IPv4, IPv6, routes en lecture).
 - profil **analyse HTML = `--network none`** (isolation réseau totale).
-- **aucun port hôte publié** par les conteneurs de session (pas de `-p`) ; seul `web` publie `8000`.
+- **aucun port hôte publié** par les conteneurs de session (pas de `-p`) ; seul le frontal `gateway` publie `8000`.
 - auth Bearer fail-closed + temps-constant ; proxy WebSocket qui valide le token **avant** `accept()` (token hors URL) ; secret par session à la frontière conteneur ; store d'artefacts **content-addressed** (anti-empoisonnement).
 
 **Mode strict egress** (`OCULAR_REQUIRE_EGRESS_GUARD=1`, le défaut du compose) : le runner **REFUSE de démarrer** (fail-closed) si le garde est désactivé, au lieu de lancer un navigateur à egress direct. Un garde désactivé émet toujours un **WARNING bruyant**.
@@ -366,7 +366,7 @@ Le filtre résout **chaque** nom demandé (même ceux qu'il va bloquer) via le r
 Chaque session interactive vit désormais sur son **propre réseau docker**
 (`ocular-sess-net-{id}`), interne, auquel `sandbox` attache dynamiquement le conteneur
 web. Deux sessions sont sur des réseaux **disjoints** : un conteneur de session
-compromis ne peut plus joindre le `:6080` (websockify, sans auth propre) ni le
+compromis ne peut plus joindre le `:6080` (pont WebSocket, sans auth propre) ni le
 `:8090` d'un pair. Prouvé par `tests/test_session_isolation_integration.py`.
 
 **PRÉREQUIS DE DÉPLOIEMENT — pool d'adresses Docker.** Chaque session consomme
@@ -448,7 +448,7 @@ Dépendances pip majoritairement non épinglées (bornes `>=`, plancher seulemen
 
 - **Navigateur Camoufox épinglé par version et sha256.** `runner_recon/install_camoufox.py` télécharge l'archive désignée par les `ARG` `CAMOUFOX_VERSION` / `CAMOUFOX_RELEASE` et la vérifie contre `CAMOUFOX_SHA256` ; tout écart **fait échouer le build**. `runner_recon_vnc` réutilise cette couche (image `FROM` recon) — un seul point à épingler.
   - *Pourquoi pas `camoufox fetch` :* il installe la dernière version parue, quelle que soit la version de la bibliothèque. Un rebuild changeait donc de navigateur sans qu'aucune ligne du dépôt ne bouge.
-  - *Procédure de montée :* relever le `digest` publié par GitHub pour l'archive `lin.x86_64`, changer les trois `ARG` ensemble, reconstruire, puis `make test-int`. **Rien ne propose cette montée automatiquement** (Dependabot ne lit pas ces `ARG`) : c'est un navigateur qui ouvre des pages hostiles, sa version est à revoir à chaque publication de sécurité de Firefox.
+  - *Procédure de montée :* relever le `digest` publié par GitHub pour l'archive `lin.x86_64`, changer les trois `ARG` ensemble, reconstruire, puis `make test-int`. **Rien ne propose cette montée automatiquement** (Dependabot ne lit pas ces `ARG`) : c'est un navigateur qui ouvre des pages hostiles, sa version est à revoir à chaque publication de sécurité de Firefox. Son retard actuel : [`DEPENDANCES.md`](DEPENDANCES.md).
 
 - **Chromium d'analyse épinglé, et vérifié contre Google.** `runner_analysis/Dockerfile` part de `python:…-slim@sha256:…`, installe une version exacte de Playwright, et compare l'empreinte du navigateur installé à celle attendue (`CHROMIUM_SHA256`) : tout écart **fait échouer le build**. Rien d'autre qu'un Chromium sans interface n'est dans l'image.
   - *Procédure de montée, à faire à chaque correctif de sécurité de Chromium :*
@@ -457,6 +457,8 @@ Dépendances pip majoritairement non épinglées (bornes `>=`, plancher seulemen
     3. changer la version, l'empreinte et, au besoin, le digest de la base (`docker buildx imagetools inspect python:3.13-slim`) ;
     4. `make test`, puis `make test-int`, qui analyse une vraie page sous durcissement complet.
   - **Rien ne propose cette montée automatiquement** : Dependabot suit l'image de base, pas la version de Playwright écrite dans le Dockerfile.
+
+- **Correctifs repris à la demande.** `make up` réemploie les images et les couches déjà construites ; `make update` reprend les images de base, les paquets système et les bibliothèques, puis relance la pile. À faire au moins une fois par mois.
 
 - **Moteur YARA épinglé, règles posées par l'exploitant.** `yara-x` (Rust) lit les contenus hostiles **dans le conteneur jetable** : une faille du moteur ne donnerait rien de plus que ce que le navigateur donne déjà. Les règles vivent dans le volume `ocular-yara`, que seul `make yara-rules` écrit ; `sandbox` le monte en **lecture seule** et en choisit le nom, un demandeur n'y peut rien. Une règle ne peut pas lire le disque (`include` refusé). Une règle lente est arrêtée au bout de deux secondes, l'ensemble au bout de cinq par nature de contenu, sans faire perdre celles livrées avec Ocular, et ce qui n'a pas été examiné est compté dans `yara.unscanned`. **Une page compromettant son navigateur peut lire vos règles** : ne pas y mettre ce qui doit rester secret.
 

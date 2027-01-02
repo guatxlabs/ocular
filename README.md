@@ -1,8 +1,24 @@
 # Ocular
 
-Moteur unifié de capture + analyse web durci (recon anti-bot + analyse HTML hostile).
+Ouvre une page suspecte à la place de l'analyste, dans un conteneur jetable, et rend des images,
+des faits mesurés et un verdict. La page n'atteint jamais le navigateur de l'analyste.
 
-Voir `docs/superpowers/specs/` pour le design.
+| | |
+|---|---|
+| [`docs/SIEM.md`](docs/SIEM.md) | envoyer des URL par lots, recevoir les verdicts |
+| [`docs/DEPLOY-SECURITY.md`](docs/DEPLOY-SECURITY.md) | à lire avant un déploiement en réseau d'entreprise |
+| [`docs/DEPENDANCES.md`](docs/DEPENDANCES.md) | ce dont Ocular dépend, pourquoi, et comment le tenir à jour |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | ce qui est livré, ce qui reste ouvert, les limites |
+| `docs/superpowers/` | plans et choix d'origine, datés : l'historique, pas l'état actuel |
+
+**Pour commencer**, il faut Docker (28 ou plus récent de préférence) avec Compose, `make`, et environ
+10 Go de disque pour les images :
+
+```sh
+cp deploy/.env.example deploy/.env    # puis y poser OCULAR_TOKEN et OCULAR_DOCKER_GID
+make up                               # http://localhost:8000
+make update                           # de temps en temps : correctifs de sécurité, voir « Mettre à jour »
+```
 
 ## Aperçu
 
@@ -46,7 +62,10 @@ sauvegarder l'analyse, fermer la session).](docs/images/session-interactive.png)
 
 ### En local (CLI, sans docker compose)
 
+`make analyze` lance le moteur depuis l'hôte, avec Python 3.11 ou plus récent :
+
 ```sh
+python3 -m venv .venv && .venv/bin/pip install -e .    # une fois
 make analyze FILE=suspect.html
 ```
 
@@ -295,14 +314,14 @@ cible :
   noVNC utilisé côté navigateur.
 - **Aucun port hôte publié** : le conteneur de session (`ocular-runner-recon-vnc`) est lancé par
   le service `sandbox` sans `-p`/`--publish` (`sandbox/sessions.py`) ; `session_server`
-  (8090) et websockify/noVNC (6080) écoutent sur `0.0.0.0` uniquement parce qu'il n'y a rien à
+  (8090) et le pont WebSocket (6080) écoutent sur `0.0.0.0` uniquement parce qu'il n'y a rien à
   publier vers l'hôte — l'isolation vient de l'absence de mapping combinée au réseau interne
   **dédié à la session**, jamais d'un bind localhost. Le serveur VNC brut (5900) n'écoute lui QUE sur
-  `localhost` à l'intérieur du conteneur ; seul websockify (même conteneur) y accède.
+  `localhost` à l'intérieur du conteneur ; seul ce pont (même conteneur) y accède.
 - **Isolation inter-sessions** : chaque session obtient son **propre** réseau docker
   (`ocular-sess-net-{id}`), créé au lancement et supprimé au teardown. Deux
   sessions sont donc sur des réseaux **disjoints** : une session compromise ne peut pas joindre
-  le `:6080` (websockify, sans auth propre) ni le `:8090` d'un pair — elle ne le voit tout
+  le `:6080` (pont WebSocket, sans auth propre) ni le `:8090` d'un pair — elle ne le voit tout
   simplement pas. Seul le `web` est attaché à chaque réseau de session (nécessaire au proxy) ;
   le broker, lui, n'y est attaché à aucun. Prouvé par
   `tests/test_session_isolation_integration.py`.
@@ -395,6 +414,13 @@ sous-protocole WebSocket. Plus simple : ouvrir `#/interactive` dans l'UI (`http:
 une fois connecté avec `$OCULAR_TOKEN`), qui gère la création de session, le sondage (avec
 progression visible), le nettoyage en cas d'échec et l'affichage noVNC sans manipuler l'API
 directement.
+
+### Sauvegardes et verdict de l'analyste
+
+Un résultat expire au bout de 24 h. `POST /saved` (`{"job_id": "…", "label": "…"}`) le garde, avec ses
+images, dans une base SQLite du volume `ocular-saved`. `GET /saved` les liste,
+`GET /saved/{id}/result` en rend une. `POST /saved/{id}/verdict` y ajoute l'avis d'un analyste, signé de
+son nom, à côté du verdict calculé, qui n'est jamais écrasé. Supprimer demande le rôle admin.
 
 ### Portabilité authentification & secrets
 
@@ -509,12 +535,30 @@ Sur un VPS :
    token est voulu) `OCULAR_ADMIN_TOKEN`, tous deux générés par `openssl rand -base64 32` — jamais
    les valeurs d'exemple.
 2. `make up` — construit automatiquement l'image runner (`build-runner` en dépendance) puis
-   démarre les services (`redis`, `web`, `broker`, `sandbox`, `egress`, `gateway`) via
+   démarre les services (`redis`, tenu par Valkey, `web`, `broker`, `sandbox`, `egress`, `gateway`) via
    `docker compose`.
-3. `make down` pour arrêter ; `make gc` pour nettoyer les artefacts orphelins (fichiers du
+3. `make update` pour reprendre les correctifs (voir plus bas).
+4. `make down` pour arrêter ; `make gc` pour nettoyer les artefacts orphelins (fichiers du
    volume `ocular-artifacts` dont plus aucun résultat Redis ne référence le ref). `make gc`
    s'exécute dans le conteneur `broker` (via `docker compose exec`, qui a accès au bon Redis
    et au volume partagé) — la stack doit être démarrée (`make up`) au préalable.
+
+Les réglages se posent dans `deploy/.env` ; `deploy/.env.example` cite les principaux, et
+`deploy/docker-compose.yml` montre ceux que chaque service reçoit. Un réglage absent de ce fichier, comme
+les plafonds de [`docs/DEPLOY-SECURITY.md`](docs/DEPLOY-SECURITY.md) §2.10, doit y être ajouté au service
+concerné pour avoir un effet.
+
+### Mettre à jour
+
+```sh
+git pull
+make update
+```
+
+`make up` réemploie les images déjà construites : une bibliothèque ou un paquet système corrigé entre-temps
+n'y entre pas. `make update` reprend tout à neuf (plus de 1 Go à télécharger, dont le navigateur) puis
+relance la pile. À faire au moins une fois par mois, et à chaque `git pull`. Les sauvegardes et les
+images des pages sont gardées ; la file et les résultats non sauvegardés, en mémoire, peuvent être perdus.
 
 Seul le service `sandbox` accède au socket Docker ; il tourne en non-root et l'obtient par le
 groupe du socket : renseigner `OCULAR_DOCKER_GID` dans `deploy/.env` (`stat -c '%g'
