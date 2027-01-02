@@ -15,7 +15,7 @@ de toute façon les hôtes externes.
 - **Licence** : Mozilla Public License 2.0 (MPL-2.0)
 - **Texte** : [`web/ui/vendor/novnc/LICENSE.txt`](web/ui/vendor/novnc/LICENSE.txt)
 - **Amont** : <https://github.com/novnc/noVNC>
-- **Version** : ≥ 1.5.0 (le décodeur `h264.js` est présent)
+- **Version** : 1.7.0 — `core/` et `vendor/` du paquet npm `@novnc/novnc`
 - **Copyright** : The noVNC authors
 
 La MPL-2.0 est un copyleft **par fichier** : un fichier noVNC modifié reste sous
