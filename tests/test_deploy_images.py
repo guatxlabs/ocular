@@ -32,6 +32,7 @@ scripté (3c) ne fait QUE réutiliser `ocular-runner-recon` (aucune 6e image).
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -161,8 +162,8 @@ def test_runner_recon_vnc_image_builds_and_smokes():
         intermédiaire fait partie du contrat : on boucle jusqu'au 200 (et non
         jusqu'à la première réponse), sans quoi on retomberait exactement dans
         le défaut corrigé ;
-      - noVNC : `GET localhost:6080/vnc.html` (servi par websockify --web)
-        répond 200 ;
+      - pont VNC : un WebSocket sur `localhost:6080` rend la bannière RFB
+        d'x11vnc ;
       - clipboard-off : le process x11vnc tourne bien avec `-noclipboard`,
         lu depuis `/proc/*/cmdline` (PAS `ps aux`, qui tronque la commande
         dans une image minimale sans `procps` complet — faux négatif)."""
@@ -213,17 +214,18 @@ def test_runner_recon_vnc_image_builds_and_smokes():
         assert health_body is not None, "session_server jamais prêt après 60s"
         assert json.loads(health_body) == {"ok": True, "state": "ready"}, health_body
 
-        novnc = subprocess.run(
+        banner = subprocess.run(
             [
-                _docker(), "exec", name, "curl", "-fsS", "-o", "/dev/null",
-                "-w", "%{http_code}", "http://localhost:6080/vnc.html",
+                _docker(), "exec", name, "python", "-c",
+                "from websockets.sync.client import connect\n"
+                "with connect('ws://localhost:6080', subprotocols=['binary']) as ws: print(ws.recv(10))",
             ],
             cwd=_ROOT,
             check=True,
             capture_output=True,
             text=True,
         )
-        assert novnc.stdout.strip() == "200", novnc.stdout
+        assert "RFB 003" in banner.stdout, banner.stdout
 
         # clipboard-off : lecture directe de /proc/*/cmdline (les arguments
         # sont séparés par des NUL) plutôt que `ps aux`, qui tronque.

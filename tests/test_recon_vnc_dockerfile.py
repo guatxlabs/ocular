@@ -28,7 +28,11 @@ def test_vnc_dockerfile_noclipboard_nonroot():
     user_lines = _user_lines(df)
     assert "USER 10001" in user_lines, f"USER 10001 absent en tant qu'instruction réelle: {user_lines!r}"
     assert user_lines[-1] == "USER 10001", "le Dockerfile doit finir non-root (dernière instruction USER)"
-    assert "novnc" in df.lower() and "x11vnc" in df.lower()
+    packages = "\n".join(line for line in df.splitlines() if not line.lstrip().startswith("#"))
+    assert "x11vnc" in packages
+    # Ces deux paquets amènent Node.js et un second Python dans le conteneur d'une page hostile.
+    assert "novnc" not in packages and "websockify" not in packages
+    assert "python -m runner_recon_vnc.vnc_bridge" in ep
     assert "-p " not in ep  # pas de mapping de port dans l'entrypoint
 
 
